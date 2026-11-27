@@ -1,0 +1,985 @@
+# Hand-written docs for basic and advanced settings (stock cfMesh and the
+# fork's core features). Key: "<dictionary path> <key>".
+
+# ---- Geometry and cell size ------------------------------------------------
+"/ surfaceFile":
+  type: word
+  summary: Surface geometry file, relative to the case folder.
+  help: >
+    The closed surface (or surfaces) that bound the domain: .stl, .fms, .ftr, .obj and
+    other formats cfMesh reads. Patch names in the file become boundary patch names.
+    .fms files also carry feature edges and patch types.
+"/ maxCellSize":
+  units: m
+  range: {min: 0, exclusiveMin: true}
+  summary: Largest cell size; cells away from refinement have this size.
+  help: >
+    Required. The background cell size of the octree. Halving it multiplies the cell
+    count roughly by eight.
+"/ minCellSize":
+  units: m
+  range: {min: 0, exclusiveMin: true}
+  summary: Smallest size for automatic refinement near surface detail.
+  help: >
+    When set, cfMesh refines automatically where the surface has detail that the
+    background size cannot resolve, never below this size. Leave unset to disable
+    automatic refinement.
+"/ boundaryCellSize":
+  units: m
+  range: {min: 0, exclusiveMin: true}
+  summary: Cell size at the whole surface.
+  help: Cells touching the surface are refined to this size everywhere.
+"/ boundaryCellSizeRefinementThickness":
+  units: m
+  range: {min: 0}
+  summary: Distance from the surface over which boundaryCellSize is kept.
+"/ keepCellsIntersectingBoundary":
+  default: false
+  summary: Keep the cells cut by the surface instead of removing them.
+  help: >
+    Advanced. Changes how the template mesh is cut from the octree; normally off.
+"/ keepCellsIntersectingPatches":
+  summary: Patches where cells cut by the surface are kept.
+  help: One sub-dictionary per patch name. Advanced.
+"/ removeCellsIntersectingPatches":
+  summary: Patches where cells cut by the surface are removed.
+  help: One sub-dictionary per patch name. Advanced.
+"/ nonManifoldMeshing":
+  default: false
+  summary: Allow meshing of non-manifold surfaces.
+  help: >
+    Needed when surface parts meet along edges shared by more than two faces (for
+    example internal baffles). Also turns on keepCellsIntersectingBoundary.
+"/ checkForGluedMesh":
+  default: false
+  summary: Look for mesh regions glued to the rest only through points or edges.
+  help: Only acts together with keepCellsIntersectingBoundary.
+"/ enforceGeometryConstraints":
+  default: false
+  summary: Final optimisation enforces the optimiser's geometry constraints.
+"/ decomposePolyhedraIntoTetsAndPyrs":
+  default: false
+  summary: Split polyhedral template cells into tetrahedra and pyramids.
+  help: For solvers that cannot handle polyhedra. Increases the cell count.
+
+# ---- Refinement --------------------------------------------------------------
+"/ localRefinement":
+  summary: Refinement per surface patch or subset.
+  help: >
+    One sub-dictionary per patch (or surface subset) name, with cellSize or
+    additionalRefinementLevels, and optionally refinementThickness.
+"/localRefinement/<name> cellSize":
+  units: m
+  range: {min: 0, exclusiveMin: true}
+  summary: Target cell size at this patch (the largest cell allowed there).
+  help: >
+    The mesher uses octree cells of maxCellSize / 2^k - the largest such size not above
+    this target. boundaryCellSize, when set, applies to every patch as well, so a target
+    above it has no effect.
+"/localRefinement/<name> minCellSize":
+  tab: Refinement
+  type: scalar
+  units: m
+  range: {min: 0, exclusiveMin: true}
+  summary: Smallest cell automatic refinement may make at this patch.
+  help: >
+    Automatic refinement (switched on by the global minCellSize) refines where the surface
+    has detail or two surfaces come close. This stops it at the given size on this patch -
+    for example a far field or a casing that needs no fine cells while a blade does. A box
+    that also holds triangles of another patch follows the finer of the two. It does not
+    limit cellSize or boundaryCellSize, and has no effect without the global minCellSize.
+"/localRefinement/<name> additionalRefinementLevels":
+  range: {min: 0}
+  summary: Refinement levels beyond maxCellSize (each level halves the size).
+  help: Use instead of cellSize.
+"/localRefinement/<name> refinementThickness":
+  units: m
+  range: {min: 0}
+  summary: Distance from the patch over which the refinement is kept.
+"/ verboseLog":
+  tier: advanced
+  tab: Quality
+  type: bool
+  default: false
+  summary: Write the per-item diagnostics to the log (one line per cell, point, edge or repair candidate).
+  help: Off, the log holds progress, summaries and warnings; on, a coarse Rotor37 log grows to about 70,000 lines. The mesh is the same either way.
+"/meshQuality validityGate":
+  tier: advanced
+  tab: Quality
+  type: bool
+  default: true
+  summary: Repair the kept mesh locally when it still fails regular checkMesh.
+  help: When the mesh the quality loop keeps still has inverted pyramids, negative cells or faces at 90 degrees, the offending cells are merged with a neighbour (a layer cell with the one above it) or a free point is moved. Nothing is taken away at the wall. A mesh that passes is not touched.
+"/ gapFill":
+  tier: advanced
+  tab: Refinement
+  summary: Fill narrow gaps between two patches with a set number of cells (tip clearance, seals).
+  help: >
+    One sub-dictionary per gap, any name, with the two facing patches and the number of
+    cells wanted across. The mesher measures the gap from the surface (you never enter it)
+    and refines the octree across it. By default there are no graded boundary layers in the
+    gap - each wall keeps one unsplit layer cell and the octree supplies the rest, so the
+    total lands near cellsAcrossGap (octree cells halve). With layersInGap true the first
+    patch keeps one boundary-layer sheet, split so the total is exactly cellsAcrossGap.
+    After meshing, the cells across are counted from every face of the first patch - the
+    run summary shows the result and faces off target go to the face set gapCellsOffTarget
+    (Debug tab). Example - tipGap { patches (blade_tip shroud); cellsAcrossGap 6; }
+"/gapFill/<name> patches":
+  tab: Refinement
+  tier: advanced
+  type: wordList
+  summary: The two patches facing each other across the gap; the first keeps its boundary layer.
+  help: >
+    Put the patch whose layers should be kept first (for a tip gap, the blade tip), the
+    opposite wall second.
+"/gapFill/<name> cellsAcrossGap":
+  tab: Refinement
+  tier: advanced
+  type: label
+  default: 6
+  range: {min: 3}
+  summary: Cells from one patch to the other, boundary-layer cells included.
+  help: >
+    The count is from wall to wall, whatever the wall method. Snapped mesher - about half come
+    from the octree (refined to the local gap), the rest are boundary layers on the first patch,
+    whose nLayers must be at least this minus 2. Cut cells without layers - the grid supplies all
+    of them (Rotor37 tip gap, 6 asked - 6 to 7 across). Offset layers - the layer cells of each
+    layered wall count and the grid supplies the rest across the part of the gap the layers leave
+    free (see maxGapFraction); every layered wall carries the same number of layers, so the total
+    cannot go below that number plus two grid cells, and the log states the split ("5 layer cells
+    on shroud + 3 grid cells = 8 across"). Grid cells halve in size, so the grid's part is at
+    least 0.84 and under 1.68 of what is asked. The cells are isotropic - six across a 0.35 mm gap
+    means 0.06 mm cells over the whole gap, which on Rotor37 took the mesh from 0.2 to 1.7 million
+    cells. tools/summary/gap_count.py <case> <patch> <patch> counts what a mesh has.
+"/gapFill/<name> layersInGap":
+  tab: Refinement
+  tier: advanced
+  type: bool
+  default: false
+  summary: Keep one boundary-layer sheet on the first patch in the gap (exact count) instead of no layers.
+  help: >
+    false (default): no boundary layers in the gap, octree cells only (the count lands near
+    cellsAcrossGap, octree cells halve). true: the first patch keeps a layer sheet split so
+    that layers + octree cells = cellsAcrossGap.
+"/gapFill/<name> maxGap":
+  tab: Refinement
+  tier: advanced
+  type: scalar
+  units: m
+  range: {min: 0, exclusiveMin: true}
+  summary: Fill only where the patches are closer than this (default 3 x the narrowest gap).
+"/ objectRefinements":
+  summary: Refinement inside geometric shapes (box, sphere, cone, line, hollow cone).
+  help: >
+    One sub-dictionary per object with its type, its geometry and a cellSize or
+    additionalRefinementLevels. Objects can overlap; the finest size wins.
+"/objectRefinements/<name> type":
+  type: enum
+  values:
+    box: {label: Box, help: "centre, lengthX, lengthY, lengthZ"}
+    sphere: {label: Sphere, help: "centre, radius"}
+    cone: {label: Cone, help: "p0, p1, radius0, radius1"}
+    hollowCone: {label: Hollow cone, help: "p0, p1, inner and outer radii at both ends"}
+    line: {label: Line, help: "p0, p1; refinement within refinementThickness of the segment"}
+  summary: Shape of the refinement object.
+"/objectRefinements/<name> cellSize":
+  units: m
+  range: {min: 0, exclusiveMin: true}
+  summary: Cell size inside the object.
+"/objectRefinements/<name> additionalRefinementLevels":
+  range: {min: 0}
+  summary: Refinement levels beyond maxCellSize inside the object.
+"/objectRefinements/<name> refinementThickness":
+  units: m
+  range: {min: 0}
+  summary: Extra distance outside the object that is also refined.
+"/objectRefinements/<name> centre":
+  type: vector
+  units: m
+  summary: Centre of a box or sphere.
+"/objectRefinements/<name> lengthX":
+  units: m
+  summary: Box size along x.
+  appliesWhen: {type: box}
+"/objectRefinements/<name> lengthY":
+  units: m
+  summary: Box size along y.
+  appliesWhen: {type: box}
+"/objectRefinements/<name> lengthZ":
+  units: m
+  summary: Box size along z.
+  appliesWhen: {type: box}
+"/objectRefinements/<name> radius":
+  units: m
+  summary: Sphere radius.
+  appliesWhen: {type: sphere}
+"/objectRefinements/<name> p0":
+  type: vector
+  units: m
+  summary: First end point (cone, hollow cone, line).
+"/objectRefinements/<name> p1":
+  type: vector
+  units: m
+  summary: Second end point (cone, hollow cone, line).
+"/objectRefinements/<name> radius0":
+  units: m
+  summary: Cone radius at p0.
+  appliesWhen: {type: cone}
+"/objectRefinements/<name> radius1":
+  units: m
+  summary: Cone radius at p1.
+  appliesWhen: {type: cone}
+"/objectRefinements/<name> radius0_Inner":
+  units: m
+  summary: Hollow cone inner radius at p0.
+  appliesWhen: {type: hollowCone}
+"/objectRefinements/<name> radius0_Outer":
+  units: m
+  summary: Hollow cone outer radius at p0.
+  appliesWhen: {type: hollowCone}
+"/objectRefinements/<name> radius1_Inner":
+  units: m
+  summary: Hollow cone inner radius at p1.
+  appliesWhen: {type: hollowCone}
+"/objectRefinements/<name> radius1_Outer":
+  units: m
+  summary: Hollow cone outer radius at p1.
+  appliesWhen: {type: hollowCone}
+"/ surfaceMeshRefinement":
+  summary: Refinement near additional surfaces given in separate files.
+"/surfaceMeshRefinement/<name> surfaceFile":
+  type: word
+  summary: Surface file that drives the refinement.
+"/surfaceMeshRefinement/<name> cellSize":
+  units: m
+  summary: Cell size near the surface.
+"/surfaceMeshRefinement/<name> additionalRefinementLevels":
+  summary: Refinement levels beyond maxCellSize near the surface.
+"/surfaceMeshRefinement/<name> refinementThickness":
+  units: m
+  summary: Distance from the surface over which the refinement is kept.
+"/ edgeMeshRefinement":
+  summary: Refinement near edges given in separate files.
+"/edgeMeshRefinement/<name> edgeFile":
+  type: word
+  summary: Edge file (.eMesh, .vtk) that drives the refinement.
+"/edgeMeshRefinement/<name> cellSize":
+  units: m
+  summary: Cell size near the edges.
+"/edgeMeshRefinement/<name> additionalRefinementLevels":
+  summary: Refinement levels beyond maxCellSize near the edges.
+"/edgeMeshRefinement/<name> refinementThickness":
+  units: m
+  summary: Distance from the edges over which the refinement is kept.
+"/ patchCellSize":
+  summary: Older form of per-patch cell size (prefer localRefinement).
+"/patchCellSize/<name> cellSize":
+  units: m
+  summary: Cell size at this patch.
+"/ subsetCellSize":
+  summary: Older form of per-subset cell size (prefer localRefinement).
+"/subsetCellSize/<name> cellSize":
+  units: m
+  summary: Cell size at this surface subset.
+"/ anisotropicSources":
+  summary: Anisotropic scaling regions (cells stretched in chosen directions).
+  help: One sub-dictionary per source with a type (box or plane) and its parameters.
+"/anisotropicSources/<name> type":
+  type: enum
+  values:
+    box: {label: Box scaling, help: "centre, lengthX/Y/Z, scaleX/Y/Z"}
+    plane: {label: Plane scaling, help: "origin, normal, scalingDistance, scalingFactor"}
+  summary: Kind of anisotropic source.
+"/anisotropicSources/<name> centre":
+  type: vector
+  units: m
+  summary: Box centre.
+"/anisotropicSources/<name> lengthX":
+  units: m
+  summary: Box size along x.
+"/anisotropicSources/<name> lengthY":
+  units: m
+  summary: Box size along y.
+"/anisotropicSources/<name> lengthZ":
+  units: m
+  summary: Box size along z.
+"/anisotropicSources/<name> scaleX":
+  summary: Scaling factor along x inside the box.
+"/anisotropicSources/<name> scaleY":
+  summary: Scaling factor along y inside the box.
+"/anisotropicSources/<name> scaleZ":
+  summary: Scaling factor along z inside the box.
+"/anisotropicSources/<name> origin":
+  type: vector
+  units: m
+  summary: A point on the scaling plane.
+"/anisotropicSources/<name> normal":
+  type: vector
+  summary: Normal of the scaling plane.
+"/anisotropicSources/<name> scalingDistance":
+  units: m
+  summary: Distance from the plane over which scaling applies.
+"/anisotropicSources/<name> scalingFactor":
+  summary: Scaling factor normal to the plane.
+
+# ---- Boundary layers -----------------------------------------------------------
+"/ boundaryLayers":
+  summary: Boundary-layer (prism layer) settings.
+"/boundaryLayers boundaryLayerArchitecture":
+  type: enum
+  default: legacyEnhanced
+  values:
+    legacy:
+      label: Legacy
+      help: >
+        The layer code of original cfMesh exactly as its author wrote it, kept as a
+        separate copy (two lines adapted so it runs on OpenFOAM 13 and 14). One layer of
+        cells is inserted on every patch - inlets and outlets included - smoothed, then
+        split into nLayers on the patches that ask for it. Nothing of this fork takes part
+        in the layers - no guards, no local rollback, no handling of junctions, gaps or
+        periodic planes - and it reads only nLayers, thicknessRatio,
+        maxFirstLayerThickness, allowDiscontinuity and patchBoundaryLayers; every other
+        boundary-layer setting is ignored. It is fast and never gives up a layer - on
+        simple geometry every wall face gets its layers (the tutorials pass, the propeller
+        passes with the quality loop on, layer steps in seconds). On hard geometry nothing
+        protects the mesh - Rotor37 comes out with inverted cells. Use it for simple
+        shapes, or to compare against the original. Keep the quality loop on. Cannot be
+        combined with cut cells.
+    legacyEnhanced:
+      label: Legacy enhanced
+      help: >
+        The Legacy generator made robust (the default). It inserts one
+        layer of cells at the wall by pushing the mesh off it, smooths that layer, then
+        splits it into nLayers with thicknessRatio. The whole stack is therefore about
+        three quarters of a wall cell thick, whatever you ask for - a thicker boundary layer needs
+        coarser wall cells - and maxFirstLayerThickness is an upper limit on the first
+        cell, not an exact height. Around the original code this fork adds guards,
+        repairs and handling of junctions, periodic planes and gaps, and a failed split
+        is rolled back or skipped locally. Use it for geometry with walls that meet
+        (blade on hub), inlets, outlets and periodic planes - Rotor37 passes with it. Of
+        the two methods of this kind it keeps more layers (all 15 on 63 percent of the
+        Rotor37 wall, 56 percent on the propeller). Keep the quality loop on.
+    constraintPlanner:
+      label: Constraint planner
+      help: >
+        The same generator as Legacy enhanced with one extra planning step before the layer
+        cells are made - layer heights are smoothed and the layer count may change only
+        gradually between neighbouring wall faces (constraintPlanner sub-dictionary), so
+        gaps, junctions and corners are settled in advance. On simple geometry the result
+        is identical to Legacy enhanced. On Rotor37 and the propeller it gives a mesh 4 to 10
+        percent smaller with slightly lower skewness, but fewer layers (all 15 on 42 and
+        36 percent of the wall). Choose it for a smaller, slightly cleaner mesh; choose
+        Legacy enhanced for layer depth.
+    offsetLayers:
+      label: Offset layers
+      help: >
+        Builds the layers from a cut-cell mesh - the cells are cut where the distance to a
+        layered wall equals the layer thickness, and every cut face is extruded back to the
+        wall and split. The thickness is what you ask for (first cell x growth over nLayers),
+        not a fraction of the cell size, the first cell is exactly maxFirstLayerThickness,
+        the layer lines are straight and normal to the wall, and nearly the whole wall
+        carries every layer (97 percent on the full-size propeller). It needs clean
+        geometry - smooth, closed walls that stand alone in the flow (an aircraft or other
+        vehicle body, a propeller, a hull) with wall cells no larger than about the layer
+        thickness. maxFirstLayerThickness must be given for every layered patch, with the
+        same nLayers and thicknessRatio on all of them. It does not yet work where two
+        layered walls meet in a concave corner (a blade on a hub when both carry layers),
+        where a layered wall crosses an inlet, outlet or periodic plane, or in gaps
+        narrower than two layer thicknesses - Rotor37 fails; use Legacy enhanced or Constraint
+        planner there.
+  summary: Which boundary-layer method to use.
+"/boundaryLayers nLayers":
+  default: 0
+  range: {min: 0}
+  summary: Number of layers on EVERY patch (0 = none); patches can override it.
+  help: >
+    This applies to inlets, outlets, symmetry and far-field patches as well as walls, and layers
+    there usually spoil the mesh. To put layers on walls only, leave this at 0 and give each
+    wall its layers under patchBoundaryLayers, or list the other patches under excludedPatches.
+"/boundaryLayers thicknessRatio":
+  range: {min: 1}
+  summary: Growth ratio between neighbouring layers.
+  help: >
+    Each layer is this many times thicker than the one below it. With Legacy, Legacy enhanced
+    and Constraint planner the whole stack is fixed at about three quarters of the wall cell,
+    so the ratio only divides that thickness up - a higher ratio gives a thinner first layer,
+    not a thicker stack (measured - 8 layers on 31 mm wall cells, first layer 1.33 mm at ratio
+    1.2 and 0.44 mm at 1.5, stack 22 mm both times). With Offset layers the stack is the first
+    layer height times the growth, so the ratio does make it thicker.
+"/boundaryLayers maxFirstLayerThickness":
+  units: m
+  range: {min: 0, exclusiveMin: true}
+  summary: Upper limit on the first layer's thickness (with Offset layers - the exact height).
+  help: >
+    With Legacy, Legacy enhanced and Constraint planner this is a limit, not a target - a value
+    larger than the first layer the layer count and ratio give anyway has no effect. Where it
+    is smaller, the first layers follow the ratio from this height and the last layer takes
+    the rest of the stack, which can make it many times thicker than the layer below (see
+    cappedFirstLayerGrowth). With Offset layers the first layer is exactly this high and the
+    setting is required. Settings, Boundary layers shows what each patch will get.
+"/boundaryLayers cappedFirstLayerGrowth":
+  type: enum
+  default: remainder
+  tier: basic
+  tab: Boundary layers
+  label: Capped first layer growth
+  values:
+    remainder:
+      label: Remainder (stock)
+      help: The ratio is kept and the last layer takes whatever is left of the stack. It can be many times thicker than the layer below it (33 times in the cylinder test).
+    stretch:
+      label: Stretch
+      help: The growth ratio is raised, to at most 2, so that the layers fill the stack evenly (cylinder test - ratio 1.2 becomes 1.74 and the largest step drops from 33 to 1.8).
+  summary: What happens where maxFirstLayerThickness limits the first layer.
+  help: >
+    Only matters where the limit applies (Legacy enhanced and Constraint planner; not the
+    Legacy copy, not Offset layers). Stretch gives an even growth; on coarse Rotor37 it gave a
+    valid mesh with 3 percent fewer cells but a higher worst non-orthogonality (88 against 85
+    degrees), which is why Remainder stays the default.
+"/boundaryLayers patchBoundaryLayers":
+  summary: Per-patch overrides of the layer settings.
+  help: One sub-dictionary per patch name with nLayers, thicknessRatio, maxFirstLayerThickness.
+"/boundaryLayers/patchBoundaryLayers/<name> nLayers":
+  range: {min: 0}
+  summary: Number of layers on this patch (0 = none).
+"/boundaryLayers/patchBoundaryLayers/<name> thicknessRatio":
+  range: {min: 1}
+  summary: Growth ratio between layers on this patch.
+"/boundaryLayers/patchBoundaryLayers/<name> maxFirstLayerThickness":
+  units: m
+  summary: Upper limit on the first layer's thickness on this patch.
+"/boundaryLayers/patchBoundaryLayers/<name> allowDiscontinuity":
+  default: false
+  summary: Let the layer count on this patch differ from its neighbours'.
+  help: Without it, neighbouring patches share layer counts along their common edges.
+"/boundaryLayers optimiseLayer":
+  summary: Smooth the layer thickness and normals after generation.
+  help: Uses the optimisationParameters sub-dictionary.
+"/boundaryLayers untangleLayers":
+  summary: Allow the final untangling to move layer points.
+"/boundaryLayers optimisationParameters":
+  summary: Parameters of the layer optimisation (optimiseLayer).
+"/boundaryLayers/optimisationParameters nSmoothNormals":
+  default: 5
+  summary: Smoothing iterations for the layer normals.
+"/boundaryLayers/optimisationParameters maxNumIterations":
+  default: 5
+  summary: Iterations of the layer optimisation.
+"/boundaryLayers/optimisationParameters featureSizeFactor":
+  default: 0.3
+  summary: Layer thickness limit relative to the local feature size.
+"/boundaryLayers/optimisationParameters reCalculateNormals":
+  default: true
+  summary: Recompute layer normals during optimisation.
+"/boundaryLayers/optimisationParameters recalculateNormals":
+  default: true
+  summary: The same switch as reCalculateNormals (either spelling works).
+"/boundaryLayers/optimisationParameters relThicknessTol":
+  default: 0.15
+  summary: Allowed relative thickness variation between neighbouring layer points.
+"/boundaryLayers/optimisationParameters minThicknessFraction":
+  default: 1.0e-4
+  summary: Smallest allowed layer thickness, relative to the requested thickness.
+"/boundaryLayers/optimisationParameters maxThicknessIterations":
+  default: 100
+  summary: Iteration limit of the thickness adjustment.
+"/boundaryLayers/optimisationParameters relFlatnessTol":
+  summary: Tolerance for splitting non-planar layer base faces into triangles.
+"/boundaryLayers patchRoles":
+  label: Patch roles (turbomachinery)
+  summary: Which patches are blade, hub, shroud, periodic or inlet/outlet - for rotor and stator cases.
+  help: >
+    Roles let the mesher treat junctions correctly, for example where blade layers meet
+    hub or shroud layers, or where layers end at a periodic or inlet/outlet patch.
+    Each role is a list of patch names. Leave all of them empty for other geometry - on a
+    plain pipe or a body in a box they change nothing (settings check 2026-11-20). A role
+    does not switch layers on or off; that is nLayers.
+"/boundaryLayers/patchRoles wall":
+  type: wordList
+  summary: Wall patches (get layers).
+"/boundaryLayers/patchRoles blade":
+  type: wordList
+  tier: advanced
+  tab: Boundary layers
+  summary: Blade patches (walls that meet hub and shroud).
+  readBy: role lookup by name (hasRole), not a direct key read
+"/boundaryLayers/patchRoles hub":
+  type: wordList
+  summary: Hub patches.
+"/boundaryLayers/patchRoles shroud":
+  type: wordList
+  summary: Shroud (casing) patches.
+"/boundaryLayers/patchRoles periodic":
+  type: wordList
+  summary: Periodic patches; layers end at them.
+"/boundaryLayers/patchRoles inletOutlet":
+  type: wordList
+  summary: Inlet, outlet and far-field patches (for junction handling; it does not remove layers).
+  help: >
+    Marks where layered walls end at an opening. Layers on these patches themselves are
+    switched off with nLayers 0 for the patch or excludedPatches, not with this role (settings
+    check 2026-11-20 - with nLayers set for every patch the inlet and outlet kept their layers).
+"/boundaryLayers terminationPatches":
+  type: wordList
+  summary: Patches where layers on neighbouring walls must end.
+
+# ---- Patches -------------------------------------------------------------------
+"/ renameBoundary":
+  summary: Rename patches and set their types in the final mesh.
+"/renameBoundary defaultName":
+  summary: Name for patches not listed in newPatchNames.
+"/renameBoundary defaultType":
+  summary: Type for patches not listed in newPatchNames.
+"/renameBoundary newPatchNames":
+  summary: One sub-dictionary per original patch name with newName and type.
+"/renameBoundary/newPatchNames/<name> newName":
+  summary: New name of this patch.
+"/renameBoundary/newPatchNames/<name> type":
+  type: enum
+  values:
+    patch: {label: patch}
+    wall: {label: wall}
+    symmetryPlane: {label: symmetryPlane}
+    symmetry: {label: symmetry}
+    empty: {label: empty}
+    cyclic: {label: cyclic}
+    wedge: {label: wedge}
+  summary: OpenFOAM patch type of this patch.
+  help: >
+    wall for solid surfaces (blades, hub, casing); patch for inlets, outlets and far
+    fields (the boundary conditions in 0/ decide what they do); symmetryPlane for a flat
+    mirror plane; empty for the unused direction of a 2D case. Periodic boundaries
+    (rotor passages, repeating sections): use patch here, then couple the pair after
+    meshing with OpenFOAM's createNonConformalCouples (rotational transform), because
+    the mesher does not make the two sides match face for face, and cyclic also needs
+    neighbour and transform data that this setting cannot give.
+
+# ---- Quality --------------------------------------------------------------------
+"/ meshQuality":
+  summary: Quality targets and the repair loop (on by default).
+  help: >
+    The quality loop runs on every mesh unless switched off with enabled false:
+    skewness smoothing, face-tet repair and folded-column splits, then local
+    refinement passes until the target is met or no pass improves. The best pass is
+    kept.
+"/meshQuality enabled":
+  type: bool
+  default: true
+  tier: basic
+  tab: Quality
+  summary: Run the quality loop (on by default).
+"/meshQuality maxAcceptableSkewness":
+  default: 3.8
+  range: {min: 0, exclusiveMin: true}
+  tier: basic
+  tab: Quality
+  summary: Passes at or above this skewness count as failing (checkMesh fails at 4).
+  help: >
+    The loop keeps refining while the best pass is at or above this value; below it,
+    it stops at the first pass that does not improve.
+"/meshQuality minRefinementCellSize":
+  units: m
+  range: {min: 0, exclusiveMin: true}
+  tier: advanced
+  tab: Quality
+  summary: The loop never refines below this cell size (default maxCellSize/256).
+"/meshQuality targetMaxSkewness":
+  default: 3.5
+  range: {min: 0, exclusiveMin: true}
+  summary: Skewness target; checkMesh fails at 4.
+"/meshQuality maxRefinementPasses":
+  default: 4
+  range: {min: 0}
+  summary: Local refinement passes after the first (0 = one pass only).
+  help: >
+    Each pass refines locally around the faces still above the target and remeshes.
+    The best pass is kept; the loop stops early when a pass does not improve.
+
+# ---- Constraint planner (boundaryLayerArchitecture constraintPlanner) ----------
+"/boundaryLayers constraintPlanner":
+  tier: advanced
+  tab: Boundary layers
+  appliesWhen: {boundaryLayerArchitecture: constraintPlanner}
+  summary: Settings of the constraint-planner layer method.
+"/boundaryLayers/constraintPlanner maxLayerStep":
+  tier: advanced
+  tab: Boundary layers
+  default: 2
+  range: {min: 1}
+  summary: Largest allowed change in layer count between neighbouring faces of a patch.
+"/boundaryLayers/constraintPlanner neutralProjectionFloor":
+  tier: advanced
+  tab: Boundary layers
+  default: 0
+  range: {min: 0, max: 1}
+  summary: Lower limit on layer height where layered and layer-free patches meet (fraction; 0 = off).
+"/boundaryLayers/constraintPlanner heightPlanner":
+  tier: advanced
+  tab: Boundary layers
+  summary: Smooths planned layer heights between neighbouring wall points before the layers are built.
+"/boundaryLayers/constraintPlanner/heightPlanner enabled":
+  tier: advanced
+  tab: Boundary layers
+  default: false
+  summary: Turn the height planner on.
+"/boundaryLayers/constraintPlanner/heightPlanner maxEdgeRatio":
+  tier: advanced
+  tab: Boundary layers
+  default: 1.5
+  range: {min: 1}
+  summary: Largest allowed height ratio between the two ends of a wall edge.
+"/boundaryLayers/constraintPlanner/heightPlanner maxMoveFraction":
+  tier: advanced
+  tab: Boundary layers
+  default: 0.05
+  range: {min: 0, max: 1}
+  summary: Largest height change per point and iteration, as a fraction of its height.
+"/boundaryLayers/constraintPlanner/heightPlanner iterations":
+  tier: advanced
+  tab: Boundary layers
+  default: 1
+  range: {min: 0}
+  summary: Number of height-planner iterations.
+"/boundaryLayers excludedPatches":
+  tier: advanced
+  tab: Boundary layers
+  type: wordList
+  summary: Patches that get no boundary layers (stock cfMesh option; implemented as a single layer).
+
+# ---- offset layers: gaps and columns (2026-11-21) -------------------------------------------------
+"/boundaryLayers maxGapFraction":
+  type: scalar
+  default: 0.3333
+  tier: advanced
+  tab: Boundary layers
+  label: Layers' share of a gap
+  summary: Offset layers only - the largest share of a gap between two facing walls that the layers of each wall may take.
+  help: >
+    A layer stack of constant thickness closes a gap that is narrower than the stacks of its walls.
+    On Rotor37 a 0.45 mm stack on the casing against a tip clearance of 0.35 to 0.87 mm left no
+    cell on the blade tip at all. With this setting the mesher finds the pairs of patches that face
+    each other across a gap (it says which in the log) and thins the layers of each wall there to
+    this share of the gap; beside the gap the thickness returns to the asked value at a gentle
+    slope. The layer of a wall that touches one of the two (a blade's side next to its tip) thins
+    out towards the other wall too. Walls that meet in a corner keep their full layers. The number
+    of layers and the ratio stay; the first cell gets thinner with the stack. Flat patches without
+    layers that are not walls (periodic sides, inlets, outlets) do not count as walls, and two
+    parts of the same patch that face each other are not seen - split such a patch in two.
+    0 switches the limit off (the layers then keep their thickness and may close the gap).
+"/boundaryLayers maxLayerSkewAngle":
+  type: scalar
+  default: 45
+  tier: advanced
+  tab: Boundary layers
+  label: Largest lean of a layer column
+  summary: Offset layers only - a column whose layer cells would lean more than this (degrees) is made as one cell without layers.
+  help: >
+    Each layer column is checked cell by cell before it is built. Around sharp edges (a leading or
+    trailing edge, the rim where a layered wall meets one without layers) the columns lean, are
+    pinched to nothing at the wall or turn over; such cells pass checkMesh but a flow solver does
+    not survive them (Rotor37 - the pressure collapsed within 90 iterations at a fifth of the
+    speed). A column that fails is made as a single cell from the layers' outer edge to the wall;
+    if that cell is not valid either, the column is left out and the wall stands at the layers'
+    outer edge on that face. The log says how much of the layered area each took (Rotor37 - 0.6 %
+    one cell, 0.24 % none). The angle is between the line joining two stacked cells' centres and
+    the normal of the face between them.
+"/boundaryLayers footSmoothingSweeps":
+  type: label
+  default: 20
+  tier: advanced
+  tab: Boundary layers
+  label: Even out the layer columns' feet
+  summary: Offset layers only - how many sweeps spread the wall ends of the layer columns evenly over the wall. 0 puts each on the nearest wall point.
+  help: >
+    A layer column runs from the layers' outer edge to the wall. The nearest wall point is an
+    uneven choice on a surface made of flat triangles - the columns over a triangle keep their
+    spacing, the ones over its edges and corners pile up there. With layers that are thick
+    against the wall's curvature the squeezed columns fail their checks and lose their layers,
+    and the repair that follows digs pits into the layers. Each sweep moves every foot towards
+    the mean of its neighbours' feet and back onto the wall. Measured 2026-11-22, sphere of
+    4000 triangles with 10 layers a quarter of the radius thick - wall faces tilted more than 30
+    degrees 6.4 percent of the area without and 0.2 with, wall area 6.9 percent too large
+    without and 0.05 too small with, one meshing attempt in 7 s instead of five in 80 s;
+    cylinder with layers - 6.5 minutes and three attempts without, 14 s and one with.
+"/boundaryLayers footSmoothingMaxTurn":
+  type: scalar
+  default: 0.3
+  tier: advanced
+  tab: Boundary layers
+  label: Largest move of a column's foot
+  summary: Offset layers only - evening out moves a column's foot at most this share of the column's height away from the nearest wall point.
+  help: >
+    Limits the evening out of the columns' feet (footSmoothingSweeps). Around a real sharp edge
+    the feet belong on the edge; dragged over it, more columns lose their layers (propeller -
+    9.6 percent of the layered area without layers with no limit, 3.8 with no evening out at
+    all). Feet that stand on a sharp edge (their column more than 8 degrees off the normal of
+    the surface triangle below) and the feet next to them are not moved at all. A larger value
+    evens out more on smooth walls (finer sphere - tilted wall area 0.9 percent with no limit,
+    2.6 at 0.3, 3.9 at 0.1).
+"/boundaryLayers continueOntoCoplanarPatches":
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  label: Continue layers onto patches in the same plane
+  summary: 2D mesher only - a patch with fewer layers that lies in the plane of a patch with layers takes the same layers, on to the next corner.
+  use: Leave on. Switch off only to see the patches meshed exactly as given.
+  pros: A layer stack does not end on a flat boundary, where the 2D mesher can only bend it into the boundary.
+  cons: The neighbouring patch gets layers that were not asked for (they cost cells along it; on a symmetry or run-in strip nothing else).
+  typical: on.
+  help: >
+    The 2D mesher gives every patch one layer of cells and then divides it into the layers asked
+    for, patch by patch. Where a patch with several layers runs on, in one plane (under 20 degrees
+    at the shared edge), into a patch with fewer, the layers end as they would at a corner - bent
+    into the boundary of the neighbour. On a flat boundary that leaves cells one layer wide lying
+    along it (a plate behind a run-in strip, 8 layers - 8 faces of skewness 32 and a failed mesh
+    check). With this on the neighbour takes the settings of the layered patch, and so on from
+    patch to patch as far as the plane goes; the mesher says so in a warning that names the
+    patches. The same plate - 5277 cells, largest skewness 1.56, the mesh that results from giving
+    both patches the layers by hand. The 3D meshers do not read this key (their quality pass
+    repairs such cells).
+"/boundaryLayers knifeEdgeFans":
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  label: Fans round sharp edges
+  summary: Offset layers only - a fan of wedge-shaped columns round every sharp convex edge of the layered walls that runs along a grid direction (a trailing edge, the corners of a blunt base).
+  help: >
+    Round a sharp convex edge the layers' outer edge is an arc while the wall under it is a line.
+    Without a fan the columns there are spread over the walls beside the edge; where the layers
+    are thick against the cells, or the edge is a knife edge, they are refused as pinched or
+    leaning and made as single cells the height of the whole stack (NACA 0012 with 22 layers from
+    1e-5 chord - every wall cell of the last 2 percent of the chord 1.4 to 1.9 cm tall beside
+    1e-5). With a fan, hairs leave the edge square to each of its two walls and, round a knife
+    edge, in the middle as well; the faces of the layers' outer edge are divided along those rays
+    (points are made where the rays cross them), the last column on each wall is square at the
+    edge, and the columns between are wedges that stand on the edge itself, as in an O-grid. The
+    first layers of a wedge are one cell, so no cell is thinner across than a first-layer cell is
+    high. Measured on the airfoil in a thin slab, 22 layers - columns without layers 87 to 1,
+    wall cells taller than 0.2 mm at the trailing edge 52 to 0, wall faces off the surface 220 to
+    0, faces over 70 degrees non-orthogonality 254 to 56, absorbed cells 3 to 0; with a blunt
+    trailing edge 0.25 percent of the chord thick - columns without layers 67 to 2.
+    Only edges that run along a grid direction get a fan (any section extruded along an axis,
+    boxes, plates): there the hairs of each grid plane across the edge meet in one point of it.
+    Round an oblique or curved edge (a swept wing, a propeller blade) they would not, and the
+    innermost cells of a fan are needles sheared along the edge; those edges are meshed as
+    without this setting (see knifeEdgeThickness for them). Meshes without such edges do not
+    change.
+"/cutCell uniteSmallFacesOn":
+  type: wordList
+  tier: advanced
+  tab: Cut cells
+  label: Patches whose small faces are united (sliding interfaces)
+  summary: Cut cells only - on the patches named (names or patterns), a cell's small boundary faces are united with a larger face of the same cell and patch before the final repair. A curved surface given as flat facets cuts a cell's boundary into strips along the facets' edges, and at a rim the pieces are tilted against each other; on a sliding interface (a non-conformal couple) such small faces are covered badly by the faces of the other side.
+  use: Name the interface patch of a turning region meshed with cut cells, e.g. uniteSmallFacesOn (rotorInterface);
+  pros: No interface face under a tenth of a cell face at the rim (44 before on the sliding test's turning region); mesh quality unchanged.
+  cons: The united face is not flat (its points lie on the surface, its inner creases are gone). Not meant for walls.
+  typical: not set.
+"/cutCell uniteSmallFaceFraction":
+  type: scalar
+  default: 0.25
+  tier: advanced
+  tab: Cut cells
+  label: United faces - what counts as small
+  summary: With uniteSmallFacesOn - a face is small when it has less than this share of the area its cell has on the patch.
+  use: Leave at 0.25.
+  typical: 0.25; range 0 to 0.5.
+"/cutCell uniteSmallFaceAngle":
+  type: scalar
+  default: 30
+  tier: advanced
+  tab: Cut cells
+  label: United faces - largest angle between the two
+  summary: With uniteSmallFacesOn - a small face is united only with a face of its cell within this angle of it (degrees), so a barrel face is never united with an end face.
+  use: Leave at 30.
+  typical: 30; range 8 to 45.
+"/boundaryLayers knifeEdgeFanSideFraction":
+  type: scalar
+  default: 0.5
+  tier: experimental
+  tab: Boundary layers
+  label: Fans in blocks - join narrow columns beside the fan
+  summary: Offset layers with knifeEdgeFansOblique only - a column right beside a fan in blocks that stands on less than this share of a grid face joins the column behind it (away from the fan). The fan's side cuts narrow pieces off the grid faces next to it; a column on such a piece divides the edge differently from the fan's blocks, and the face between the two is steep.
+  use: Leave at 0.5. 0 switches it off (then only columns under minColumnAreaFraction are joined, as everywhere).
+  pros: Swept wing - 41 faces over 70 degrees to 4, max non-orthogonality 79.3 to 74.6; propeller with a thick stack - 2567 to 1629. Layer coverage unchanged.
+  cons: The joined column's wall faces are wider, so the wall beside the fan is followed a little more coarsely. A lens with a curved rim neither gains nor loses (46, 45).
+  typical: 0.5; range 0 to 1.
+"/boundaryLayers knifeEdgeFansOblique":
+  type: bool
+  default: false
+  tier: experimental
+  tab: Boundary layers
+  label: Fans round oblique and curved sharp edges
+  summary: Offset layers only - fans in blocks round sharp convex edges that do not run along the grid (a swept trailing edge, a blade's edges, the rim of a lens), where the layers are thick against the cells.
+  use: Try it where a swept or curved sharp edge loses its layers (columns made as one cell) with layers thicker than about a cell.
+  pros: Layers reach the edge - columns without layers 0.93 to 0.07 percent of the layered area on a swept wing, 28 to 2.6 percent on a lens with a sharp rim, 5.5 to 0.5 percent on a propeller with a thick stack, with fewer faces over 70 degrees than without (4 against 62, 45 against 978, 1629 against 4781). A box turned against the grid with layers four cells thick - every corner and edge keeps its columns (wall area in the mesh 0.534 for a surface of 0.52).
+  cons: Experimental. At corners where sharp edges meet, the innermost cells of the fans stay poor (the turned box - 618 faces over 70 degrees, the largest 82.2; the mesh passes its check).
+  typical: off.
+  help: >
+    knifeEdgeFans makes its fans of wedge columns only round edges that run along a grid
+    direction. Round any other sharp edge this setting cuts the layers' outer edge by rays from
+    the edge (bands of at most 45 degrees) and by planes across the edge about a cell apart, and
+    builds the wedges of each cell of that lattice as one column, a block. A block has one face
+    per layer level towards the block cells above and below it and one side face towards each
+    neighbouring cell, so its cells are hexahedra except the outermost, which takes up the pieces
+    of the layers' outer edge. Levels lie at fixed distances from the edge. Only lines where the
+    layers are at least knifeEdgeFansFrom cells thick get such a fan; thinner layers are spread
+    over the walls beside the edge as without it. Meshes without such edges, and all meshes with
+    the setting off, do not change.
+"/boundaryLayers followConcaveEdges":
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  label: Follow sharp concave edges
+  summary: Offset layers only - at a sharp concave edge between two layered walls (a step, a junction without fillet) the layers run into the corner and the mesh's wall follows both walls up to the edge.
+  use: Leave on.
+  pros: The wall of the mesh lies on the surface in such corners.
+  cons: None known. The layer cells next to the edge lean towards the corner.
+  typical: yes.
+  help: >
+    The layers' outer edge has a crease over a concave edge, midway between the two walls, and
+    the cut cuts that crease off: a face of the outer edge runs across the corner with feet on
+    both walls, so the wall face under it runs straight from one wall to the other and the
+    mesh's wall cuts the corner off (a shaft meeting a hub's face: a chamfer 10 mm wide, the
+    wall up to one layer thickness off the surface). With this on, the faces of the outer edge
+    are divided along the plane midway between the walls and the dividing points stand on the
+    concave edge itself, so each column of layer cells stands on one wall. It is left out where
+    the concave edge runs into a sharp convex one (a blade's leading edge at its root). Meshes
+    without such edges do not change.
+"/boundaryLayers concaveEdgeAngle":
+  type: scalar
+  default: 60
+  units: degrees
+  tier: advanced
+  tab: Boundary layers
+  label: Concave edge angle
+  summary: Offset layers only, with followConcaveEdges - a concave edge between two layered walls counts as sharp when the walls' normals are this far apart or more.
+  use: Leave at the default.
+  pros: Lower values follow blunter corners as well.
+  cons: Under about 30 degrees the feet of the layer columns already spread evenly without it.
+  typical: 60.
+  help: >
+    A right-angled step has 90 degrees between its walls' normals. Blunter corners are bridged
+    by the columns' feet, which are evened out over the wall.
+"/boundaryLayers outerEdgeFacesByPoints":
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  label: Outer-edge faces across thin edges
+  summary: Offset layers only - a face whose points all lie on the layers' outer edge is a face of that edge and gets a column, also where its centre lies nearer the wall than the outer edge (a face across a thin edge).
+  use: Leave on.
+  pros: No hollow lump of wall beyond a thin edge where the cells are coarser than the layers.
+  cons: None known.
+  typical: yes.
+  help: >
+    Whether a boundary face of the cut lies on the layers' outer edge or on a wall is decided at
+    its centre. A face that runs across a thin edge (a blade's edge on cells coarser than the
+    layers) has its points on the outer edge on the two sides and its centre near the edge
+    itself: judged by its centre it was a wall face, a layer thickness off the wall with nothing
+    under it. Meshes without such faces do not change.
+"/boundaryLayers joinFailedColumns":
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  label: Join failed columns to a neighbour
+  summary: Offset layers only - a face of the layers' outer edge under which neither layers nor one cell fit is built as one cell together with a face next to it, so the wall never stays at the outer edge; a cell without layers whose wall face would be skewed is treated the same way.
+  use: Leave on.
+  pros: No lumps of wall in the flow at thin edges; fewer cells removed by the final repair.
+  cons: The neighbour that takes the failed face in loses its layers there.
+  typical: yes.
+  help: >
+    Three things, all for the few places where a column cannot be built (thin edges on cells
+    coarser than the layers). A face whose wall image is turned over or has no area gets one
+    foot for all its points, so the cell under it ends in a point on the wall. A face under
+    which nothing fits is joined with a neighbouring face into one cell without layers. A cell
+    without layers whose boundary faces would fail the mesh check's skewness (it leans over a
+    small wall face) is joined with a neighbour too; and its side on the boundary is one face
+    instead of a strip per layer. Without this such faces stayed wall faces at the layers'
+    outer edge, or the final repair removed the cell: either way a lump of wall the layers'
+    thickness high. Meshes in which every column can be built do not change. It is not active
+    together with knifeEdgeFansOblique (the two are not brought together yet).
+"/boundaryLayers openFailedColumns":
+  type: bool
+  default: false
+  tier: experimental
+  tab: Boundary layers
+  label: Open failed columns
+  summary: Offset layers only - where neither layers nor one cell fit under a face of the layers' outer edge, the grid cell above it takes the space down to the wall, instead of the face staying a wall face.
+  use: Leave off.
+  pros: The wall stands on the surface there, if the opened cell survives the final repair.
+  cons: On a propeller the opened cells were invalid and the final repair removed them whole, which left larger lumps than without (measured 2026-11-25).
+  typical: no.
+  help: >
+    A trial of a fallback for the last few faces that get no column. Kept for further work on
+    it; see docs/design/layer_fallbacks.md.
+"/boundaryLayers knifeEdgeFansFrom":
+  type: scalar
+  default: 1.2
+  units: cells
+  tier: experimental
+  tab: Boundary layers
+  label: Block fans from this layer thickness
+  summary: Offset layers only, with knifeEdgeFansOblique - a sharp edge that does not run along the grid gets a fan in blocks where the layers are at least this many cell sizes thick (on average along the line).
+  use: Leave at the default.
+  pros: Thin layers keep the simpler treatment, which does well for them.
+  cons: None known.
+  typical: 1.2.
+  help: >
+    With layers thinner than about a cell the layers' outer edge turns round the sharp edge
+    inside single cut cells; divided along the rays of a fan its pieces face away from those
+    cells' centres. There the columns are spread over the walls beside the edge instead.
+"/boundaryLayers knifeEdgeAngle":
+  type: scalar
+  default: 70
+  units: degrees
+  tier: advanced
+  tab: Boundary layers
+  label: Sharp edge from
+  summary: Offset layers only - a convex edge between two layered walls counts as sharp (knifeEdgeFans, knifeEdgeThickness) when the walls' normals are this far apart or more.
+  help: >
+    70 degrees takes in square corners (90) and knife edges (a 16 degree trailing edge - 164).
+    A faceted round surface is far below it.
+"/boundaryLayers knifeEdgeThickness":
+  type: scalar
+  default: 0
+  tier: experimental
+  tab: Boundary layers
+  label: Layer thickness at sharp edges
+  summary: Offset layers only - thin the layers towards sharp convex edges, down to this many cell sizes at the edge (0 - keep the thickness).
+  help: >
+    For sharp edges that get no fan (oblique or curved ones). The layers thin towards the edge -
+    at a point of the wall the distance d from it the thickness is at most this value times the
+    cell size at the edge, plus knifeEdgeSlope times d; the number of layers stays, so every
+    layer gets thinner there. A hair that stands on such an edge is bent so that it leaves the
+    edge between its two walls. Measured on a wedge at 17 degrees to the grid, layers 1.5 cells
+    thick - columns without layers 180 (27 percent of the layered area) without, 104 at 1.0, 45
+    at 0.5. It costs fidelity where a part is thinner than a cell - the thinner layers' outer
+    edge is no longer resolved by the grid there (propeller at 0.5 - wall faces tilted more than
+    30 degrees 0.7 to 1.7 percent of the area), and under 0.2 a knife edge is cut off. Do not use
+    it together with a fan on the same edge (airfoil - worse than the fan alone).
+"/boundaryLayers knifeEdgeSlope":
+  type: scalar
+  default: 0.5
+  tier: experimental
+  tab: Boundary layers
+  label: Growth of the layers away from a sharp edge
+  summary: Offset layers only, with knifeEdgeThickness - the layer thickness grows by this much per distance from the sharp edge.
+  help: >
+    0.5 gives back the full thickness two thicknesses away from the edge.
+"/boundaryLayers minColumnAreaFraction":
+  type: scalar
+  default: 0.1
+  tier: advanced
+  tab: Boundary layers
+  label: Smallest layer column
+  summary: Offset layers only - a column standing on less than this share of a grid cell's face is merged into a neighbouring column.
+  help: >
+    The cut leaves small faces on the layers' outer edge. A column of layer cells on such a face
+    is a stack of cells a thousandth of their neighbours (Rotor37 - cells of 1e-14 m3 beside cells
+    of 3e-11). Columns below this share join the neighbour they share the longest edge with and
+    use its cells. A merged group that cannot carry layers is taken apart again, and a sliver on
+    its own becomes a single cell. 0 switches the merging off.

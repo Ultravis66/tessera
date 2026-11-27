@@ -1,0 +1,249 @@
+# meshDict guide (additions to stock cfMesh)
+
+Stock cfMesh keywords (`surfaceFile`, `maxCellSize`, `boundaryCellSize`, `minCellSize`,
+`localRefinement`, `objectRefinements`, `boundaryLayers { nLayers thicknessRatio
+maxFirstLayerThickness patchBoundaryLayers {...} }`, `renameBoundary`, ...) work as
+documented by cfMesh. This page explains what this fork adds. Every addition is optional;
+leaving it out gives the generic behaviour.
+
+## Cell size per patch
+
+```
+maxCellSize   0.1;      // away from the surface
+minCellSize   0.001;    // automatic refinement on: detail and close surfaces, down to this
+localRefinement
+{
+    blade     { cellSize 0.002; refinementThickness 0.01; }   // target (and maximum) on the patch
+    farfield  { minCellSize 0.05; }                           // automatic refinement stops here
+}
+```
+
+`cellSize` is the stock per-patch target. `minCellSize` inside a patch entry is this fork's:
+automatic refinement of octree boxes that hold only that patch's triangles stops at that
+size (a box that also holds another patch follows the finer of the two). It does not limit
+`cellSize` or `boundaryCellSize`, and does nothing without the global `minCellSize`.
+`boundaryCellSize` applies to every patch, a far field included; to refine only a body, leave
+it out and give the body's patches a `cellSize`. In the GUI these are one table under
+Settings, Patches, which shows for every patch the size the mesher will use and the wall
+cells that gives.
+
+Every setting, with its type, default and help text, is listed in
+[MESHDICT_REFERENCE.md](MESHDICT_REFERENCE.md), which is generated from
+`schema/meshDict.schema.yaml` (the GUI's Settings tab is generated from the same file).
+Settings marked experimental there are research switches: read their help before
+relying on them.
+
+## Patch roles: how the mesher knows what a patch is
+
+The mesher never looks at patch names. Geometry-specific handling is keyed on roles you
+declare inside `boundaryLayers`:
+
+```
+boundaryLayers
+{
+    patchRoles
+    {
+        wall        ( blade_1 blade_2 hub shroud );   // solid walls
+        blade       ( blade_1 blade_2 );              // blade surfaces
+        hub         ( hub );                          // endwalls
+        shroud      ( shroud );
+        periodic    ( periodic_1 periodic_2 );        // periodic / neutral sides
+        inletOutlet ( inlet outlet );                 // flow boundaries
+    }
+    terminationPatches ( inlet outlet );              // layers end on these patches
+}
+```
+
+A patch may carry several roles. Roles the mesher acts on:
+
+| Role | Used for |
+|---|---|
+| `blade`, `hub`, `shroud` | endwall/blade contact-line classification, cap cells at BL/BL junctions, triple-junction detection |
+| `periodic` | periodic-transition protection of bad faces next to periodic patches; neutral seams |
+| `inletOutlet` | classifying a layer ending on a flow boundary (`FlowBoundaryTermination`) |
+| `wall` | junction classification |
+
+With no `patchRoles`, none of this role-specific handling runs.
+
+## Boundary-layer options
+
+All live in the `boundaryLayers` dictionary. Defaults in brackets.
+
+| Keyword | Meaning |
+|---|---|
+| `boundaryLayerArchitecture` [legacyEnhanced] | the layer method: `legacy` (the layer code of original cfMesh, unchanged: fast, no guards, simple geometry only), `legacyEnhanced` ("Legacy enhanced" in the GUI), `constraintPlanner` (plans heights and counts before the cells are created) or `offsetLayers` (below) |
+| `constraintPlanner { maxLayerStep neutralProjectionFloor heightPlanner {...} }` | planner settings |
+| `terminationPatches` | patches where layers end (no layers grown, neighbours tapered) |
+| `excludedPatches` | patches that get no boundary layers |
+| `optimiseLayer`, `optimisationParameters {...}` | smooth layer thickness and normals after generation |
+| `optimiseLayerBuffer` [false] | with `optimiseLayer`, protect a buffer layer during the optimisation. Much better coverage with all layers on Rotor37, at about 24% more cells; skipped safely where the buffer cannot be built. Not used with cut cells |
+| `postBLSnap` [false], `postBLSnapTolerance` | re-project drifted wall points onto the surface before the layers are split |
+| `cfmitchV52aFrontCensus` [false] | census of layer columns that cannot reach full depth. Diagnostic, but it costs about 30% of each pass on Rotor37; the mesh differs slightly with it off |
+| `detectGaps`, `gapThreshold`, `gapPatchPairs`, `gapLoserRing1MaxLayers`, `gapLoserRing1Suppress` (experimental) | reduce layers across narrow gaps; for a set cell count across a gap use `gapFill` below |
+| `tripleJunction*`, `autoDetectBoundaryJunctions`, `blSharpEdgeAngleDeg`, `blblFeatureAngleDeg`, `blblCornerAcuteThreshold` (experimental) | layer handling where three or more patches meet, and the angles that classify sharp layer edges |
+| `useContactLinePolicy`, `useContactLineHeightSmoother`, `contactLineSmoother*` (experimental) | height policy and smoothing along wall/wall junctions |
+| `useHardBLBLCapCells`, `useHardBLBLCapVertexInsertion`, `useHardBLBLReducedCells` (experimental) | cap cells at hard layer/layer junctions |
+| `preRefBLAutoRepair`, `postOptimizerReprojPasses`, `postOptimizerReprojStepFraction`, `periodicNeutralTaperFloor`, other `cfmitch*` (experimental) | repair and taper switches kept from the research branch |
+
+## Offset layers (third layer method)
+
+```
+boundaryLayers
+{
+    boundaryLayerArchitecture offsetLayers;
+    nLayers 0;
+    patchBoundaryLayers
+    {
+        propeller { nLayers 15; thicknessRatio 1.34; maxFirstLayerThickness 2e-5; }
+    }
+}
+```
+
+The other two methods insert one layer of cells at the wall and split it, so the total
+layer thickness is about half a wall cell. This method builds the layers from a cut-cell
+mesh instead. The cells are cut where the distance to a layered wall equals the layer
+thickness, and every cut face is extruded back to its nearest wall points and split.
+
+What it gives:
+
+* The thickness the settings ask for (first cell height times the growth over `nLayers`),
+  independent of the cell size, and a first cell of exactly `maxFirstLayerThickness`.
+* Straight layer lines normal to the wall.
+* Layers on nearly the whole wall: 97% of the full-size propeller carries all 15 layers
+  (the other methods: 36 to 56% on the same geometry, coarser).
+* Speed: the full-size propeller (10.5 million cells) takes about 3.5 minutes.
+
+What it needs (clean geometry):
+
+* Smooth, closed walls that stand alone in the flow: a vehicle body, a propeller, a hull,
+  a sphere. Sharp convex edges (trailing edges, tips) are handled with fans.
+* Wall cells no larger than about the layer thickness. Where they are more than 1.5 times
+  larger the log warns; thin parts and sharp edges are then not followed and the mesh can
+  fail (propeller at 4x cell size).
+* `maxFirstLayerThickness` for every layered patch, and the same `nLayers` and
+  `thicknessRatio` on all of them.
+* It needs no `cutCell` block; the cut-cell repair and its settings apply. Keep the
+  quality loop on.
+
+What it cannot do yet:
+
+* Two layered walls meeting in a concave corner (a blade on a hub when both carry layers).
+  The corner needs its own block of cells, which is not built.
+* A layered wall crossing an inlet, outlet or periodic plane.
+* Gaps narrower than two layer thicknesses (a tip clearance).
+
+Rotor37 fails for the first two reasons; use Legacy enhanced or Constraint planner there. Wall-
+resolved external flow at high speed, where the near-wall cells must have an exact height
+and wall-normal lines, is the kind of case this method is meant for; it has not been run
+on one yet. Numbers:
+[reports/BOUNDARY_LAYER_OPTIONS_2026-11-19.html](reports/BOUNDARY_LAYER_OPTIONS_2026-11-19.html).
+
+## Gap fill: a set number of cells across a narrow gap
+
+```
+gapFill
+{
+    tipGap                       // any name
+    {
+        patches        ( blade_tip shroud );   // the two patches facing each other
+        cellsAcrossGap 6;                      // cells from one patch to the other
+        // maxGap      0.001;                  // fill only where closer than this
+        // layersInGap true;                   // keep one layer sheet on the first patch
+    }
+}
+```
+
+The gap width is measured from the surface, so it is never entered. The octree is refined
+across the gap and the layers are capped there, so the gap holds cells and not thin layer
+stacks. After meshing, the cells across the gap are counted from every face of the first
+patch; the run summary shows the result.
+
+## Cut cells (experimental)
+
+```
+cutCell { enabled true; }
+```
+
+The cells crossed by the surface are clipped by it instead of snapped onto it, so the
+wall faces lie on the geometry and the cells behind them keep their cartesian shape.
+A repair stage then removes the faces checkMesh would reject: it combines faces, merges
+cells, moves free points, splits a pyramid off behind a small wall face and, last,
+absorbs a small wall cell into the wall. Every change is scored with checkMesh's own
+formulas. With boundary layers the repair runs again after the layers and after each
+quality pass.
+
+Run cut cells with the quality loop on (the default): two kinds of cell are not cured
+by the repair alone and need the loop's local refinement. Serial and OpenMP only (no
+MPI). Results and open items: [reports/CODE_REVIEW_2026-11-19.md](reports/CODE_REVIEW_2026-11-19.md).
+`meshRepair` runs the same repair on an existing mesh.
+
+## Quality targets: skewness-driven repair (on by default)
+
+```
+meshQuality
+{
+    enabled               true;  // default; false runs the mesher once, unrepaired
+    targetMaxSkewness     3.5;   // repair wherever a face exceeds this
+    maxAcceptableSkewness 3.8;   // a pass at or above this counts as failing (checkMesh: 4)
+    maxRefinementPasses   4;     // remeshing passes after the first one
+    minRefinementCellSize 1e-5;  // never refine below this (default maxCellSize/256)
+}
+```
+
+`validityGate` (default true): when the mesh the loop keeps still has inverted pyramids,
+negative cells or faces at 90 degrees, those cells are repaired locally at the end (merged
+with a neighbour, or a free point moved; nothing is removed at the wall). `verboseLog true`
+at the top level of meshDict writes the per-item diagnostics to the log.
+
+The quality loop runs on every mesh, with or without this block (the block only changes
+the values). On each finished mesh it measures OpenFOAM's skewness and validity, then:
+
+1. moves the points around faces above the target (OpenFOAM-exact local smoothing; a round
+   is kept only if it lowers the maximum without worsening any validity measure);
+2. repairs face-tet failures (fan centre moved along the face normal), and splits folded
+   layer columns into prisms;
+3. **skew split**: where faces stay above the target next to layer columns (typically where
+   blade and hub layers meet), splits those columns into prisms along whichever diagonal
+   lowers the local skewness most (each column tried alone). Layer heights, and with them
+   the first cell's wall distance, are unchanged. Accepted as a local transaction: no new
+   negative cells, open cells, inverted pyramids or faces at 90 degrees; the largest
+   non-orthogonality in the region may not rise above max(before, 85); face tets may not
+   increase; more faces above the target may not appear. More faces above 70 degrees are
+   allowed (they do not fail checkMesh);
+4. adds sphere refinements at half the local cell size around faces still above the target
+   **and around validity errors** (inverted pyramids, negative cells, faces at 90 degrees),
+   and remeshes, up to `maxRefinementPasses` times.
+
+Passes are ranked by: boundary layers kept; validity errors; skewness tier (at or below the
+target, below the acceptance limit, failing); above the target the lower skewness wins, at
+or below it the fewer face-tet failures. The loop stops at the first pass that does not
+improve once the best pass is at or below the target; otherwise it allows one more try.
+
+Before boundary layers are grown, boundary faces along sharp convex edges of
+layered walls (where two equal layer cells would exceed the target: turning angle above
+`180 - 2 atan(2.5/target)` degrees, 109 for 3.5) are split into a narrow strip next to
+the edge and the rest. Equal thin cells across a wedge of half-angle `a` have skewness
+`2.5/tan(a)` at any cell size; unequal widths bring it down.
+
+Each pass is checked against the first: a pass whose volume changes by more than 1% or that
+loses a whole patch is rejected (refining near holes in the surface lets the outside leak in).
+Near open seams of the surface, refinement stops at three times the widest seam gap.
+The best pass is written as soon as it is found. Refinements are held in memory; meshDict on
+disk is never changed.
+
+## Example: propeller (single wall, single farfield)
+
+The cavitation propeller case (`PropellerCleanDomain_singleFarfield.fms`: one wall
+patch `zone0`, renamed `propeller`, and one `farfield`) needs nothing beyond its old
+meshDict except a `meshQuality` block (skewness target, optional refinement passes):
+
+    meshQuality
+    {
+        targetMaxSkewness     3.5;
+        maxRefinementPasses   3;   // 0: one pass only (max skew 3.57); 3: kept pass 1 (3.24)
+    }
+
+Rotor-only settings (gapPatchPairs, tripleJunction*, periodic handling) are not needed.
+Keys the code does not read are harmless; the GUI's "Check settings" lists them.
+The single-farfield surface is used instead of a box domain: a box made the mesher
+refine more and more towards its corners.

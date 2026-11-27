@@ -1,0 +1,6 @@
+EXE_INC = \
+    -DOF_VERSION=$(WM_PROJECT_VERSION) \
+    -I$(LIB_SRC)/rigidBodyMotion/sixDoFRigidBodyMotion/lnInclude
+
+LIB_LIBS = \
+    -lsixDoFRigidBodyMotion

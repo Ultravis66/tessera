@@ -1,0 +1,4 @@
+rotatingFrameWork.C
+MRFstationaryWallFvPatchVectorField.C
+
+LIB = $(FOAM_USER_LIBBIN)/librotatingFrameWork

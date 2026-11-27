@@ -1,0 +1,45 @@
+Sajben transonic diffuser: data files of the validation case tests/validation/cases/sajben_diffuser.py.
+Every file here is an unchanged copy of a file of the NASA Glenn NPARC Alliance Validation Archive,
+fetched 2026-11-26. Units and normalisation are those of each file's own header.
+
+Archive pages (document titles as on the pages):
+  "Sajben Transonic Diffuser" (case page: Table 1 flow conditions, geometry, references)
+      https://www.grc.nasa.gov/www/wind/valid/transdif/transdif.html
+  "Sajben Transonic Diffuser: Study #1" (C. Towne)   .../transdif/transdif01/transdif01.html
+  "Sajben Transonic Diffuser: Study #2" (D. Yoder)   .../transdif/transdif02/transdif02.html
+  "Sajben Transonic Diffuser: Study #3" (J. Slater)  .../transdif/transdif03/transdif03.html
+  "Sajben Transonic Diffuser: Study #4" (S. Mohler)  .../transdif/transdif04/transdif04.html
+  "Sajben Diffuser" Study #5 (J. Dudek)              .../transdif/transdif05/transdif05.html
+
+Files:
+  lower.pts, upper.pts   wall coordinates, inches, x from the throat: the J1 (bottom) and JMAX (top) lines
+                         of the archive's 81 x 51 grid. From the case page:
+                         https://www.grc.nasa.gov/www/wind/valid/transdif/lower.pts and .../upper.pts
+  sajwpres.data          measured top- and bottom-wall static pressure p/p0 against x/h*, weak shock
+                         (Pexit/Ptin = 0.82). Study #2, Table 2:
+                         https://www.grc.nasa.gov/www/wind/valid/transdif/transdif02/sajwpres.data
+  sajspres.data          the same, strong shock (Pexit/Ptin = 0.72):  .../transdif02/sajspres.data
+  sajwvel.data           measured axial velocity profiles (m/s against y/H) at x/h* = 2.882, 4.611, 6.340,
+                         7.493, weak shock:  .../transdif02/sajwvel.data
+  sajsvel.data           the same, strong shock:  .../transdif02/sajsvel.data
+  p.bot.5sa.gen, p.top.5sa.gen, p.bot.5sst.gen, p.top.5sst.gen
+                         wall pressures COMPUTED by WIND 5.182 (Spalart-Allmaras and Menter SST, 81 x 51 grid),
+                         weak shock, from Study #3, Table 5: .../transdif03/p.bot.5sa.gen etc. Not measurements:
+                         they are the archive's own RANS results, used only to set the tolerances of the case
+                         (how close a RANS code the archive calls "generally good agreement" comes to the data).
+
+Experiments (as cited by the archive): Bogar, Sajben and Kroutil, AIAA J. 21(9) 1983, 1232-1240;
+Salmon, Bogar and Sajben, AIAA J. 21(12) 1983, 1690-1697; Sajben, Bogar and Kroutil, AIAA J. 22(4) 1984,
+465-474; Hsieh, Wardlaw, Bogar and Coakley, AIAA J. 25(1) 1987, 75-81.
+
+sha256:
+  6ab5477ae3499d4081806eb5ac283794046e8c5152b1b25375e2e1cc7c92e837  lower.pts
+  0dabe1eaca2417dfa771cdab6475a26afd5f4f191e470205b0f49f339b391efe  upper.pts
+  ae2541b66d71e7ede514d3572965b00d1ca2510747ba4b8b2fd92690f4f1b167  sajwpres.data
+  5d58b25b6d4da51ff3a79a8b38529474df5490b5b5cb54c3abef0f6947f7f217  sajspres.data
+  c03a848092ba6b03a6176582177cef4311ef8351a93fa69265cc0f10a25ddcdb  sajwvel.data
+  8cbb9a35cc416b302f519de938e9784fee18c8a744000f61cc08cbab498a27a5  sajsvel.data
+  e436c30c51d7acd550c669ae819d7bac92c16a76c70be02c4f2f3879481a6b50  p.bot.5sa.gen
+  0b3673f034f27920f8fe8dd9c640239a20d2380fbff27d0c8f9a77ddb28623c5  p.top.5sa.gen
+  2f7f5daf4616411d8ca4cd75b124b1fbecbc46cb8be166b32c57003a4a779144  p.bot.5sst.gen
+  a7b7e4306432ed13ed46def94e26e772aaa6756b6ecf0a299da9f4311a649dc2  p.top.5sst.gen

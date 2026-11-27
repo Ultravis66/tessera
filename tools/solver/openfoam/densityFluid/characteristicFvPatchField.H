@@ -1,0 +1,161 @@
+/*---------------------------------------------------------------------------*\
+    An open boundary for the density-based solver that lets acoustic waves
+    leave and still keeps the prescribed value: on p and on U, with the same
+    entries on both (type characteristic;).
+
+    The boundary state of a face is made from the two acoustic invariants
+    along its outward normal n, with Z = rho c of the cell next to it:
+
+        R+ = p + Z u.n    leaves the domain (speed u.n + c > 0)
+        R- = p - Z u.n    enters it (speed u.n - c < 0)
+
+    R+ is carried out from the cell, discretised as OpenFOAM's advective
+    condition does (R+_b = (R+_b,old + alpha R+_cell)/(1 + alpha), alpha =
+    (u.n + c) dt/delta). R- is relaxed towards the value R-* that the usual,
+    reflecting condition would give it:
+
+        impose pressure        R-* = 2 pInf - R+_b       (p = pInf)
+        impose velocity        R-* = R+_b - 2 Z UInf.n   (u.n = UInf.n)
+        impose totalPressure   R-* from p0, T0, the flow direction and R+_b
+                               (the state totalPressure, totalTemperature and
+                               totalConditionsInletVelocity would set)
+
+        R-_b = (R-_b,old + K dt R-*)/(1 + K dt),  K = sigma c (1 - M^2)/L
+
+    (Rudy and Strikwerda 1980, Poinsot and Lele 1992: L the length of the
+    domain, sigma about 0.25). Then p_b = (R+_b + R-_b)/2 and u.n_b =
+    (R+_b - R-_b)/(2 Z); the velocity's other components are the cell's
+    (impose pressure), UInf's (impose velocity) or along the flow direction
+    (impose totalPressure). A wave reaching the boundary leaves with the
+    outgoing invariant; the incoming one changes only by the relaxation, so
+    a wave shorter than 1/K is not reflected. At the steady state R-_b =
+    R-*: the state of the reflecting condition, so the converged answer is
+    the same as with fixedValue p (or U, or the total conditions) and the
+    prescribed value is kept exactly.
+
+    Why not OpenFOAM's waveTransmissive: it sets p alone (U is extrapolated),
+    so the boundary state the solver's flux sees is not on the outgoing
+    characteristic and a pulse is reflected by about a quarter whatever lInf
+    is; its steady state is p = pInf - lInf dp/dn, not pInf, wherever the
+    pressure has a gradient normal to the boundary; and it has nothing for
+    an inlet.
+
+    Old values are the fields' old-time boundary values (the condition is
+    on both p and U, so those are the characteristic state of the last
+    step); dt is the local time step with localEuler, else deltaT. Use on p
+    and U of the same patch with the same entries; T: zeroGradient at an
+    outlet, fixedValue at a velocity inlet, totalTemperature at a
+    total-pressure inlet. Supersonic outflow (u.n >= c): p and U from the
+    cell.
+
+    Usage
+        outlet
+        {
+            type             characteristic;
+            impose           pressure;      // pressure | velocity | totalPressure
+            pInf             1e5;           // impose pressure
+            // UInf          (10 0 0);      // impose velocity
+            // p0 1.2e5; T0 300; direction (1 0 0);  // impose totalPressure (direction optional:
+                                            //  the inward normal)
+            relaxationLength 3;             // L: the size of the domain
+            sigma            0.25;          // optional
+            gamma            1.4;
+            value            uniform 1e5;
+        }
+\*---------------------------------------------------------------------------*/
+
+#ifndef characteristicFvPatchField_H
+#define characteristicFvPatchField_H
+
+#include "ofCompat.H"
+#include "fixedValueFvPatchFields.H"
+
+namespace Foam
+{
+
+template<class Type>
+class characteristicFvPatchField
+:
+    public fixedValueFvPatchField<Type>
+{
+public:
+
+    enum class imposeType { pressure, velocity, totalPressure };
+
+private:
+
+    imposeType impose_;
+    scalar pInf_;
+    vector UInf_;
+    scalar p0_, T0_;
+    bool hasDir_;
+    vector dir_;
+    scalar L_;
+    scalar sigma_;
+    scalar gamma_;
+    word pName_, UName_, psiName_, TName_;
+
+    void readImpose(const dictionary& dict);
+
+    //- the boundary state of every face
+    void state(scalarField& pb, vectorField& Ub) const;
+
+    static void pick(Field<scalar>& f, const scalarField& pb, const vectorField&)
+    {
+        f = pb;
+    }
+    static void pick(Field<vector>& f, const scalarField&, const vectorField& Ub)
+    {
+        f = Ub;
+    }
+
+public:
+
+    TypeName("characteristic");
+
+    characteristicFvPatchField
+    (
+        const fvPatch&,
+        const DimensionedField<Type, internalFieldMesh>&,
+        const dictionary&
+    );
+
+    characteristicFvPatchField
+    (
+        const characteristicFvPatchField<Type>&,
+        const fvPatch&,
+        const DimensionedField<Type, internalFieldMesh>&,
+        const fieldMapper&
+    );
+
+    characteristicFvPatchField(const characteristicFvPatchField<Type>&) = delete;
+
+    characteristicFvPatchField
+    (
+        const characteristicFvPatchField<Type>&,
+        const DimensionedField<Type, internalFieldMesh>&
+    );
+
+    virtual tmp<fvPatchField<Type>> clone
+    (
+        const DimensionedField<Type, internalFieldMesh>& iF
+    ) const
+    {
+        return tmp<fvPatchField<Type>>
+        (
+            new characteristicFvPatchField<Type>(*this, iF)
+        );
+    }
+
+    virtual void updateCoeffs();
+
+    virtual void write(Ostream&) const;
+};
+
+} // End namespace Foam
+
+#ifdef NoRepository
+    #include "characteristicFvPatchField.C"
+#endif
+
+#endif

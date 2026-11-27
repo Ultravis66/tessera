@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""What the boundary-layer settings will give, before the mesher runs.
+
+plan(md, patches, bounds) takes the meshDict (a dict), the wall cell size and type of every
+patch and the geometry's bounding box, and returns per layered patch the first layer height,
+growth ratio, stack thickness and the jump to the cell above the layers, with warnings where a
+setting will not do what it seems to ask for. The numbers follow the layer methods as measured
+(tests/settings/check_settings.py):
+
+  legacy, legacyEnhanced, constraintPlanner
+      one sheet of cells about LEGACY_STACK x the wall cell thick is split into nLayers with
+      thicknessRatio; maxFirstLayerThickness is an upper limit on the first layer only.
+  offsetLayers
+      first layer = maxFirstLayerThickness exactly, then thicknessRatio; the stack is
+      whatever that adds up to.
+"""
+import math
+import re
+
+LEGACY_STACK = 0.75        # stack thickness / wall cell size: 0.70 to 0.82 measured
+LEGACY = ('legacy', 'legacyEnhanced', 'constraintPlanner')
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def geometric(h1, r, n):
+    return [h1 * r ** i for i in range(n)]
+
+
+def first_for_stack(H, r, n):
+    return H / n if abs(r - 1) < 1e-9 else H * (r - 1) / (r ** n - 1)
+
+
+def ratio_to_fill(h1, H, n, lo=1.0):
+    """r with h1 (r^n - 1)/(r - 1) = H."""
+    target = H / h1
+    if n < 2 or target <= n:
+        return max(lo, 1.0)
+    hi = max(2.0, lo)
+    for _ in range(60):
+        if (hi ** n - 1) / (hi - 1) >= target:
+            break
+        hi *= 2
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        s = (mid ** n - 1) / (mid - 1) if mid > 1 + 1e-12 else n
+        lo, hi = (mid, hi) if s < target else (lo, mid)
+    return 0.5 * (lo + hi)
+
+
+def layers_to_fill(h1, H, r):
+    """Layers needed for h1 at ratio r to reach thickness H."""
+    if h1 >= H:
+        return 1
+    if abs(r - 1) < 1e-9:
+        return int(math.ceil(H / h1))
+    return int(math.ceil(math.log(1 + H * (r - 1) / h1) / math.log(r)))
+
+
+def request(md):
+    """Global layer settings and the per-patch overrides."""
+    bl = md.get('boundaryLayers') if isinstance(md.get('boundaryLayers'), dict) else {}
+    glob = {'nLayers': int(_num(bl.get('nLayers')) or 0), 'thicknessRatio': _num(bl.get('thicknessRatio')) or 1.0,
+            'maxFirstLayerThickness': _num(bl.get('maxFirstLayerThickness')),
+            'method': str(bl.get('boundaryLayerArchitecture', 'legacyEnhanced')),
+            'capped': str(bl.get('cappedFirstLayerGrowth', 'remainder'))}
+    per = {str(k).strip('"'): v for k, v in (bl.get('patchBoundaryLayers') or {}).items() if isinstance(v, dict)} \
+        if isinstance(bl.get('patchBoundaryLayers'), dict) else {}
+    excluded = [str(x) for x in (bl.get('excludedPatches') or [])] if isinstance(bl.get('excludedPatches'), list) else []
+    return glob, per, excluded
+
+
+def request_for(name, glob, per, excluded):
+    r = dict(glob)
+    r['source'] = 'global' if glob['nLayers'] > 0 else None
+    for key, v in per.items():
+        try:
+            hit = key == name or re.fullmatch(key, name) is not None
+        except re.error:
+            hit = False
+        if not hit:
+            continue
+        for k in ('nLayers', 'thicknessRatio', 'maxFirstLayerThickness'):
+            if v.get(k) is not None:
+                r[k] = _num(v[k])
+                if k == 'nLayers':
+                    r['source'] = 'patch'
+    if any(x == name for x in excluded):
+        r['nLayers'], r['source'] = 0, 'excluded'
+    r['nLayers'] = int(r['nLayers'] or 0)
+    r['thicknessRatio'] = float(r['thicknessRatio'] or 1.0)
+    return r
+
+
+def plan_patch(req, size):
+    """Expected layers on one patch whose wall cells are `size` large."""
+    n, r, cap, method = req['nLayers'], req['thicknessRatio'], req['maxFirstLayerThickness'], req['method']
+    out = {'nLayers': n, 'thicknessRatio': r, 'maxFirstLayerThickness': cap, 'method': method, 'wallCell': size, 'notes': [], 'warnings': []}
+    if method == 'offsetLayers':
+        if not cap:
+            out['warnings'].append('Offset layers needs a first layer height (maxFirstLayerThickness) on this patch: without it no layers are made here.')
+            out['none'] = True
+            return out
+        hs = geometric(cap, r, n)
+        out.update(exact=True, capped=False, ratio=r)
+        stack = sum(hs)
+        if size > 1.5 * stack:
+            out['warnings'].append('The wall cells here (%.3g) are larger than the whole layer stack (%.3g). Offset layers needs wall cells no larger than '
+                                   'about the stack: give this patch a cell size of %.3g or less, or ask for a thicker stack.' % (size, stack, stack))
+    else:
+        H = LEGACY_STACK * size
+        natural = first_for_stack(H, r, n)
+        out['exact'] = False
+        if cap and cap < natural * 0.999 and n > 1:
+            out['capped'] = True
+            if req.get('capped') == 'stretch':
+                rr = min(ratio_to_fill(cap, H, n, r), max(2.0, r))
+                hs = geometric(cap, rr, n)
+                rest = H - sum(hs[:-1])
+                if rest > hs[-1] * 1.001:
+                    hs[-1] = rest
+                out['ratio'] = rr
+                out['notes'].append('The first-layer limit applies, so the growth ratio is raised from %.3g to %.3g to fill the layer sheet (cappedFirstLayerGrowth stretch).' % (r, rr))
+            else:
+                hs = geometric(cap, r, n - 1)
+                last = H - sum(hs)
+                hs.append(last)
+                out['ratio'] = r
+                jump = last / hs[-2]
+                if jump > 2.0:
+                    need = layers_to_fill(cap, H, r)
+                    out['warnings'].append(
+                        'The first-layer limit (%.3g) is smaller than what %d layers at ratio %.3g give here (%.3g), so the last layer takes the rest of the '
+                        'sheet and is %.0f times thicker than the one below it. Ways out: set "capped first layer growth" to stretch (the ratio becomes %.2f), '
+                        'use about %d layers, or use Offset layers.' % (cap, n, r, natural, jump, min(ratio_to_fill(cap, H, n, r), max(2.0, r)), need))
+        else:
+            out['capped'] = False
+            hs = geometric(natural, r, n)
+            out['ratio'] = r
+            if cap:
+                out['notes'].append('maxFirstLayerThickness (%.3g) has no effect here: it is an upper limit, and the first layer comes out at about %.3g anyway.' % (cap, natural))
+        out['notes'].append('With this method the whole stack is about %.0f %% of the wall cell (%.3g), whatever is asked for: the ratio and the layer count only divide it up. '
+                            'For a chosen first layer height and thickness use Offset layers, or change the cell size on this patch.' % (100 * LEGACY_STACK, size))
+        stack = sum(hs)
+    out['first'], out['last'], out['stack'] = hs[0], hs[-1], stack
+    out['heights'] = hs
+    inner = max((hs[i + 1] / hs[i] for i in range(len(hs) - 1)), default=1.0)
+    out['maxJumpInside'] = inner
+    out['jumpOut'] = size / hs[-1] if hs[-1] > 0 else None
+    out['firstAspect'] = size / hs[0] if hs[0] > 0 else None
+    if out['jumpOut'] and out['jumpOut'] > 4.0 and method == 'offsetLayers':
+        out['warnings'].append('The cell above the layers is about %.0f times thicker than the last layer (%.3g against %.3g): add layers or raise the ratio so the stack ends nearer the cell size.'
+                               % (out['jumpOut'], size, hs[-1]))
+    if out['firstAspect'] and out['firstAspect'] > 2000:
+        out['notes'].append('First-layer cells are about %.0f times wider than they are high.' % out['firstAspect'])
+    return out
+
+
+def plan(md, patches, bounds=None):
+    """patches: {name: {'size': wall cell size, 'type': 'wall' | 'patch' | ...}}; bounds: [[lo], [hi]]."""
+    glob, per, excluded = request(md)
+    res = {'method': glob['method'], 'patches': {}, 'warnings': [], 'notes': []}
+    not_walls = []
+    for name, p in patches.items():
+        req = request_for(name, glob, per, excluded)
+        if req['nLayers'] <= 0:
+            continue
+        one = plan_patch(req, p['size'])
+        one['source'] = req['source']
+        one['type'] = p.get('type')
+        res['patches'][name] = one
+        if req['source'] == 'global' and p.get('type') not in (None, 'wall'):
+            not_walls.append(name)
+    if not_walls:
+        res['warnings'].append({'patch': None, 'message':
+            'nLayers is set for every patch, so layers will also be made on %s, which %s not a wall. Layers there usually spoil the mesh. '
+            'Set the layers per patch (the Patches table, or patchBoundaryLayers), or list these under excludedPatches.'
+            % (', '.join(not_walls), 'is' if len(not_walls) == 1 else 'are')})
+    for name, one in res['patches'].items():
+        for w in one['warnings']:
+            res['warnings'].append({'patch': name, 'message': w})
+    # a thin domain: the mesher needs about four cells across it
+    maxc = _num(md.get('maxCellSize'))
+    if bounds and maxc:
+        ext = [bounds[1][i] - bounds[0][i] for i in range(3)]
+        bnd = _num(md.get('boundaryCellSize'))
+        bulk = maxc
+        if bnd and bnd < maxc:
+            k = 0
+            while maxc / 2 ** k > bnd * (1 + 1e-9) and k < 40:
+                k += 1
+            bulk = maxc / 2 ** k
+        i = min(range(3), key=lambda k: ext[k])
+        if ext[i] > 0 and ext[i] / bulk < 3.5:
+            res['warnings'].append({'patch': None, 'message':
+                'The geometry is only %.3g thick along %s, which is %.1f cells of size %.3g. The mesher needs about four cells across the thinnest '
+                'direction: use a maxCellSize of %.3g or less.' % (ext[i], 'xyz'[i], ext[i] / bulk, bulk, ext[i] / 4)})
+    return res

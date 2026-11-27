@@ -1,0 +1,17 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+surfaceFile     "constant/geom.stl";
+maxCellSize     0.1;
+cutCell
+{
+    enabled             true;
+    thinPartLevels      0;
+    cutThinParts        yes;
+    recoverSharpEdges   yes;
+}

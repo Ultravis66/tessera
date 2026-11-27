@@ -1,0 +1,37 @@
+# The solver libraries' names differ between OpenFOAM 13 (fluidSolver, shockFluid) and 14
+# (basicFluidSolver, shockFluidSolver). Both include directories are listed (the one that
+# does not exist is ignored; wmake reads these lines as text and takes no variables in them).
+ifeq ($(shell expr $(WM_PROJECT_VERSION) \>= 14), 1)
+    BASE_SOLVER = basicFluidSolver
+    SHOCK_LIB = shockFluidSolver
+else
+    BASE_SOLVER = fluidSolver
+    SHOCK_LIB = shockFluid
+endif
+
+EXE_INC = \
+    -DOF_VERSION=$(WM_PROJECT_VERSION) \
+    -I$(FOAM_MODULES)/fluidSolver/lnInclude \
+    -I$(FOAM_MODULES)/basicFluidSolver/lnInclude \
+    -I$(LIB_SRC)/physicalProperties/lnInclude \
+    -I$(LIB_SRC)/thermophysicalModels/basic/lnInclude \
+    -I$(LIB_SRC)/MomentumTransportModels/momentumTransportModels/lnInclude \
+    -I$(LIB_SRC)/MomentumTransportModels/compressible/lnInclude \
+    -I$(LIB_SRC)/ThermophysicalTransportModels/thermophysicalTransportModel/lnInclude \
+    -I$(LIB_SRC)/ThermophysicalTransportModels/fluid/lnInclude \
+    -I$(LIB_SRC)/ThermophysicalTransportModels/fluidThermo/lnInclude \
+    -I$(LIB_SRC)/finiteVolume/cfdTools \
+    -I$(LIB_SRC)/finiteVolume/lnInclude \
+    -I$(LIB_SRC)/meshTools/lnInclude
+
+LIB_LIBS = \
+    -l$(BASE_SOLVER) \
+    -lfluidThermophysicalModels \
+    -lmomentumTransportModels \
+    -lcompressibleMomentumTransportModels \
+    -lcoupledThermophysicalTransportModels \
+    -lfiniteVolume \
+    -lmeshTools \
+    -lfvModels \
+    -lfvConstraints \
+    -l$(SHOCK_LIB)

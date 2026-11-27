@@ -1,0 +1,388 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  13
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version         2;
+    format          ascii;
+    class           dictionary;
+    location        "system";
+    object          meshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+writeLineageDiagnostics true;
+
+writeLineageStages ( postTemplateGeneration postSurfaceTopology postPatchAssignmentInitial postSurfaceProjection postPatchAssignmentAfterProjection postMapEdgesAndCorners postOptimiseMeshSurface postCornerSnap postEdgeSnap postEdgeExtraction preBL postBLCreate );
+
+surfaceFile     "constant/triSurface/Rotor37_cfmesh.stl";
+
+maxCellSize     0.012;
+
+boundaryCellSize 0.004;
+
+minCellSize     0.002;
+
+insideMesh      ( 0.214 0 0.025 );
+
+localRefinement
+{
+    blade_1
+    {
+        cellSize        0.001;
+    }
+    blade_2
+    {
+        cellSize        0.002;
+    }
+    blade_3
+    {
+        cellSize        0.002;
+    }
+    blade_4
+    {
+        cellSize        0.001;
+    }
+    hub
+    {
+        cellSize        0.004;
+    }
+    shroud
+    {
+        cellSize        0.004;
+    }
+    periodic_1
+    {
+        cellSize        0.002;
+    }
+    periodic_2
+    {
+        cellSize        0.002;
+    }
+}
+
+constructionQuality
+{
+    surfaceVolumeParityDiagnostic true;
+    cfmitchConstructionL0 true;
+    cfmitchConstructionL1 false;
+    cfmitchConstructionL1MaxH1RelativeChange 0.1;
+    L0Iterations    2;
+    L1Iterations    3;
+    L1AdditionalLayers 1;
+    maxTargetFaces  4096;
+    commitAcceptedCandidates true;
+    failOnUnresolvedHard true;
+    failOnUnresolvedSkew false;
+    cfmitchConstructionClosedLoopV1 true;
+    cfmitchConstructionClosedLoopMaxCycles 6;
+    cfmitchConstructionUseLegacyC2H true;
+    cfmitchConstructionUseLegacyC2IA true;
+    cfmitchConstructionUseLegacyC2IB true;
+    cfmitchConstructionUseLegacyC2IC true;
+    cfmitchConstructionDiagL4ToL1 false;
+    cfmitchPreBLCheckpointV1 false;
+    cfmitchPreBLReplayV1 false;
+    cfmitchPreBLCheckpointT1V1 false;
+}
+
+boundaryLayers
+{
+    cfmitchV8NeutralSeamBackoff true;
+    cfmitchV8NeutralSeamMaxLayers 1;
+    cfmitchV9MergePeriodicFaceFans true;
+    cfmitchV11BProbeNormalRejected true;
+    cfmitchV11CCommitProvenNormalRejected true;
+    cfmitchV10KCrossPatchLayerSync true;
+    cfmitchV15JHardTerminationInterfacePlan true;
+    cfmitchV15KTargetSkew 2;
+    cfmitchV15MProspectiveRegionalSplit false;
+    cfmitchV15NTargetSkew 2;
+    cfmitchV15NRegionalReconstruction false;
+    cfmitchV15NPhysicalCommit false;
+    cfmitchV15LBirthRegionalTopology false;
+    cfmitchV15KProspectiveQuality true;
+    cfmitchConstructionL0 true;
+    cfmitchConstructionL0Commit false;
+    cfmitchV52aFrontCensus true;
+    cfmitchV52bApplyFrontCaps false;
+    boundaryLayerArchitecture constraintPlanner;
+    constraintPlanner
+    {
+        maxLayerStep    2;
+        neutralProjectionFloor 0;
+        heightPlanner
+        {
+            enabled         false;
+            maxEdgeRatio    1.5;
+            maxMoveFraction 0.05;
+            iterations      1;
+        }
+    }
+    blSharpEdgeAngleDeg 85;
+    useContactLinePolicy true;
+    useContactLineHeightSmoother true;
+    contactLineSmootherMinCollapse 0.05;
+    contactLineSmootherMaxMoveFraction 0.25;
+    contactLineSmootherIterations 4;
+    useHardBLBLCapCells true;
+    useHardBLBLCapVertexInsertion true;
+    useHardBLBLReducedCells true;
+    nLayers         0;
+    patchRoles
+    {
+        wall            ( blade_1 blade_2 blade_3 blade_4 hub shroud );
+        blade           ( blade_1 blade_2 blade_3 blade_4 );
+        hub             ( hub );
+        shroud          ( shroud );
+        periodic        ( periodic_1 periodic_2 );
+        inletOutlet     ( inlet outlet );
+    }
+    terminationPatches ( inlet outlet );
+    blblFeatureAngleDeg 35;
+    blblCornerAcuteThreshold 0.5;
+    detectGaps      true;
+    gapThreshold    1e-05;
+    gapPatchPairs   ( ( blade_1 shroud ) ( blade_2 shroud ) ( blade_3 shroud ) ( blade_4 shroud ) );
+    autoDetectBoundaryJunctions true;
+    tripleJunctionSuppressPatches ( hub shroud );
+    tripleJunctionFaceRingExclusion true;
+    tripleJunctionProtectedRing0Scale 0.5;
+    tripleJunctionWallPatches ( blade_1 blade_2 blade_3 blade_4 );
+    tripleJunctionNeutralPatches ( periodic_1 periodic_2 );
+    postBLSnapTolerance 0.0001;
+    postOptimizerReprojStepFraction 0.005;
+    postOptimizerReprojPasses 10;
+    gapLoserRing1Suppress false;
+    gapLoserRing1MaxLayers 0;
+    preRefBLAutoRepair true;
+    periodicNeutralTaperFloor 0;
+    layerScaleRing3 0.45;
+    layerScaleRing4 0.65;
+    thicknessRatio  1.3;
+    maxFirstLayerThickness 0.0001;
+    patchBoundaryLayers
+    {
+        blade_1
+        {
+            nLayers         15;
+            thicknessRatio  1.3;
+            maxFirstLayerThickness 3e-06;
+        }
+        blade_2
+        {
+            nLayers         15;
+            thicknessRatio  1.3;
+            maxFirstLayerThickness 3e-06;
+        }
+        blade_3
+        {
+            nLayers         15;
+            thicknessRatio  1.3;
+            maxFirstLayerThickness 3e-06;
+        }
+        blade_4
+        {
+            nLayers         15;
+            thicknessRatio  1.3;
+            maxFirstLayerThickness 3e-06;
+        }
+        hub
+        {
+            nLayers         15;
+            thicknessRatio  1.3;
+            maxFirstLayerThickness 3e-06;
+        }
+        shroud
+        {
+            nLayers         15;
+            thicknessRatio  1.3;
+            maxFirstLayerThickness 3e-06;
+        }
+        inlet
+        {
+            nLayers         0;
+        }
+        outlet
+        {
+            nLayers         0;
+        }
+        periodic_1
+        {
+            nLayers         0;
+        }
+        periodic_2
+        {
+            nLayers         0;
+        }
+    }
+    cfmitchV15QRecovery false;
+    cfmitchV15QMaxSeeds 4;
+    cfmitchV15QMaxTransactions 2;
+    cfmitchV15QMaxTrialsPerTransaction 2;
+    cfmitchV15QRecoverySkewCeiling 4;
+    cfmitchV15QProductionGate false;
+    cfmitchV15QC1FinalGeometryRecovery false;
+    cfmitchV15QC1MaxTransactions 1;
+    cfmitchV15QC1MaxSeedTrials 1;
+    cfmitchV15QC1RegionRings 2;
+    cfmitchV15QC1MaxRegionCells 256;
+    cfmitchV15QC1MaxMoveFraction 0.1;
+    cfmitchV15QC1StepFractions ( 0.01 );
+    cfmitchV15QC2ComponentAtlas false;
+    cfmitchV15QC2TopComponents 30;
+    cfmitchV15QC2BComponentRecovery true;
+    cfmitchV15QC2BMinComponentCells 65;
+    cfmitchV15QC2BMaxComponentCells 2000;
+    cfmitchV15QC2BBufferRings 2;
+    cfmitchV15QC2BMaxRepairCells 6000;
+    cfmitchV15QC2CFaceTetAwareMotion true;
+    cfmitchV15QC2CFaceTetWeight 0.85;
+    cfmitchV15QC2CBufferLaplacianScale 0.1;
+    cfmitchV15QC2DCoherentWarpField true;
+    cfmitchV15QC2DDiffusionIterations 8;
+    cfmitchV15QC2DSeedRetention 0.7;
+    cfmitchV15QC2DBufferPropagation 0.85;
+    cfmitchV15QC2DLaplacianBlend 0.05;
+    cfmitchV15QC2ERegressionGuidedProtection true;
+    cfmitchV15QC2FComponentCooldown true;
+    cfmitchV15QC2FCooldownAcceptedTransactions 3;
+    cfmitchV15QC2GRecoveryController true;
+    cfmitchV15QC2GMaxLevel0StallsPerComponent 1;
+    cfmitchV15QC2GMaxLevel0GlobalStalls 24;
+    cfmitchV15QC2GMaxLevel0Commits 32;
+    cfmitchV15QC2HExactFaceTetMargin true;
+    cfmitchV15QC2HMaxTransactions 4;
+    cfmitchV15QC2HMaxStageTransactions 12;
+    cfmitchV15QC2HMaxStallsPerComponent 2;
+    cfmitchV15QC2HMaxProbePoints 64;
+    cfmitchV15QC2HProbeFraction 0.0025;
+    cfmitchV15QC2HStepScale 4;
+    cfmitchV15QC2IAFeatureEdgeRecovery true;
+    cfmitchV15QC2IAMaxTransactions 6;
+    cfmitchV15QC2IAMaxStageTransactions 12;
+    cfmitchV15QC2IAMaxStallsPerComponent 2;
+    cfmitchV15QC2IAMaxMoveFraction 0.1;
+    cfmitchV15QC2IBPeriodicSurfaceRestore true;
+    cfmitchV15QC2IBMaxTransactions 6;
+    cfmitchV15QC2IBMaxStageTransactions 12;
+    cfmitchV15QC2IBMaxStallsPerComponent 2;
+    cfmitchV15QC2IBMaxMoveFraction 0.2;
+    cfmitchV15QC2IBProjectionTol 1e-10;
+    cfmitchV15QC2ICPeriodicCommonField true;
+    cfmitchV15QC2ICMaxTransactions 6;
+    cfmitchV15QC2ICMaxStageTransactions 12;
+    cfmitchV15QC2ICMaxStallsPerComponent 2;
+    cfmitchV15QC2ICMaxSeeds 32;
+    cfmitchV15QC2ICMirrorNeighbours 4;
+    cfmitchV15QC2ICTransformSamples 128;
+    cfmitchV15QC2ICMaxMoveFraction 0.1;
+    cfmitchV15QC2ICTransformTolFraction 0.02;
+    cfmitchV15QC2IDMacroBLPacket true;
+    cfmitchV15QC2IDMaxTransactions 1;
+    cfmitchV15QC2IDMaxStageTransactions 3;
+    cfmitchV15QC2IDMaxStallsPerComponent 1;
+    cfmitchV15QC2IDMaxRows 64;
+    cfmitchV15QC2IDMaxMoveFraction 0.2;
+    cfmitchV15QC2IDMaxWallDepartureH1 8;
+    cfmitchV15QC2IDMaxH1RelativeChange 0.1;
+    cfmitchV15QC2IETopologyRecovery true;
+    cfmitchV15QC2IEMaxTransactions 1;
+    cfmitchV15QC2IEMaxStageTransactions 3;
+    cfmitchV15QC2IEMaxTrialsPerTransaction 1;
+    cfmitchV15QC2IEMaxStallsPerComponent 1;
+    cfmitchV15QC2IERecoverySkewCeiling 4;
+    cfmitchV15QC2IFOutwardAgglomeration true;
+    cfmitchV15QC2IGBoundedCavityRecovery true;
+    cfmitchV15QC2IGMaxTransactions 1;
+    cfmitchV15QC2IGMaxTrialsPerTransaction 32;
+    cfmitchV15QGlobalRecoveryMaxEpochs 12;
+    cfmitchV15QC2IGMaxStallsPerComponent 1;
+    cfmitchV15QC2IDProofSeedLevel5 false;
+    cfmitchV15QC2IEProofSeedLevel6IfNone false;
+    cfmitchV15QC2IDStepFractions ( 0.00125 );
+}
+
+renameBoundary
+{
+    defaultName     walls;
+    defaultType     wall;
+    newPatchNames
+    {
+        inlet
+        {
+            newName         inlet;
+            type            patch;
+        }
+        outlet
+        {
+            newName         outlet;
+            type            patch;
+        }
+        hub
+        {
+            newName         hub;
+            type            wall;
+        }
+        shroud
+        {
+            newName         shroud;
+            type            wall;
+        }
+        periodic_1
+        {
+            newName         periodic_1;
+            type            patch;
+        }
+        periodic_2
+        {
+            newName         periodic_2;
+            type            patch;
+        }
+        blade_1
+        {
+            newName         blade_1;
+            type            wall;
+        }
+        blade_2
+        {
+            newName         blade_2;
+            type            wall;
+        }
+        blade_3
+        {
+            newName         blade_3;
+            type            wall;
+        }
+        blade_4
+        {
+            newName         blade_4;
+            type            wall;
+        }
+    }
+}
+
+cfmitchV15QProductionGate false;
+
+cfmitchWriteRetainedBLRows true;
+
+cfmitchQualityTargets
+{
+    maxNonOrth      65;
+    maxSkew         3;
+    minFaceWeight   0.08;
+    minVolRatio     0.02;
+    minDeterminant  0.002;
+}
+
+
+
+// ************************************************************************* //
+
+cfmitchE113BirthV1 true;
+
+e113Mode full;

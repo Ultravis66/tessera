@@ -1,0 +1,64 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Rotating-frame null test: uniform axial flow    
+    \\  /    A nd           |                                        
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      controlDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+solver            shockFluidMRF;
+startFrom         startTime;
+startTime         0;
+stopAt            endTime;
+endTime           8000;
+deltaT            1;
+writeControl      timeStep;
+writeInterval     8000;
+purgeWrite        0;
+writeFormat       binary;
+writePrecision    8;
+writeCompression  off;
+timeFormat        general;
+timePrecision     8;
+runTimeModifiable yes;
+functions
+{
+    flow_inlet
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        select          patch;
+        patch           inlet;
+        fields          (phi);
+        operation       sum;
+        writeFields     no;
+        writeControl    timeStep;
+        writeInterval   1;
+        log             no;
+    }
+    flow_outlet
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        select          patch;
+        patch           outlet;
+        fields          (phi);
+        operation       sum;
+        writeFields     no;
+        writeControl    timeStep;
+        writeInterval   1;
+        log             no;
+    }
+}
+
+// ************************************************************************* //
+
+libs ("libshockFluidMRF.so");

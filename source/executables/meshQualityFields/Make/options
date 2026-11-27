@@ -1,0 +1,10 @@
+EXE_INC = \
+    -DCFMESH_OF_VERSION=$(WM_PROJECT_VERSION) \
+    -I$(LIB_SRC)/finiteVolume/lnInclude \
+    -I$(LIB_SRC)/meshCheck/lnInclude \
+    -I$(LIB_SRC)/meshTools/lnInclude
+
+EXE_LIBS = \
+    -lfiniteVolume \
+    -lmeshCheck \
+    -lmeshTools

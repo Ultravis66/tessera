@@ -1,0 +1,705 @@
+# Plain-language notes per option, shown when the pointer rests on a setting in the GUI and
+# read by the assistant. Fields: use (when to use it, when to leave it), pros, cons, typical.
+# Only what was measured on this code or is certain from how the option works. An option whose
+# effect was never seen on the test geometries says so. Key: "<dictionary path> <key>".
+
+# ---- Mesh size -------------------------------------------------------------------------------
+"/ maxCellSize":
+  use: Always. It is the one size every case needs - the size of the cells far from anything refined.
+  pros: Larger values mean fewer cells and a faster mesh and solve.
+  cons: Every other size is this divided by 2, 4, 8 and so on, so it also fixes which sizes are possible. Too large and the far field is too coarse to carry a wake or a shock.
+  typical: A tenth to a twentieth of the body length for external flow; a sixteenth to a twenty-fourth of the diameter for a pipe.
+"/ boundaryCellSize":
+  use: When the whole surface should be finer than the far field and you do not want to list every patch.
+  pros: One number for all walls.
+  cons: It refines inlets, outlets and far-field faces too, which is usually wasted. Per-patch sizes under Refinement are more economical.
+  typical: A half to a quarter of maxCellSize; leave empty when you set sizes per patch.
+"/ boundaryCellSizeRefinementThickness":
+  use: With boundaryCellSize, to carry the fine cells some distance into the flow instead of one cell deep.
+  pros: A smoother change of size next to the walls.
+  cons: Cell count grows quickly with the distance.
+  typical: Two to four times boundaryCellSize.
+"/ minCellSize":
+  use: When the surface has small features the other sizes would miss - it lets the mesher refine automatically where the surface is finer than the local cells.
+  pros: Small details are caught without drawing refinement regions by hand.
+  cons: The refinement is automatic, so the cell count is harder to predict; on a noisy surface it refines noise.
+  typical: Leave empty unless details are being lost; then a half or a quarter of the wall cell size.
+"/ patchCellSize":
+  use: Do not use in new cases - it is the older way to give a size per patch. Use Refinement, localRefinement.
+  typical: Leave empty.
+"/ subsetCellSize":
+  use: Do not use in new cases - the older way to give a size per surface subset. Use Refinement, localRefinement. Not covered by the settings check.
+  typical: Leave empty.
+"/ keepCellsIntersectingBoundary":
+  use: Rarely. From original cfMesh - it keeps the grid cells the surface passes through instead of removing them, which can help in gaps so narrow that removing those cells leaves nothing. Not re-measured in this version.
+  pros: A mesh in gaps thinner than a cell.
+  cons: Cells may end up joined only through a point or an edge (see checkForGluedMesh) and the surface is followed less faithfully.
+  typical: Off.
+"/ keepCellsIntersectingPatches":
+  use: The same idea as keepCellsIntersectingBoundary, limited to the patches named. From original cfMesh; not re-measured here.
+  typical: Empty.
+"/ removeCellsIntersectingPatches":
+  use: Only together with keepCellsIntersectingBoundary - the patches named are excepted from it. From original cfMesh; not re-measured here.
+  typical: Empty.
+"/ checkForGluedMesh":
+  use: Only with keepCellsIntersectingBoundary, to remove parts of the mesh that hang on the rest by a point or an edge. From original cfMesh; not re-measured here.
+  typical: Off.
+"/ decomposePolyhedraIntoTetsAndPyrs":
+  use: Only if the solver you use cannot take polyhedral cells. OpenFOAM can, so leave it off.
+  pros: A mesh of tetrahedra, pyramids and hexahedra only.
+  cons: More cells and worse quality where the polyhedra were.
+  typical: Off.
+"/ enforceGeometryConstraints":
+  use: Leave off. Only read with the Legacy layer method. From original cfMesh - it stops the run where wall points had to be moved off the geometry to keep the mesh valid, and marks those places, instead of writing the mesh. Not re-measured in this version.
+  typical: Off.
+"/ nonManifoldMeshing":
+  use: Only for a surface with sheets that meet along an edge shared by more than two faces (a baffle inside a duct). From original cfMesh; not re-measured here.
+  typical: Off.
+"/ anisotropicSources":
+  use: To stretch cells in one direction inside a box or beyond a plane (long thin domains, a slab). From original cfMesh. Not tested in this version - try it on a small case first, and check the result with checkMesh.
+  pros: Far fewer cells where the flow changes slowly in one direction.
+  cons: Untested with this version's boundary layers and cut cells.
+  typical: Empty.
+
+# ---- Boundary layers ---------------------------------------------------------------------------
+"/boundaryLayers boundaryLayerArchitecture":
+  use: The first choice to make. Legacy enhanced (default) for internal flow and bodies without knife-thin edges, where a layer about three quarters of a wall cell thick is enough. Offset layers when the first cell height matters (airfoils, plates, wall-resolved runs). Constraint planner for rotor passages with blades meeting hub and shroud. Legacy only to compare with original cfMesh.
+  pros: Legacy enhanced is the cheapest in cells and follows the surface; Offset layers gives exactly the first cell, ratio and number you ask for and survives sharp trailing edges.
+  cons: Legacy enhanced cannot be sized for the flow and turns cells inside out at a sharp edge with more than about three layers; Offset layers costs more cells and its mesh is cut at the outer edge of the layers.
+  typical: Legacy enhanced; Offset layers for external aerodynamics.
+"/boundaryLayers nLayers":
+  use: A quick way to ask for the same number of layers everywhere. It applies to EVERY patch, inlets and outlets included, so for most cases leave it at 0 and set the number per wall under patchBoundaryLayers.
+  pros: One number.
+  cons: Layers on inlets, outlets and symmetry planes, where they are not wanted.
+  typical: 0 here; 3 to 5 per wall for wall functions, 20 or more with Offset layers to resolve the wall.
+"/boundaryLayers thicknessRatio":
+  use: To make each layer this much thicker than the one below it.
+  pros: A higher ratio gives a thinner first cell for the same stack (Legacy enhanced) or a thicker stack for the same first cell (Offset layers).
+  cons: Above about 1.3 the jump between layers costs accuracy. With Legacy enhanced it does not make the stack thicker - it only divides it.
+  typical: 1.2; 1.3 with Offset layers.
+"/boundaryLayers maxFirstLayerThickness":
+  use: With Offset layers it is the first cell height and must be given - choose it from the y+ you want. With the other methods it is only an upper limit, useful where coarse wall cells would give a first cell that is too thick.
+  pros: With Offset layers, the first cell is exactly this.
+  cons: With the other methods a value above what the layers give does nothing, and where it does apply the last layer takes the rest of the stack and can be many times thicker (see cappedFirstLayerGrowth).
+  typical: The height for y+ 30 to 100 with wall functions, or y+ 1 to resolve the wall.
+"/boundaryLayers cappedFirstLayerGrowth":
+  use: Only where maxFirstLayerThickness limits the first cell with Legacy enhanced or Constraint planner. Stretch spreads the layers evenly over the stack; Remainder keeps the ratio and leaves one thick last layer.
+  pros: Stretch removes the large step at the top of the stack (33 times down to 1.8 on the cylinder test).
+  cons: Stretch raises the growth ratio (up to 2) and gave a slightly worse non-orthogonality on Rotor 37, which is why Remainder is the default.
+  typical: Remainder; Stretch when the layer report shows a large jump inside the stack.
+"/boundaryLayers patchBoundaryLayers":
+  use: The normal place to ask for layers - one entry per wall patch with its number of layers, ratio and first-cell limit.
+  pros: Layers only where there are walls; different walls can differ.
+  typical: An entry for every wall that should have layers.
+"/boundaryLayers/patchBoundaryLayers/<name> nLayers":
+  use: The number of layers on this wall. 0 means none.
+  typical: 3 to 5 for wall functions; 8 with Offset layers and wall functions; 20 or more to resolve the wall.
+"/boundaryLayers/patchBoundaryLayers/<name> thicknessRatio":
+  use: The growth ratio on this wall, when it should differ from the general one.
+  typical: 1.2 to 1.3.
+"/boundaryLayers/patchBoundaryLayers/<name> maxFirstLayerThickness":
+  use: The first cell height on this wall (exact with Offset layers, an upper limit otherwise).
+  typical: From the y+ you want on this wall.
+"/boundaryLayers/patchBoundaryLayers/<name> allowDiscontinuity":
+  use: When this wall should have a different number of layers from the walls it touches without forcing them to match. No effect was seen on the test geometries (a pipe and a sphere have no such junction).
+  typical: Off.
+"/boundaryLayers excludedPatches":
+  use: To name patches that should get no layers when nLayers is set for all. Simpler - leave nLayers at 0 and list the walls under patchBoundaryLayers.
+  cons: Implemented as a single layer on those patches, not none.
+  typical: Empty.
+"/boundaryLayers terminationPatches":
+  use: Rotor and duct cases - name the inlet and outlet so the layers on the walls end cleanly where they reach them.
+  typical: The inlet and outlet patches of a rotor passage; empty otherwise.
+"/boundaryLayers patchRoles":
+  use: Rotor and stator passages only. Naming which patches are blade, hub, shroud, periodic and inlet or outlet lets the mesher handle the lines where their layers meet. On a pipe or a body in a box the roles change nothing.
+  cons: A role does not switch layers on or off - that is the number of layers.
+  typical: Empty, except for turbomachinery.
+"/boundaryLayers/patchRoles wall":
+  use: Rotor passages - every wall patch that carries layers.
+"/boundaryLayers/patchRoles blade":
+  use: Rotor passages - the blade surfaces, whose layers meet those of hub and shroud.
+"/boundaryLayers/patchRoles hub":
+  use: Rotor passages - the hub.
+"/boundaryLayers/patchRoles shroud":
+  use: Rotor passages - the casing.
+"/boundaryLayers/patchRoles periodic":
+  use: Rotor passages - the two periodic sides. Layers end at them so both sides can match.
+"/boundaryLayers/patchRoles inletOutlet":
+  use: Rotor passages - inlet, outlet and far-field patches, so layers on the walls are treated properly where they reach them. It does not remove layers from those patches.
+"/boundaryLayers optimiseLayer":
+  use: When the layer thickness varies sharply from face to face (visible as a ragged top of the stack). It smooths thickness and directions after the layers are made.
+  pros: A more even stack.
+  cons: Extra time; it can thin the layers near corners.
+  typical: Off.
+"/boundaryLayers optimiseLayerBuffer":
+  use: With optimiseLayer on geometry where few wall faces reach the full number of layers. It protects a buffer layer during that smoothing, as original cfMesh does.
+  pros: On coarse Rotor 37 the share of the wall with all 15 layers rose (hub 42 to 52 percent, shroud 37 to 66, blade 4 to 15).
+  cons: 24 percent more cells and nearly twice the time there. Not used with cut cells; skipped where the buffer cannot be built.
+  typical: Off.
+"/boundaryLayers untangleLayers":
+  use: Leave unset. It lets the final untangling move points inside the layers; no effect was seen on the test geometries.
+  cons: Layer cells may lose their even spacing where it acts.
+  typical: Unset.
+"/boundaryLayers postBLSnap":
+  use: When wall points have drifted off the surface while the layers were made (thin blades). They are put back on it before the layers are split.
+  pros: On coarse Rotor 37 the mean wall error on a blade fell from 0.067 to 0.013 mm and layer coverage rose.
+  cons: The quality loop then needed more passes - 474 000 cells became 802 000 and the run took half as long again.
+  typical: Off; on when the wall is visibly off the geometry.
+"/boundaryLayers postBLSnapTolerance":
+  use: With postBLSnap - the distance from the surface above which a wall point is put back. Larger values move fewer points.
+  typical: 1e-6 (default); 1e-4 was used for Rotor 37.
+"/boundaryLayers constraintPlanner":
+  use: Settings of the Constraint planner method only. No effect was seen on the pipe and sphere tests; they act where walls with layers meet other patches.
+  typical: Defaults; the Rotor 37 settings file shows a tuned set.
+"/boundaryLayers/constraintPlanner maxLayerStep":
+  use: Constraint planner - the largest change in the number of layers from one wall face to the next, so the count falls in steps towards a junction instead of all at once.
+  typical: 2 (Rotor 37).
+"/boundaryLayers/constraintPlanner neutralProjectionFloor":
+  use: Constraint planner - a lower limit on layer height where a layered wall meets a patch without layers. 0 switches it off.
+  typical: 0.
+"/boundaryLayers/constraintPlanner heightPlanner":
+  use: Constraint planner - an optional smoothing of the planned layer heights between neighbouring wall points before the layers are built. Off in the tuned Rotor 37 settings.
+  typical: Off.
+"/boundaryLayers optimisationParameters":
+  use: Fine controls of optimiseLayer. Only read when optimiseLayer is on. Some showed no effect on the test geometries.
+  typical: Defaults.
+"/boundaryLayers cfmitchV52aFrontCensus":
+  use: Leave off. A diagnostic - it counts, while the layers are split, the layer columns that cannot reach full depth.
+  cons: It took about 30 percent of each pass on coarse Rotor 37.
+  typical: Off.
+# ---- Cut cells -------------------------------------------------------------------------------
+"/ cutCell":
+  use: The settings of the cut-cell wall treatment. They also apply to Offset layers, which are built on it, even when Enabled is off.
+"/cutCell enabled":
+  use: When the snapped mesher cannot follow the geometry (cells turned inside out at thin or sharp features), or for compressible flow without boundary layers. With it on, cubes are sliced by the surface instead of being pulled onto it.
+  pros: It always gives a mesh, sharp edges and thin parts included; the wall faces lie exactly on the geometry; eight default layers mesh around a sharp trailing edge where the snapped mesher fails.
+  cons: 1.7 to 2.3 times the cells of the snapped mesh on the test shapes; irregular cells at the wall; default layers come out thinner (a quarter to a half of the wall cell).
+  typical: Off; on for geometry with sharp or thin features.
+"/ rootBoxShift":
+  use: Leave at its default. With cut cells or Offset layers it moves the grid a third of a cell so that no grid plane lies exactly in a flat boundary of the domain. Set 0 only if the mesh must be exactly symmetric about the centre of the geometry.
+  pros: Flat inlets, outlets and symmetry planes come out flat (side-plane faces out of plane on the airfoil test - about 950 without, 0 to 2 with) and the worst skewness drops.
+  cons: The mesh is no longer symmetric about the geometry's centre planes.
+  typical: 0.3333 with cut cells or Offset layers; 0 otherwise.
+"/cutCell splitAtPatchJunctions":
+  use: Leave on. Where the cut passes from one patch to another inside a cell it would slice the corner off; this puts the corner back, including where the outer edge of Offset layers meets a symmetry plane or an inlet, and where three surfaces meet.
+  pros: Sharp edges between patches and flat domain boundaries; the inlet area comes out right.
+  cons: Not yet tried on Rotor 37 or the propeller with cut cells.
+  typical: On.
+"/cutCell exactFlatBoundaries":
+  use: Leave on. The flat boundaries (inlet, outlet, periodic side, symmetry plane, a side of a box) are cut by their own plane.
+  pros: Flat boundaries are flat to rounding and their edges with the walls are sharp; no tilted corner faces on the walls; periodic sides match; with offset layers the layer faces in a flat side keep that side's patch (pipe outlet 11.5 % short without, 0.3 % with).
+  cons: None found on the ten layered test cases and Rotor 37. Turn it off to compare if a flat boundary looks wrong.
+  typical: On.
+"/cutCell absorbLayerColumns":
+  use: Leave off.
+  pros: Off - no pits as deep as the boundary layers on a mesh that passes.
+  cons: Off - a bad column has to be repaired another way, which can take more repair rounds.
+  typical: Off.
+"/cutCell thinPartCells":
+  use: Leave at 1. Raise to 2 for blades and plates whose edges matter, and expect many more cells.
+  pros: Thin edges are followed without setting refinement by hand; the log says how much wall area was refined.
+  cons: More cells where the geometry is thin (propeller without layers 219 000 -> 460 000 at the defaults).
+  typical: 1; 2 for quality work on thin blades; 0 to switch off.
+"/cutCell thinPartLevels":
+  use: Leave at 2. Use 1 to save cells, 3 if edges are still blunt.
+  pros: Keeps the cell count bounded at tapering edges.
+  cons: A part thinner than a quarter of a cell is still not followed at 2.
+  typical: 2.
+"/cutCell keepDisconnectedRegions":
+  use: Cut cells - leave off unless the case has several flow regions on purpose (two ducts in one mesh).
+  pros: Off - closed cavities and pockets inside overlapping parts do not end up in the mesh as dead cells with walls.
+  cons: Off - a second flow region that is meant to be there is removed (the log says so, with a warning above 5 percent of the mesh).
+  typical: no.
+"/cutCell cutThinParts":
+  use: Geometry with plates, fins or trailing edges thinner than the cells, meshed with cut cells and no boundary layers. Use together with recoverSharpEdges.
+  pros: Thin parts stay in the mesh without refining down to their thickness; no extra cells, no measurable extra time.
+  cons: No effect with offset layers. Alone it leaves the rim of a thin part stepped.
+  typical: yes together with recoverSharpEdges yes; default off.
+"/cutCell recoverSharpEdges":
+  use: Bodies with sharp edges inside one patch (a box, a bracket, a blade exported as one surface), meshed with cut cells and no boundary layers.
+  pros: Edges and corners come out exact instead of chamfered one cell wide; Rotor 37 without layers passes at the first attempt.
+  cons: No effect with offset layers. Cells at an edge are split in two, most of them to a new point on a grid edge; more faces above 70 degrees non-orthogonality (airfoil 63 -> 428). On an airfoil the flow came out closer to the reference (Cl -4.2 -> -1.7 percent).
+  typical: yes on sharp-edged bodies without layers; default off.
+"/cutCell minCellVolumeFraction":
+  use: Compressible flow on cut cells without boundary layers. Cut cells smaller than this fraction of the grid cell they came from are merged with a neighbour, because a density-based solver takes its time step from the smallest cell.
+  pros: The nozzle with a shock converges like the snapped mesh and gives the same mass flow; without it the run never settled.
+  cons: Merged cells are irregular (worst skewness 1.9 to 3.4 on that mesh). Off with boundary layers - the default layer generator stops on merged wall cells, and under Offset layers it makes the layer columns uneven (turbulent pipe friction 12 percent low instead of 3).
+  typical: 0.2 with cut cells and no layers (0.1 was not enough); 0 with any boundary layers.
+"/cutCell snapFraction":
+  use: Leave at the default. Grid points closer to the surface than this fraction of a cell are pushed away to that distance, so no cut is thinner than it.
+  pros: No sliver cells.
+  cons: A layer of thinner cells where the grid lies close to a boundary (which the grid shift avoids for flat boundaries).
+  typical: 0.2; 0.1 to 0.3 all pass on Rotor 37.
+"/cutCell finalRepair":
+  use: Leave on. After the layers and the quality loop, faces that would fail checkMesh are repaired locally by merging cells or moving interior points.
+  typical: On.
+"/cutCell finalRepairKeepWallClosed":
+  use: Leave off unless a later tool needs the wall to be one closed surface; checkMesh does not.
+  typical: Off.
+"/cutCell finalAbsorbFraction":
+  use: Leave at the default. In the final repair, the largest wall cell (as a fraction of its neighbour) that may be removed when it would fail checkMesh and nothing else works.
+  cons: A removed wall cell leaves a small dent in the wall.
+  typical: Default.
+"/cutCell finalMoveFraction":
+  use: Leave at the default. How far interior points may move in the final repair, as a fraction of their longest edge.
+  typical: 0.3.
+"/cutCell absorbFraction":
+  use: Leave at the default. In the cut-stage repair, a bad wall cell smaller than this fraction of its largest neighbour may be removed into the wall when no merge passes.
+  cons: Each removal dents the wall by the size of that cell.
+  typical: 0.25.
+"/cutCell absorbInvalidFraction":
+  use: Leave at the default. The same limit for a cell that is turned inside out, which fails checkMesh whatever else is done.
+  typical: 1.
+"/cutCell dropFraction":
+  use: Leave at the default. Tiny inside-out cut cells below this fraction of their neighbour are dropped as a last resort.
+  typical: 0.1.
+"/cutCell repairMaxSkewness":
+  use: The skewness the cut-stage repair aims for. Lower it only if the solver struggles on the cut cells; the repair then merges more.
+  cons: Lower targets mean more merging and more irregular cells.
+  typical: 3.5 (checkMesh fails above 4).
+"/cutCell repairMaxNonOrtho":
+  use: The non-orthogonality (degrees) the repair aims for.
+  typical: 80 (checkMesh fails at 90).
+"/cutCell repairMaxAspectRatio":
+  use: The aspect ratio above which a cut cell is merged with a neighbour.
+  typical: 900 (checkMesh fails above 1000).
+"/cutCell repairRounds":
+  use: Leave at the default; raise it only if the log says faces above the targets remain after the last round.
+  typical: 30.
+"/cutCell repairMoves":
+  use: Leave on. It lets the repair move grid points that are not on the surface.
+  typical: On.
+"/cutCell repairGroupMerges":
+  use: Leave on. It lets the repair merge three or more cells where merging two does not pass.
+  typical: On.
+"/cutCell optimiseVolume":
+  use: Leave at the default. It smooths the interior of a cut mesh at the end with the wall points held. Boundary layers need it; without layers it is slow and changed nothing on Rotor 37.
+  typical: On with boundary layers, off without (the default does this).
+"/cutCell slideLayersAtEndPlanes":
+  use: Leave on. With cut cells and layers, a layer point that would cross a flat end plane (inlet, outlet, periodic) is slid into the plane instead of the layer step being collapsed there.
+  typical: On.
+# ---- Quality ----------------------------------------------------------------------------------
+"/ meshQuality":
+  use: The targets of the quality loop, which meshes, measures with checkMesh's own formulas, repairs or refines locally, and keeps the best pass.
+"/meshQuality enabled":
+  use: Leave on. Without it one pass is made and written whatever its quality.
+  pros: On gives a mesh that passes checkMesh where one pass would not.
+  cons: Extra passes take time on hard geometry.
+  typical: On.
+"/meshQuality targetMaxSkewness":
+  use: The skewness the loop tries to reach. Lower it for a solver that is sensitive to skew faces.
+  cons: A lower target can cost extra passes and local refinement.
+  typical: 3.5 (checkMesh fails at 4).
+"/meshQuality maxAcceptableSkewness":
+  use: The skewness at or above which a pass counts as failed.
+  typical: 3.8.
+"/meshQuality maxRefinementPasses":
+  use: How many times the loop may refine locally and mesh again after the first pass. 0 gives one pass only.
+  pros: More passes can remove the last bad faces.
+  cons: Each pass costs a full mesh generation and adds cells.
+  typical: 4.
+"/meshQuality minRefinementCellSize":
+  use: A floor on the cell size the loop may refine to, so it cannot run away at one bad spot.
+  typical: Default (maxCellSize / 256).
+"/meshQuality validityGate":
+  use: Leave on. If the kept mesh still fails regular checkMesh it is repaired locally.
+  typical: On.
+"/ verboseLog":
+  use: Only when investigating a problem. It writes one line per cell, point, edge or repair candidate.
+  cons: A very large log and a slower run.
+  typical: Off.
+
+# ---- Patches ----------------------------------------------------------------------------------
+"/ renameBoundary":
+  use: To give the patches of the final mesh their names and OpenFOAM types. Needed with an .stl surface, which carries no types - without it every patch is "empty" and checkMesh fails.
+  typical: One entry per patch with its type (wall, patch, symmetry).
+"/renameBoundary newPatchNames":
+  use: The list of patches to rename or retype.
+"/renameBoundary/newPatchNames/<name> newName":
+  use: A new name for this patch; leave it out to keep the name.
+"/renameBoundary/newPatchNames/<name> type":
+  use: The OpenFOAM type of this patch - wall for solid surfaces, patch for inlets and outlets, symmetry for symmetry planes.
+"/renameBoundary defaultName":
+  use: A name for every patch not listed. Rarely needed.
+"/renameBoundary defaultType":
+  use: A type for every patch not listed, for example patch.
+
+# ---- Geometry ---------------------------------------------------------------------------------
+"/ surfaceFile":
+  use: Always - the surface that bounds the flow. It must be closed. An .fms file keeps patch types and feature edges; an .stl keeps only patch names.
+"/ geometryPreprocessing":
+  use: For a surface with duplicated or nearly coincident points (common in exported STL). It welds them before meshing.
+  typical: Off unless the surface check reports open edges that are really duplicated points.
+"/geometryPreprocessing active":
+  use: Switch the surface cleaning on.
+  typical: Off.
+"/geometryPreprocessing weldNearPoints":
+  use: With the cleaning on - merge surface points closer than weldTolerance.
+"/geometryPreprocessing weldTolerance":
+  use: The distance below which two surface points are treated as one.
+  cons: Too large a value merges real small features.
+  typical: Well below the smallest cell size.
+"/geometryPreprocessing selectiveWeld":
+  use: Weld only where that does not join two distinct features.
+"/geometryPreprocessing autoScaleWithCellSize":
+  use: Limit the weld tolerance to a fraction of minCellSize, so cleaning can never remove something a cell could resolve.
+"/geometryPreprocessing minFeatureToCellRatio":
+  use: The fraction used by autoScaleWithCellSize.
+"/geometryPreprocessing reportOnly":
+  use: See what the cleaning would change without changing anything.
+"/geometryPreprocessing writeDiagnostics":
+  use: Not implemented - setting it does nothing.
+
+# ---- Boundary layers: the remaining controls ----------------------------------------------------
+"/ boundaryLayers":
+  use: Whenever the flow has a wall boundary layer that matters (drag, heat transfer, separation). Leave the whole dictionary out for inviscid flow or a quick first mesh.
+  pros: Thin, wall-aligned cells where the velocity changes fastest - far fewer cells than refining the whole mesh to that size.
+  cons: The stage most likely to hurt mesh quality at sharp edges, thin trailing edges and narrow gaps.
+  typical: nLayers 3 to 5 with wall functions, 10 to 20 for a wall-resolved mesh. See the recipes in the Guide.
+"/boundaryLayers/constraintPlanner/heightPlanner enabled":
+  use: Only with boundaryLayerArchitecture constraintPlanner. It evens out layer heights between neighbouring wall points before the layers are built.
+  cons: constraintPlanner is not the validated path - the default legacyEnhanced and offsetLayers are.
+  typical: Left at its default.
+"/boundaryLayers/constraintPlanner/heightPlanner iterations":
+  use: More passes give smoother height transitions, at a small cost in time.
+"/boundaryLayers/constraintPlanner/heightPlanner maxEdgeRatio":
+  use: Lower it if layer height jumps visibly between neighbouring wall points; a value nearer 1 forces more uniform heights.
+  cons: A tight ratio spreads a local thinning (at a corner, say) over a wide area.
+"/boundaryLayers/constraintPlanner/heightPlanner maxMoveFraction":
+  use: Lower it if the planner oscillates; it limits how far a height may change in one pass.
+"/boundaryLayers/optimisationParameters featureSizeFactor":
+  use: Only read with optimiseLayer on. Limits layer thickness to this fraction of the local feature size, so layers thin out in narrow places instead of colliding.
+  cons: Must be below 1. A small value thins layers more than needed.
+  typical: 0.3 (the default).
+"/boundaryLayers/optimisationParameters maxNumIterations":
+  use: Only read with optimiseLayer on. More passes of the layer smoothing.
+  typical: 5 (the default).
+"/boundaryLayers/optimisationParameters maxThicknessIterations":
+  use: Only read with optimiseLayer on. A safety limit on the thickness adjustment loop.
+  typical: 100 (the default); there is rarely a reason to change it.
+"/boundaryLayers/optimisationParameters minThicknessFraction":
+  use: Only read with optimiseLayer on. The floor below which the smoothing may not thin a layer, as a fraction of the requested thickness.
+  typical: 0.0001 (the default).
+"/boundaryLayers/optimisationParameters nSmoothNormals":
+  use: Only read with optimiseLayer on. More passes make the layer directions vary more gradually along the wall; 0 switches the smoothing off.
+  typical: 5 (the default).
+"/boundaryLayers/optimisationParameters reCalculateNormals":
+  use: Only read with optimiseLayer on. Recomputes the layer directions from the current mesh during smoothing.
+"/boundaryLayers/optimisationParameters recalculateNormals":
+  use: The same switch as reCalculateNormals; if both are given this spelling wins.
+"/boundaryLayers/optimisationParameters relFlatnessTol":
+  use: Only read with optimiseLayer on. Decides when a warped layer base face is split into triangles.
+"/boundaryLayers/optimisationParameters relThicknessTol":
+  use: Only read with optimiseLayer on. How much the thickness may differ between neighbouring layer points before it is evened out.
+  cons: Must be below 1.
+  typical: 0.15 (the default).
+
+# ---- Refinement ---------------------------------------------------------------------------------
+"/ localRefinement":
+  use: The usual way to get fine cells on one patch - the body in an external flow, a blade, a nozzle throat - while the rest of the domain stays coarse.
+  pros: Cells are spent only where the named patch is.
+  cons: Sizes change in steps of two, so the size you get is the largest octree size not above what you ask.
+  typical: Body patches 1/4 to 1/16 of maxCellSize, with a refinementThickness of a few cells.
+"/localRefinement/<name> cellSize":
+  use: Give the size you want on this patch. Use this or additionalRefinementLevels, not both.
+  cons: A target above boundaryCellSize has no effect, because boundaryCellSize applies to every patch.
+"/localRefinement/<name> additionalRefinementLevels":
+  use: Instead of cellSize, when you think in halvings of maxCellSize (1 level = half, 2 = quarter).
+  pros: Stays consistent if maxCellSize is changed later.
+"/localRefinement/<name> refinementThickness":
+  use: Keep the patch's fine cells for this distance into the flow, so the boundary layer and near-wall flow sit in uniform cells.
+  cons: Cell count grows quickly with thickness.
+  typical: 3 to 10 of the patch's cells; more than the total layer thickness.
+"/localRefinement/<name> minCellSize":
+  use: With the global minCellSize on - stop automatic refinement at this size on a patch that needs no detail (far field, casing).
+  pros: Saves cells where curvature or proximity would otherwise trigger refinement for nothing.
+"/ objectRefinements":
+  use: Fine cells in a region of the flow away from walls - a wake, a shock, a jet, a shear layer.
+  pros: The only way to refine where there is no surface.
+  cons: You have to know where the flow feature will be; a box in the wrong place only costs cells.
+  typical: A box or cone over the wake at 2 to 4 times the body's cell size.
+"/objectRefinements/<name> type":
+  use: box for most regions, sphere around a point, cone for a spreading jet or wake, hollowCone for an annulus, line for a thin region along a segment.
+"/objectRefinements/<name> cellSize":
+  use: The size wanted inside the object. Where objects overlap, the finest wins.
+"/objectRefinements/<name> additionalRefinementLevels":
+  use: Instead of cellSize, as halvings of maxCellSize.
+"/objectRefinements/<name> refinementThickness":
+  use: Also refine this far outside the object, for a gentler transition.
+"/objectRefinements/<name> centre":
+  use: Centre of a box or sphere.
+"/objectRefinements/<name> lengthX":
+  use: Box size along x (the box is axis-aligned).
+"/objectRefinements/<name> lengthY":
+  use: Box size along y.
+"/objectRefinements/<name> lengthZ":
+  use: Box size along z.
+"/objectRefinements/<name> radius":
+  use: Sphere radius.
+"/objectRefinements/<name> p0":
+  use: First end point of a cone, hollow cone or line.
+"/objectRefinements/<name> p1":
+  use: Second end point of a cone, hollow cone or line.
+"/objectRefinements/<name> radius0":
+  use: Cone radius at p0. Equal radii at both ends give a cylinder.
+"/objectRefinements/<name> radius1":
+  use: Cone radius at p1.
+"/objectRefinements/<name> radius0_Inner":
+  use: Hollow cone - inner radius at p0.
+"/objectRefinements/<name> radius0_Outer":
+  use: Hollow cone - outer radius at p0.
+"/objectRefinements/<name> radius1_Inner":
+  use: Hollow cone - inner radius at p1.
+"/objectRefinements/<name> radius1_Outer":
+  use: Hollow cone - outer radius at p1.
+"/ surfaceMeshRefinement":
+  use: Refine near a surface that is not part of the geometry - for example an expected shock or wake sheet drawn as a surface file.
+  cons: Needs an extra surface file; an object refinement is simpler when a box or cone will do.
+"/surfaceMeshRefinement/<name> surfaceFile":
+  use: The surface file that marks where to refine. It does not become a boundary.
+"/surfaceMeshRefinement/<name> cellSize":
+  use: The size wanted near that surface.
+"/surfaceMeshRefinement/<name> additionalRefinementLevels":
+  use: Instead of cellSize, as halvings of maxCellSize.
+"/surfaceMeshRefinement/<name> refinementThickness":
+  use: How far from the surface the fine cells are kept.
+"/ edgeMeshRefinement":
+  use: Refine along curves - a leading edge, a trailing edge, a sharp lip - without refining the whole patch.
+  pros: The cheapest way to resolve a thin edge.
+  cons: Needs the curves in a separate edge file.
+"/edgeMeshRefinement/<name> edgeFile":
+  use: The file with the curves (.eMesh or .vtk).
+"/edgeMeshRefinement/<name> cellSize":
+  use: The size wanted along the curves.
+"/edgeMeshRefinement/<name> additionalRefinementLevels":
+  use: Instead of cellSize, as halvings of maxCellSize.
+"/edgeMeshRefinement/<name> refinementThickness":
+  use: How far from the curves the fine cells are kept.
+"/ gapFill":
+  use: A narrow gap between two walls that must hold a set number of cells - a blade tip clearance, a seal.
+  pros: You give a cell count; the mesher measures the gap itself.
+  cons: Refines the octree across the whole gap region, which can add many cells. Used on Rotor37's tip gap (snapped, cut cells and Offset layers); not tried on the simple validation cases.
+"/gapFill/<name> patches":
+  use: The two patches that face each other. Put first the one whose boundary layer should be kept (the blade tip), second the opposite wall.
+"/gapFill/<name> cellsAcrossGap":
+  use: The number of cells wanted from one wall to the other, layer cells included. It means the same with every wall method.
+  pros: You get about what you ask - 6 asked gave 6 to 7 across Rotor37's tip gap on cut cells.
+  cons: The gap's cells are isotropic, so a thin gap with many cells across is expensive (Rotor37 - 4 across 0.2 million cells, 6 across 1.7 million). With Offset layers the total cannot be below the number of layers plus two; the log states the split. Snapped mesher with layersInGap on - the first patch's nLayers must be at least this minus 2.
+  typical: 4 to 6 for a tip clearance; with Offset layers, the number of layers plus 3.
+"/gapFill/<name> layersInGap":
+  use: On to keep a boundary-layer sheet on the first patch inside the gap, for an exact count. Off for octree cells only.
+  pros: On - the count is exact and the wall cells are thin.
+  cons: Off - the count lands near the request, since octree cells only halve.
+"/gapFill/<name> maxGap":
+  use: Fill only where the two patches are closer than this, so wide parts of the same patch pair are left alone.
+  typical: Left out - the default is three times the narrowest gap found.
+"/patchCellSize/<name> cellSize":
+  use: The older way to set a size on a patch. localRefinement does the same and also takes a thickness.
+"/subsetCellSize/<name> cellSize":
+  use: The older way to set a size on a surface subset of an .fms file.
+"/anisotropicSources/<name> type":
+  use: box stretches or squeezes cells inside a box along x, y, z; plane does so normal to a plane. Not exercised by the validation cases yet - check the mesh before relying on it.
+"/anisotropicSources/<name> centre":
+  use: Centre of the box.
+"/anisotropicSources/<name> lengthX":
+  use: Box size along x.
+"/anisotropicSources/<name> lengthY":
+  use: Box size along y.
+"/anisotropicSources/<name> lengthZ":
+  use: Box size along z.
+"/anisotropicSources/<name> scaleX":
+  use: Cell scaling along x inside the box - below 1 gives thinner cells in x, above 1 longer ones.
+"/anisotropicSources/<name> scaleY":
+  use: Cell scaling along y inside the box.
+"/anisotropicSources/<name> scaleZ":
+  use: Cell scaling along z inside the box.
+"/anisotropicSources/<name> origin":
+  use: A point on the plane.
+"/anisotropicSources/<name> normal":
+  use: The direction in which the plane source scales cells.
+"/anisotropicSources/<name> scalingDistance":
+  use: How far from the plane the scaling acts.
+"/anisotropicSources/<name> scalingFactor":
+  use: Cell scaling normal to the plane - below 1 gives thinner cells.
+
+# ---- Experimental: the turbomachinery (Rotor37) switch set ----------------------------------------
+# These were developed together on the Rotor37 blade passage (constraintPlanner layers, periodic
+# sides, tip gap). They are tested as a set by the rotor37_coarse regression case, not one by one.
+"/boundaryLayers autoDetectBoundaryJunctions":
+  use: For a blade passage or any case where layered walls meet walls or patches without layers. It finds those junctions from the layer counts, so no patch lists are needed.
+  pros: Nothing to keep in step with patch names.
+  cons: Part of the Rotor37 switch set - tested only together with the others. Do not change it alone on that case.
+  typical: On in the Rotor37 set; absent elsewhere.
+"/boundaryLayers blSharpEdgeAngleDeg":
+  use: Decides which wall edges are treated as sharp when layers are built. Raise it if smooth but tightly curved edges are being treated as sharp.
+  cons: Part of the Rotor37 switch set; do not change it alone on that case.
+  typical: 85 in the Rotor37 set.
+"/boundaryLayers blblFeatureAngleDeg":
+  use: Where two layered walls meet (blade and hub) - above this angle between them the layers are ramped down toward the junction.
+  cons: Part of the Rotor37 switch set; do not change it alone on that case.
+  typical: 35 in the Rotor37 set.
+"/boundaryLayers blblCornerAcuteThreshold":
+  use: Decides when a corner between two layered walls counts as acute and gets the stricter handling.
+  cons: Part of the Rotor37 switch set; do not change it alone on that case.
+  typical: 0.5 in the Rotor37 set.
+"/boundaryLayers cfmitchV10KCrossPatchLayerSync":
+  use: Keeps the number of layers consistent where two layered patches meet, so no column changes count across the junction.
+  cons: Part of the Rotor37 switch set; do not change it alone on that case.
+  typical: On in the Rotor37 set.
+"/boundaryLayers cfmitchV11BProbeNormalRejected":
+  use: A diagnostic for periodic sides - it examines face fans the normal check rejected and reports, without changing the mesh.
+  cons: Adds output only. Part of the Rotor37 switch set.
+"/boundaryLayers cfmitchV11CCommitProvenNormalRejected":
+  use: With periodic sides - merges the fans examined by V11B when the full check proves the merge valid.
+  pros: Fewer split faces on the periodic patches.
+  cons: Part of the Rotor37 switch set; do not change it alone on that case.
+"/boundaryLayers cfmitchV52bApplyFrontCaps":
+  use: Limits the depth of layer columns that the front census finds unsafe. Switching it on also switches the census on.
+  cons: Off in the Rotor37 set (the census runs there, the caps do not). Untested elsewhere.
+  typical: Off.
+"/boundaryLayers cfmitchV57QuadFanEscape":
+  use: A repair for invalid layer faces - each is replaced by four triangles around its centre.
+  cons: Adds triangular faces in the layers. Not part of the Rotor37 set; untested on the validation cases.
+  typical: Off.
+"/boundaryLayers cfmitchV8NeutralSeamBackoff":
+  use: With periodic (or other layer-free) sides - reduces the number of layers on the wall next to that seam so the columns end cleanly.
+  cons: Thinner layer coverage beside the seam. Part of the Rotor37 switch set; do not change it alone on that case.
+  typical: On in the Rotor37 set.
+"/boundaryLayers cfmitchV8NeutralSeamMaxLayers":
+  use: How many layers remain next to the seam when cfmitchV8NeutralSeamBackoff is on.
+  typical: 1 in the Rotor37 set.
+"/boundaryLayers cfmitchV9MergePeriodicFaceFans":
+  use: With periodic sides - merges faces that were split into fans back into single faces, so both periodic sides match.
+  cons: Part of the Rotor37 switch set; do not change it alone on that case.
+  typical: On in the Rotor37 set.
+"/boundaryLayers useContactLinePolicy":
+  use: Where a layered wall meets a patch without layers (blade against inlet, outlet or periodic) - applies the rules for ending the layers along that line.
+  cons: Part of the Rotor37 switch set; do not change it alone on that case.
+  typical: On in the Rotor37 set.
+"/boundaryLayers useContactLineHeightSmoother":
+  use: With useContactLinePolicy - smooths layer heights along those contact lines so they do not jump.
+  typical: On in the Rotor37 set.
+"/boundaryLayers contactLineSmootherIterations":
+  use: Passes of that smoother.
+  typical: 4 in the Rotor37 set.
+"/boundaryLayers contactLineSmootherMaxMoveFraction":
+  use: How much a height may change per pass.
+  typical: 0.25 in the Rotor37 set.
+"/boundaryLayers contactLineSmootherMinCollapse":
+  use: The smallest height scale the smoother may impose - a floor so layers are thinned, not removed.
+  typical: 0.05 in the Rotor37 set.
+"/boundaryLayers detectGaps":
+  use: For a narrow gap between two walls, such as blade tip and casing - layers are reduced there so the two walls' layers do not collide.
+  cons: Needs gapPatchPairs and gapThreshold. For a set number of cells across the gap use gapFill (Refinement) as well.
+  typical: On in the Rotor37 set.
+"/boundaryLayers gapPatchPairs":
+  use: The pairs of patches to check for gaps, for example each blade against the shroud.
+"/boundaryLayers gapThreshold":
+  use: Anything narrower than this between a listed pair counts as a gap.
+  typical: 1e-05 m in the Rotor37 set (in the units of the geometry).
+"/boundaryLayers gapLoserRing1Suppress":
+  use: In a gap, remove layers entirely on the first ring of points of the wall that gives way.
+  typical: Off in the Rotor37 set.
+"/boundaryLayers gapLoserRing1MaxLayers":
+  use: In a gap, the most layers kept on that first ring.
+  typical: 0 in the Rotor37 set.
+"/boundaryLayers heightFirstQualityRepair":
+  use: Where layer cells fail the quality check - try reducing layer heights around the failing points before anything more drastic.
+  cons: Not in the Rotor37 set; untested on the validation cases.
+"/boundaryLayers heightFirstSeedScale":
+  use: With heightFirstQualityRepair - the height scale at the failing points themselves.
+"/boundaryLayers heightFirstRing1Scale":
+  use: With heightFirstQualityRepair - the height scale one ring of points out.
+"/boundaryLayers heightFirstRing2Scale":
+  use: With heightFirstQualityRepair - the height scale two rings out.
+"/boundaryLayers layerScaleRing3":
+  use: The junction ramp - layer height three rings of points away from a junction, as a fraction of full height.
+  typical: 0.45 in the Rotor37 set.
+"/boundaryLayers layerScaleRing4":
+  use: The junction ramp - layer height four rings away.
+  typical: 0.65 in the Rotor37 set.
+"/boundaryLayers periodicNeutralTaperFloor":
+  use: Where layers taper toward a periodic patch - the smallest height scale allowed; 0 lets them taper to nothing.
+  typical: 0 in the Rotor37 set.
+"/boundaryLayers postOptimizerReprojPasses":
+  use: After the quality optimiser has moved points - passes that bring boundary points back toward the surface, a small step at a time.
+  pros: Restores surface accuracy the optimiser gave up.
+  cons: Each pass can cost some cell quality.
+  typical: 10 in the Rotor37 set.
+"/boundaryLayers postOptimizerReprojStepFraction":
+  use: The fraction of the remaining distance to the surface moved per pass.
+  typical: 0.005 in the Rotor37 set.
+"/boundaryLayers preRefBLAutoRepair":
+  use: Repairs the single thick layer before it is split into the final layers, keeping a snapshot to fall back on.
+  pros: Faults are fixed while there is one cell per column, not fifteen.
+  cons: Part of the Rotor37 switch set; do not change it alone on that case.
+  typical: On in the Rotor37 set.
+"/boundaryLayers tripleJunctionFaceRingExclusion":
+  use: Where a blade meets hub or shroud at a periodic or layer-free patch - leaves layers off the ring of faces around that three-way junction.
+  typical: On in the Rotor37 set.
+"/boundaryLayers tripleJunctionProtectedRing0Scale":
+  use: Layer-height scale at the protected points of those junctions.
+  typical: 0.5 in the Rotor37 set.
+"/boundaryLayers tripleJunctionWallPatches":
+  use: Older explicit list of the wall patches at three-way junctions. With autoDetectBoundaryJunctions on it is only cross-checked.
+"/boundaryLayers tripleJunctionSuppressPatches":
+  use: Older explicit list of the patches whose layers give way at three-way junctions. Only cross-checked in auto mode.
+"/boundaryLayers tripleJunctionNeutralPatches":
+  use: Older explicit list of the layer-free patches (periodic) at three-way junctions. Only cross-checked in auto mode.
+"/boundaryLayers useHardBLBLCapCells":
+  use: Where two layered walls meet in a concave corner (blade root) - builds dedicated corner cells joining the two layer stacks.
+  cons: Part of the Rotor37 switch set; do not change it alone on that case.
+  typical: On in the Rotor37 set.
+"/boundaryLayers useHardBLBLReducedCells":
+  use: With useHardBLBLCapCells - uses simpler cell shapes at those corners. Needed for useHardBLBLCapVertexInsertion.
+  typical: On in the Rotor37 set.
+"/boundaryLayers useHardBLBLCapVertexInsertion":
+  use: With useHardBLBLReducedCells - adds points inside the corner cells to improve their shape.
+  typical: On in the Rotor37 set.
+
+# ---- offset layers: gaps and columns --------------------------------------------------------------
+"/boundaryLayers maxGapFraction":
+  use: Offset layers on walls with a narrow gap between them - a blade tip under a casing, a seal, a thin slot. Leave it at the default; lower it to leave more room for cells in the middle of the gap.
+  pros: The gap stays open. Without it a layer stack thicker than the gap closes it without a word (Rotor37 lost its whole tip clearance).
+  cons: Inside the gap the layers are thinner than asked, so the first cell is too. Two parts of the same patch facing each other are not detected.
+  typical: 0.33 (each wall's layers take a third); 0.25 when both walls are layered and the gap has few cells; 0 to switch off.
+"/boundaryLayers maxLayerSkewAngle":
+  use: Offset layers on geometry with sharp edges. Leave it at the default. Lower it if the solver still struggles at leading or trailing edges; raise it to keep more layers there.
+  pros: Layer cells that a solver cannot use are not built - the place gets one sound cell. The mesher's log says how much wall area lost its layers.
+  cons: No near-wall resolution on those faces (well under 1 % of the layered area on Rotor37).
+  typical: 45 degrees. At 65 the Rotor37 run still failed, on layer stacks leaning 63 degrees at the leading edge.
+"/boundaryLayers footSmoothingSweeps":
+  use: Offset layers - leave at the default. It matters when the layers are thick compared with the wall's radius of curvature and the surface triangles are coarse.
+  pros: Far fewer columns without layers and no pits on smooth curved walls (sphere, cylinder); meshing is faster because the repair has less to do.
+  cons: The columns are no longer exactly normal to the wall (they turn by at most footSmoothingMaxTurn).
+  typical: 20; 0 to switch off.
+"/boundaryLayers footSmoothingMaxTurn":
+  use: Offset layers - leave at the default. Raise it towards 1 for smooth bodies without sharp edges if wall faces are still tilted; lower it if sharp edges lose layers.
+  pros: Keeps the evening out away from sharp edges.
+  cons: A compromise - smooth walls would like more, sharp edges less.
+  typical: 0.3.
+"/boundaryLayers knifeEdgeFans":
+  use: Offset layers - leave on. It matters for sharp trailing edges and blunt bases of sections extruded along an axis, and for boxes and plates with layers on both sides of an edge.
+  pros: Layers all the way to a sharp edge instead of single tall cells there; the wall keeps the edge exactly.
+  cons: Only for edges along a grid direction; the cells of the fan next to the edge are small.
+  typical: yes.
+"/boundaryLayers knifeEdgeAngle":
+  use: Leave at the default.
+  pros: Separates real edges from the facets of a round surface.
+  cons: None known.
+  typical: 70 degrees.
+"/boundaryLayers knifeEdgeThickness":
+  use: Offset layers, experimental - try 0.5 to 1 when a sharp edge that is not along a grid direction (a swept or curved blade edge) loses its layers and the layers are thicker than the cells there.
+  pros: Far fewer columns without layers at such edges.
+  cons: The layers are thinner near the edge (also the first cell); parts thinner than a cell are followed less well.
+  typical: 0 (off); 0.5 to 1.
+"/boundaryLayers knifeEdgeSlope":
+  use: Only with knifeEdgeThickness; leave at the default.
+  pros: A gentle return to the full layer thickness.
+  cons: None known.
+  typical: 0.5.
+"/boundaryLayers minColumnAreaFraction":
+  use: Offset layers - leave at the default. It removes stacks of tiny layer cells on the small faces a cut leaves.
+  pros: No layer cells a thousandth of their neighbours.
+  cons: The merged columns are polyhedral.
+  typical: 0.1; 0 to switch off.

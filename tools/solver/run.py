@@ -1,0 +1,1057 @@
+#!/usr/bin/env python3
+"""Running the solver of a case and reading its progress.
+
+    start(case, model, bashrc, fresh=False)   write the run script, launch it detached
+    status(case)                              state, times, wall-clock
+    stop(case, how)                           'save' (write and end) or 'abort' (kill)
+    progress(case)                            residuals, continuity, Courant number per step
+    monitors(case, model)                     forces, coefficients and mass flows per step
+    clear_plan(case) / clear(case)            results a fresh start removes
+
+Everything the run writes about itself is in <case>/.solver/ (script, pid, STATUS).
+"""
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LOG = 'log.foamRun'
+FILE_MODIFICATION_SKEW = 10.0        # s, OpenFOAM's default (etc/configDict, OptimisationSwitches)
+TIME_DIR = re.compile(r'^\d+(\.\d+)?([eE][+-]?\d+)?$')
+
+
+class RunError(Exception):
+    pass
+
+
+def rundir(case):
+    d = Path(case) / '.solver'
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def time_dirs(case, parallel_too=True):
+    """Saved result times (numbers), ascending; reconstructed ones, or the processor0 ones."""
+    case = Path(case)
+    out = {}
+    roots = [case] + ([case / 'processor0'] if parallel_too else [])
+    for root in roots:
+        if root.is_dir():
+            for d in root.iterdir():
+                if d.is_dir() and TIME_DIR.match(d.name):
+                    out.setdefault(float(d.name), d.name)
+    return [out[k] for k in sorted(out)]
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return False
+    try:
+        return 'Z' not in Path('/proc/%d/status' % pid).read_text().split('State:')[1].split('\n')[0]
+    except (OSError, IndexError):
+        return True
+
+
+def read_pid(case):
+    f = rundir(case) / 'pid'
+    try:
+        return int(f.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def running(case):
+    pid = read_pid(case)
+    return bool(pid and pid_alive(pid))
+
+
+def status(case):
+    case = Path(case)
+    d = rundir(case)
+    st = (d / 'STATUS').read_text().strip() if (d / 'STATUS').exists() else 'NONE'
+    alive = running(case)
+    if st.startswith('RUNNING') and not alive:
+        st = 'FAILED: the run ended without reporting (see %s)' % LOG
+    times = time_dirs(case)
+    out = {'state': st.split(':')[0].split()[0], 'text': st, 'running': alive, 'times': times,
+           'latest': times[-1] if times else None, 'hasLog': (case / LOG).exists()}
+    info = d / 'run.json'
+    if info.exists():
+        try:
+            out.update(json.loads(info.read_text()))
+        except ValueError:
+            pass
+    return out
+
+
+def clear_plan(case):
+    """What a fresh start removes: saved times above 0, processor folders, monitor output, logs."""
+    case = Path(case)
+    out = []
+    for d in sorted(case.iterdir()):
+        if d.is_dir() and TIME_DIR.match(d.name) and float(d.name) != 0:
+            out.append(d.name)
+        elif d.is_dir() and (re.match(r'^processor\d+$', d.name) or d.name == 'postProcessing'):
+            out.append(d.name)
+        elif d.is_file() and d.name in (LOG, 'log.decomposePar', 'log.reconstructPar', 'log.potentialFoam', 'log.setFields'):
+            out.append(d.name)
+    return out
+
+
+def clear(case):
+    if running(case):
+        raise RunError('the solver is running; stop it first')
+    case = Path(case)
+    removed = clear_plan(case)
+    for name in removed:
+        p = case / name
+        if p.is_dir():
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+    return removed
+
+
+SCRIPT = r'''#!/bin/bash
+# written by the solver setup of the mesher GUI
+cd "%(case)s" || exit 1
+source "%(bashrc)s" > /dev/null 2>&1
+S=.solver/STATUS
+echo "RUNNING" > $S
+fail() { echo "FAILED: $1" > $S; exit 1; }
+%(potential)s
+%(watch)s
+REDECOMPOSE=%(redecompose)d
+# (more than one pass only for a body moved by the flow whose mesh is made anew on the way)
+while true; do
+%(bodywatch)s
+if [ %(cores)d -gt 1 ]; then
+    if [ ! -d processor0 ] || [ $REDECOMPOSE -eq 1 ]; then
+        rm -rf processor[0-9]*
+        decomposePar -force %(cellproc)s %(regions)s > log.decomposePar 2>&1 || fail "splitting the mesh for parallel (log.decomposePar)"
+%(meshparts)s
+    fi
+    mpirun %(mpiroot)s -np %(cores)d %(exe)s -parallel >> %(log)s 2>&1
+    rc=$?
+    reconstructPar -newTimes %(cellproc)s %(regions)s > log.reconstructPar 2>&1
+else
+    %(exe)s >> %(log)s 2>&1
+    rc=$?
+fi
+[ -n "$BODYWATCH" ] && kill $BODYWATCH 2>/dev/null
+if [ -f .solver/remesh ] && [ $rc -eq 0 ] && [ ! -f .solver/abort ] && [ ! -f .solver/stop ]; then
+    # the body has turned or travelled as far as the stretched mesh should take it: a mesh for where it is now
+    cat .solver/remesh >> .solver/remeshes
+    rm -f .solver/remesh
+    %(remesh)s >> log.remesh 2>&1 || fail "making a mesh for the body where it has got to (log.remesh)"
+    REDECOMPOSE=1
+    continue
+fi
+break
+done
+[ -n "$WATCH" ] && kill $WATCH 2>/dev/null
+if [ -f .solver/abort ]; then echo "STOPPED: aborted" > $S; exit 0; fi
+if [ $rc -ne 0 ]; then
+    reason=$(grep -m1 -A3 "FOAM FATAL" %(log)s | sed -n 2,4p | tr '\n' ' ' | cut -c1-200)
+    fail "the solver stopped with an error. ${reason}"
+fi
+if [ -f .solver/steady ]; then
+    echo "CONVERGED: $(cat .solver/steady)" > $S
+elif grep -q "reached convergence\|SIMPLE solution converged\|PIMPLE solution converged\|solution converged" %(log)s; then
+    echo "CONVERGED" > $S
+elif [ -f .solver/stop ]; then
+    echo "STOPPED: saved and stopped" > $S
+else
+    echo "FINISHED" > $S
+fi
+'''
+
+
+def physical_cores():
+    try:
+        out = subprocess.run(['lscpu', '-p=CORE,SOCKET'], capture_output=True, text=True).stdout
+        return max(1, len({l for l in out.splitlines() if l and not l.startswith('#')}))
+    except OSError:
+        return os.cpu_count() or 1
+
+
+def multi_region(case):
+    """Does the case have solid regions beside its own mesh (conjugate heat transfer)?"""
+    c = Path(case) / 'constant'
+    return c.is_dir() and any((d / 'polyMesh' / 'boundary').exists() for d in c.iterdir() if d.is_dir() and d.name != 'polyMesh')
+
+
+def start(case, model, bashrc, fresh=False):
+    """Launch the run. The case files must have been written. fresh removes earlier results first."""
+    case = Path(case)
+    if running(case):
+        raise RunError('the solver is already running on this case')
+    if not (case / 'system' / 'controlDict').exists() or not (case / '0').is_dir():
+        raise RunError('write the case files first')
+    if fresh:
+        clear(case)
+    d = rundir(case)
+    for f in ('abort', 'stop', 'steady', 'remesh') + (() if [t for t in time_dirs(case) if float(t) != 0] else ('remeshes',)):
+        if (d / f).exists():
+            (d / f).unlink()
+    cores = max(1, int(model['run']['cores']))
+    # a steady run is watched: it ends when the monitored values have stopped changing (watch_steady)
+    watch = steady_watch_command(case, bashrc, model)
+    continuing = bool([t for t in time_dirs(case) if float(t) != 0])
+    # a continued run must not stop at once on an old "write now"
+    set_control(case, bashrc, 'stopAt', 'endTime')
+    potential = ''
+    vof = model['physics'].get('flow') == 'vof'
+    if model['initial'].get('potentialFlow') and not continuing and not vof:
+        potential = 'potentialFoam -writep > log.potentialFoam 2>&1 || fail "the potential-flow start (log.potentialFoam)"'
+    if vof and not continuing and (case / 'system' / 'setFieldsDict').exists():
+        # two fluids: where each is at the start (system/setFieldsDict), put into the fields of time 0 before the mesh
+        # is split for a parallel run; a run that goes on from saved results keeps them
+        potential = 'setFields > log.setFields 2>&1 || fail "placing the two fluids at the start (log.setFields)"'
+    n_proc = len(list(case.glob('processor[0-9]*')))
+    bodywatch, remesh = body_watch_commands(case, bashrc, model)
+    # a body moved as prescribed whose mesh is replaced on the way: the meshes it switches to are split for the
+    # parallel run as well, and the pieces are joined by the record of which cell went where (as OpenFOAM's
+    # own example of the mesh-to-mesh mapping does)
+    import setup as _setup
+    swaps = [_setup.time_name(t) for t in _setup.remesh_times(model)] if _setup.Ctx(case, model).moved_body else []
+    meshparts = ('        for t in %s; do decomposePar -mesh $t > log.decomposePar.$t 2>&1 || fail "splitting the mesh for time $t for parallel (log.decomposePar.$t)"; done'
+                 % ' '.join(swaps)) if swaps else ''
+    script = SCRIPT % {
+        'case': case, 'bashrc': bashrc, 'cores': cores, 'log': LOG, 'potential': potential, 'watch': watch,
+        'bodywatch': bodywatch, 'remesh': remesh, 'cellproc': '-cellProc' if swaps else '', 'meshparts': meshparts,
+        'redecompose': int(n_proc != cores or not continuing),
+        # with solid regions beside the fluid: one solver per region, every region split and joined
+        'exe': 'foamMultiRun' if multi_region(case) else 'foamRun', 'regions': '-allRegions' if multi_region(case) else '',
+        # Open MPI counts physical cores as slots; above that, use the hardware threads
+        'mpiroot': ('--allow-run-as-root ' if os.geteuid() == 0 else '') + ('--use-hwthread-cpus' if cores > physical_cores() else ''),
+    }
+    (d / 'run.sh').write_text(script)
+    (d / 'run.sh').chmod(0o755)
+    with open(case / LOG, 'a') as f:
+        f.write('\n# ---- run started %s (%d core%s%s)\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), cores, '' if cores == 1 else 's',
+                                                    ', continuing' if continuing else ''))
+    (d / 'STATUS').write_text('RUNNING\n')
+    p = subprocess.Popen(['setsid', 'bash', str(d / 'run.sh')], stdin=subprocess.DEVNULL,
+                         stdout=open(d / 'run.out', 'w'), stderr=subprocess.STDOUT, cwd=str(case))
+    (d / 'pid').write_text('%d\n' % p.pid)
+    (d / 'run.json').write_text(json.dumps({'started': time.time(), 'cores': cores, 'continued': continuing}))
+    return status(case)
+
+
+def set_control(case, bashrc, key, value):
+    """Change one controlDict entry in place (the solver re-reads the file while it runs)."""
+    f = Path(case) / 'system' / 'controlDict'
+    text = f.read_text()
+    new, n = re.subn(r'(^\s*%s\s+)[^;]*;' % re.escape(key), lambda m: m.group(1) + str(value) + ';', text, count=1, flags=re.M)
+    if n and new != text:
+        before = f.stat().st_mtime
+        f.write_text(new)
+        # OpenFOAM sees a file as changed only when its time stamp is more than fileModificationSkew (10 s)
+        # past the stamp it read: a change within 10 s of the last write (a Stop soon after the start, which
+        # writes this file) was never seen and the run went on. The stamp is moved past that window.
+        if f.stat().st_mtime <= before + FILE_MODIFICATION_SKEW:
+            t = before + FILE_MODIFICATION_SKEW + 1
+            os.utime(f, (t, t))
+    return bool(n)
+
+
+def stop(case, bashrc, how='save'):
+    case = Path(case)
+    if not running(case):
+        raise RunError('the solver is not running')
+    d = rundir(case)
+    if how == 'save':
+        (d / 'stop').write_text('1\n')
+        set_control(case, bashrc, 'stopAt', 'writeNow')
+        return 'the solver saves the current state and stops'
+    (d / 'abort').write_text('1\n')
+    pid = read_pid(case)
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGTERM)
+    except OSError:
+        pass
+    return 'the solver was stopped'
+
+
+# ------------------------------- a body moved by the flow: a new mesh before the old gives out --
+def mesher_build(bashrc):
+    """The mesher build that makes a new mesh during a run under the OpenFOAM of bashrc: the one MESHER_BUILD names
+    (the build the GUI and the tools are using) when it is made for that version, else <repo>/build-of<version>, else
+    <repo>/build. (A checkout without builds of its own, such as a git worktree, has only MESHER_BUILD.)"""
+    def version(text):
+        m = re.search(r'openfoam[-_]?(\d+)', str(text), re.I)
+        return m.group(1) if m else None
+    v = version(bashrc)
+    repo = Path(__file__).resolve().parents[2]
+    for b in ([Path(os.environ['MESHER_BUILD'])] if os.environ.get('MESHER_BUILD') else []) + \
+             ([repo / ('build-of' + v)] if v else []) + [repo / 'build']:
+        if not (b / 'bin' / 'cartesianMesh').exists():
+            continue
+        f = b / 'openfoam_bashrc'
+        bv = version(f.read_text()) if f.exists() else None
+        if v is None or bv is None or bv == v:
+            return b
+    return repo / 'build'
+
+
+def body_watch_commands(case, bashrc, model):
+    """For a body moved by the flow whose mesh is to be made anew on the way: the shell lines that start its
+    watcher beside the solver (kill $BODYWATCH when the solver has ended), and the command that makes the mesh for
+    the body's new place and sets the case to go on. ('', 'true') where that does not apply."""
+    import setup
+    ctx = setup.Ctx(case, model)
+    ph = ctx.ph
+    if not ctx.body or not ph.get('bodyRemesh', True) or not (Path(case) / 'system' / 'meshDict').exists():
+        return '', 'true'
+    # (the watcher takes the limits anew at the start of each pass, from the distances the setup wrote last:
+    # body_limits_now; these are the ones for the mesh as it is now, and for a case without that information)
+    angle, travel = setup.body_remesh_limits(ph, setup.body_band(ctx))
+    build = mesher_build(bashrc)
+    here = Path(__file__).resolve().parent
+    watch = ('"%s" "%s" --watch-body "%s" "%s" $$ %g %g > .solver/bodywatch.out 2>&1 &\nBODYWATCH=$!'
+             % (sys.executable, here / 'run.py', case, bashrc, angle, travel))
+    remesh = ('"%s" "%s" continue "%s" --build "%s" --threads %d'
+              % (sys.executable, here / 'remesh.py', case, build, max(1, int(model['run']['cores']))))
+    return watch, remesh
+
+
+def body_place(case, since=0):
+    """How far the body has turned (degrees) and travelled (m) since the mesh was made, from the mover's last
+    report in the log. since: only what the log holds from that byte on (the reports of an earlier pass are about
+    an earlier mesh). None before the first report."""
+    import remesh
+    import numpy as np
+    f = Path(case) / LOG
+    if not f.exists():
+        return None
+    with open(f, 'rb') as h:
+        h.seek(0, 2)
+        h.seek(max(since, h.tell() - 60000))
+        tail = h.read().decode('utf-8', 'replace')
+    c = re.findall(r'Centre of rotation: \(([^)]*)\)', tail)
+    q = re.findall(r'Orientation: \(([^)]*)\)', tail)
+    t = re.findall(r'^Time = ([\d.eE+-]+)', tail, re.M)
+    if not c or not q or len(q[-1].split()) != 9:
+        return None
+    c0, q0 = remesh.mover_start(case)
+    turn = np.array(q[-1].split(), float).reshape(3, 3) @ q0.T
+    angle = float(np.degrees(np.arccos(max(-1.0, min(1.0, (np.trace(turn) - 1) / 2)))))
+    return {'angle': angle, 'travel': float(np.linalg.norm(np.array(c[-1].split(), float) - c0)), 'time': float(t[-1]) if t else None}
+
+
+def body_limits_now(case, angle, travel):
+    """The limits of turning (degrees) and travel (m) for the mesh the solver runs on now. The band round the body
+    is drawn in at each new mesh where another boundary is near (setup.body_band), and both limits follow it
+    (setup.body_remesh_limits), so they change on the way: they are taken from the distances in
+    constant/dynamicMeshDict, which the setup has just written for this mesh, and the case's saved setup. Where
+    those cannot be read: the limits given."""
+    try:
+        import setup
+        text = setup.strip_comments((Path(case) / 'constant' / 'dynamicMeshDict').read_text(errors='replace'))
+        band = {k: float(re.search(r'^\s*%sDistance\s+([-+\d.eE]+)\s*;' % k, text, re.M).group(1)) for k in ('inner', 'outer')}
+        ph = setup.load(case)['physics']
+        if not ph.get('bodyMotion') or not 0 < float(ph.get('bodyInner', 0) or 0) < float(ph.get('bodyOuter', 0) or 0):
+            return angle, travel                     # no saved setup of the body: the limits given
+        a_now, t_now = setup.body_remesh_limits(ph, band)
+        return (a_now if a_now > 0 else angle), (t_now if t_now > 0 else travel)
+    except Exception:
+        return angle, travel
+
+
+def body_remesh_share(at, angle, travel):
+    """How much of what the mesh round a moved body can take is used up at the place `at` (body_place): the turning
+    and the travel since the mesh was made, each as a share of its limit (0: no limit), added as squares. The band
+    between the body and the rest has to carry both at once: near both limits together it gives out (measured on
+    the free flap of tests/solver/remesh/body_flow.py --free, 26 degrees with 0.147 m of the 25 and 0.135 allowed:
+    Courant number 6), so either limit alone is the most the body may do while the other is at rest. 1 or more: a
+    new mesh is due."""
+    return math.hypot(at['angle'] / angle if angle > 0 else 0.0, at['travel'] / travel if travel > 0 else 0.0)
+
+
+def watch_body(case, bashrc, pid, angle, travel, every=0.25):
+    """Beside the solver of a body moved by the flow: when the body has turned by more than angle (degrees) or
+    travelled more than travel (m) since the mesh was made, or done a share of each that comes to as much together
+    (body_remesh_share), have the solver save its state and stop, and leave the reason in .solver/remesh; the run script then makes a mesh for the body's new place and starts the solver
+    again. Ends with the process pid (the script), or when it has asked for the stop.
+    every: seconds between looks at the log. A small case does a time step in a few tenths of a second; looking once
+    a second, the watcher saw the limit 3 steps late, and in a band drawn in near another boundary (travel limit
+    0.048 m, 0.003 m a step) that was the share of 1.21 at which the band had already folded (body_flow.py --free,
+    OpenFOAM 14). The look reads the last 60 kB of the log."""
+    case = Path(case)
+    d = rundir(case)
+    since = (case / LOG).stat().st_size if (case / LOG).exists() else 0      # what the solver of this pass writes
+    given = travel
+    given_angle = angle
+    angle, travel = body_limits_now(case, angle, travel)
+    print('limits for this pass: %g degrees, %g m%s' % (angle, travel, '' if (angle, travel) == (given_angle, given) else
+                                                          ' (the band is drawn in on this mesh; %g degrees, %g m given)' % (given_angle, given)), flush=True)
+    while pid_alive(pid):
+        time.sleep(every)
+        if (d / 'stop').exists() or (d / 'abort').exists():
+            return
+        try:
+            at = body_place(case, since)
+        except Exception:                           # the log half written, the dictionary being rewritten: next time
+            continue
+        if at is None:
+            continue
+        if body_remesh_share(at, angle, travel) > 1.0:
+            (d / 'remesh').write_text('at %s s the body had turned by %.3g degrees and travelled %.3g m since its mesh was made (limits %g degrees, %g m, the two counted together)\n'
+                                      % ('%g' % at['time'] if at['time'] is not None else '?', at['angle'], at['travel'], angle, travel))
+            control = case / 'system' / 'controlDict'
+            try:
+                read_at = control.stat().st_mtime         # the file's time when the solver read it
+            except OSError:
+                read_at = 0.0
+            set_control(case, bashrc, 'stopAt', 'writeNow')
+            # OpenFOAM takes a file as changed only when its time is more than fileModificationSkew (10 s) past the
+            # time it had when the solver read it. A pass shorter than that after the case was written (frequent new
+            # meshes, as where the band is drawn in near another boundary) saw the stop up to 12 steps late, the body
+            # beyond its limits, and the band folded (tests/solver/remesh/body_flow.py --free and --travel).
+            # set_control puts the file's time that far past; it is kept there, and moving, until the solver has
+            # ended (the run script then ends this watcher).
+            ahead = read_at + FILE_MODIFICATION_SKEW + 1.0
+            while True:
+                try:
+                    now = max(time.time(), ahead)
+                    os.utime(control, (now, now))
+                except OSError:
+                    return
+                if not pid_alive(pid):
+                    return
+                time.sleep(3.0)
+                if (d / 'stop').exists() or (d / 'abort').exists() or not (d / 'remesh').exists():
+                    return
+
+
+# -------------------------------------------------- a steady run that has settled --
+def steady_state(mon, window, band_percent, flow_is_result=False, since=None):
+    """Have the monitored values stopped changing?
+
+    mon: what monitors() gives. Each series is looked at over its last `window` iterations: its largest
+    minus its smallest value there, as a share of the size of the quantity (the whole force for a force
+    component; for a moment component the whole moment, or the force times the reference length where
+    that is larger: about a point of symmetry the moment is rounding noise and would never be steady
+    against itself; the spread between the monitored patches or the
+    range the series has covered since the start for a pressure or a temperature, the largest flow for a
+    flow). -> {'steady', 'physical' (a force, pressure, temperature or heat monitor exists), 'iteration',
+    'worst': (name, change in percent), 'text'}. The flow through the open boundaries is checked too. With
+    a given inflow (a velocity, a mass flow, a far field) it is steady from the first iteration and is
+    not enough by itself; where the flow is driven by pressures it is a result like a force
+    (flow_is_result). since: the iteration the run started from; what was monitored before it (an earlier run
+    that this one continues with other settings) is not looked at."""
+    series = []                                    # (name, times, values, size)
+
+    def tail(t, v):
+        if since is not None:
+            k0 = 0
+            while k0 < len(t) and t[k0] <= since:
+                k0 += 1
+            t, v = t[k0:], v[k0:]
+        if len(t) < 3 or t[-1] - t[0] < 2 * window:
+            return None
+        k = len(t) - 1
+        while k > 0 and t[k - 1] >= t[-1] - window:
+            k -= 1
+        return v[k:]
+
+    physical, short = False, False
+    f = mon.get('forces')
+    if f and f.get('time'):
+        physical = True
+        t = f['time']
+        force = 0.0
+        for comps, name in ((('Fx', 'Fy', 'Fz'), 'force'), (('Mx', 'My', 'Mz'), 'moment')):
+            tails = [tail(t, f[c]) for c in comps]
+            if tails[0] is None:
+                short = True
+                continue
+            size = max(math.sqrt(sum(x * x for x in xs)) for xs in zip(*tails))
+            if name == 'force':
+                force = size
+            else:
+                size = max(size, force * float(f.get('referenceLength', 1.0)))
+            for c, w in zip(comps, tails):
+                series.append(('%s %s' % (name, c[1]), w, size))
+    for key, field, name in (('pressures', 'p', 'pressure on'), ('temperatures', 'T', 'temperature of')):
+        group = mon.get(key) or {}
+        latest = [g[field][-1] for g in group.values() if g.get(field)]
+        spread = (max(latest) - min(latest)) if len(latest) > 1 else 0.0
+        for patch, g in group.items():
+            if not g.get(field):
+                continue
+            physical = True
+            w = tail(g['time'], g[field])
+            if w is None:
+                short = True
+                continue
+            series.append(('%s %s' % (name, patch), w, max(spread, max(g[field]) - min(g[field]))))
+    for patch, g in (mon.get('heat') or {}).items():
+        if not g.get('Q'):
+            continue
+        physical = True
+        w = tail(g['time'], g['Q'])
+        if w is None:
+            short = True
+            continue
+        series.append(('heat through %s' % patch, w, max(abs(x) for x in w)))
+    flows = mon.get('flows') or {}
+    tails = {p: tail(g['time'], g['massFlow']) for p, g in flows.items() if g.get('massFlow')}
+    if tails and flow_is_result:
+        physical = True
+        if any(w is None for w in tails.values()):
+            short = True
+    if tails and all(w is not None for w in tails.values()):
+        size = max(max(abs(x) for x in w) for w in tails.values())
+        for p, w in tails.items():
+            series.append(('flow through %s' % p, w, size))
+    out = {'steady': False, 'physical': physical, 'worst': None, 'text': ''}
+    if not physical or short or not series:
+        return out
+    worst = max(((n, 100.0 * (max(w) - min(w)) / s if s > 0 else 0.0) for n, w, s in series), key=lambda x: x[1])
+    out['worst'] = worst
+    out['steady'] = worst[1] <= band_percent
+    return out
+
+
+def steady_watch_command(case, bashrc, model):
+    """The shell lines that start the watcher of a steady run beside its solver (it ends with the shell
+    that started it; kill $WATCH when the solver has ended), or '' where the run is not to be watched."""
+    from setup import pseudo_ramp
+    run = model['run']
+    if model['physics'].get('time') not in ('steady', 'pseudo'):
+        return ''
+    window = int(run.get('steadyWindow', 300)) if run.get('steadyStop', True) else 0
+    ramp = pseudo_ramp(model)
+    if not window and not ramp:
+        return ''
+    rundir(case)
+    return ('rm -f .solver/steady .solver/pseudoRamp\n"%s" "%s" --watch-steady "%s" "%s" %d %g $$ %s > .solver/watch.out 2>&1 &\nWATCH=$!'
+            % (sys.executable, Path(__file__).resolve(), case, bashrc, window, float(run.get('steadyBand', 0.05)),
+               ('%d %g %g' % ramp) if ramp else '0 0 0'))
+
+
+def last_iteration(case):
+    """The last 'Time = N' of the solver's log (None before the first)."""
+    try:
+        with open(Path(case) / LOG, 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 20000))
+            found = re.findall(rb'^\s*Time = ([\d.eE+-]+)s?\s*$', f.read(), re.M)
+        return float(found[-1]) if found else None
+    except OSError:
+        return None
+
+
+def flow_is_a_result(model):
+    """Is the flow through the open boundaries something the run has to find (driven by pressures), so that its
+    settling counts for the steady stop? Not where a boundary sets the flow rate: a velocity or mass-flow inlet, a
+    far field, or a supersonic inlet (velocity, pressure and temperature given: the flow rate with them). There
+    the flow is steady from the first iteration and says nothing."""
+    fixed = ('velocityInlet', 'massFlowInlet', 'farField', 'supersonicInlet')
+    return not any(b.get('role') in fixed for b in (model.get('boundaries') or {}).values())
+
+
+def watch_steady(case, bashrc, window, band_percent, pid, ramp=None, every=5.0):
+    """Beside a running steady solver. (1) When the monitored values have stopped changing, have the solver
+    save its state and stop, and leave the reason in .solver/steady (window 0: not watched). (2) A run
+    marching in pseudo time: ramp = (iterations, Courant number at the start, after it): once the run has
+    done that many iterations, write the larger number into fvSolution, which the solver reads again
+    (.solver/pseudoRamp says when). Started by the run script; ends with the process `pid` (that script)."""
+    import setup
+    case = Path(case)
+    d = rundir(case)
+    model = setup.load(case)
+    flow_is_result = flow_is_a_result(model)
+    # the time this run starts from: a run that continues an earlier one (other settings, the next stage of a
+    # validation run) is judged on its own iterations only, not stopped at once on the steady end of the last
+    starts = [float(t) for t in time_dirs(case)]
+    since = max(starts) if starts else None
+    first = None
+    while pid_alive(pid):
+        time.sleep(every)
+        if (d / 'stop').exists() or (d / 'abort').exists():
+            return
+        if ramp:
+            it = last_iteration(case)
+            if it is not None and first is None:
+                first = it
+            if it is not None and it - first >= ramp[0]:
+                f = case / 'system' / 'fvSolution'
+                text = f.read_text()
+                new, n = re.subn(r'(^\s*maxCo\s+)[^;]*;', lambda m_: m_.group(1) + ('%g' % ramp[2]) + ';', text, count=1, flags=re.M)
+                if n and new != text:
+                    f.write_text(new)
+                    (d / 'pseudoRamp').write_text('the Courant number of the pseudo time step was raised from %g to %g at iteration %g\n' % (ramp[1], ramp[2], it))
+                ramp = None
+        if not window:
+            continue
+        try:
+            mon = monitors(case, model, max_points=10 ** 9)
+        except Exception:                           # a file half written: next time
+            continue
+        st = steady_state(mon, window, band_percent, flow_is_result, since)
+        if st['steady']:
+            f = mon.get('forces')
+            it = None
+            for g in [f] + list((mon.get('pressures') or {}).values()) + list((mon.get('temperatures') or {}).values()) \
+                    + list((mon.get('flows') or {}).values()):
+                if g and g.get('time'):
+                    it = g['time'][-1]
+                    break
+            (d / 'steady').write_text('the monitored values changed by less than %g %% over the last %d iterations (most: %s, %.3g %%; iteration %g)\n'
+                                      % (band_percent, window, st['worst'][0], st['worst'][1], it if it is not None else -1))
+            set_control(case, bashrc, 'stopAt', 'writeNow')
+            return
+
+
+# ------------------------------------------------------------------ progress --
+RES = re.compile(r'Solving for (\w+), Initial residual = ([\d.eE+-]+), Final residual = ([\d.eE+-]+)')
+REGION = re.compile(r'^(\w+)\s+\w+:\s+Solving for ')          # a multi-region run names the region first
+TIME = re.compile(r'^\s*Time = ([\d.eE+-]+)s?\s*$')
+CONT = re.compile(r'continuity errors : sum local = ([\d.eE+-]+), global = ([\d.eE+-]+)')
+COUR = re.compile(r'Courant Number mean: ([\d.eE+-]+) max: ([\d.eE+-]+)')
+ALPHA_COUR = re.compile(r'^\s*Interface Courant Number mean: ([\d.eE+-]+) max: ([\d.eE+-]+)')   # two fluids (VoF)
+DT = re.compile(r'^\s*deltaT = ([\d.eE+-]+)')
+CLOCK = re.compile(r'ExecutionTime = ([\d.eE+-]+) s')
+SPIN = re.compile(r'^\s*Angular velocity: \(([-\d.eE+]+) ([-\d.eE+]+) ([-\d.eE+]+)\)')   # a rigid body driven by the flow
+# the density-based solver's implicit step (densityFluid): its residual norms (rho, rho U, the energy above its
+# reference) and its automatic Courant number
+IMPLICIT = re.compile(r'Implicit step: residual rho = ([\d.eE+-]+), rhoU = ([\d.eE+-]+), rhoE = [\d.eE+-]+, '
+                      r'rhoE above its reference = ([\d.eE+-]+)')
+CFL_AUTO = re.compile(r'Courant number \(automatic\): ([\d.eE+-]+) used, ([\d.eE+-]+) next')
+BODY_CM = re.compile(r'^\s*Centre of mass: \(([^)]*)\)')
+BODY_Q = re.compile(r'^\s*Orientation: \(([^)]*)\)')
+
+_progress_cache = {}
+
+
+def progress(case, max_points=1500):
+    """Per step: the first residual of each field, continuity error, Courant number, time step.
+    The log is read incrementally (it can be large). The implicit step of the density-based solver prints no
+    'Solving for' lines: its residual norms (rho, rhoU, rhoE) are the residuals then, each divided by its largest
+    value, and its automatic Courant number (the one used in the step) is the series 'cfl'."""
+    case = Path(case)
+    f = case / LOG
+    if not f.exists():
+        return {'steps': 0, 'time': [], 'residuals': {}, 'continuity': [], 'courant': [], 'deltaT': [], 'clock': 0, 'tail': ''}
+    key = str(f)
+    size = f.stat().st_size
+    c = _progress_cache.get(key)
+    if c is None or size < c['offset']:
+        c = {'offset': 0, 'time': [], 'res': {}, 'cont': [], 'cour': [], 'dt': [], 'clock': 0.0, 'cur': None, 'pending_co': None, 'pending_dt': None,
+             'spin': [], 'impl': {}, 'cfl': [], 'acour': [], 'pending_aco': None}
+        _progress_cache[key] = c
+    with open(f, 'rb') as fh:
+        fh.seek(c['offset'])
+        data = fh.read()
+    # keep an unfinished last line for next time
+    cut = data.rfind(b'\n') + 1
+    c['offset'] += cut
+    for line in data[:cut].decode('utf-8', 'replace').split('\n'):
+        m = TIME.match(line)
+        if m:
+            c['time'].append(float(m.group(1)))
+            n = len(c['time'])
+            for series in c['res'].values():
+                series.extend([None] * (n - len(series)))
+            c['cont'].append(None)
+            c['cour'].append(c['pending_co'])
+            c['acour'].append(c['pending_aco'])
+            c['dt'].append(c['pending_dt'])
+            c['cur'] = set()
+            c['spin'].append(None)
+            c['cfl'].append(None)
+            continue
+        m = SPIN.match(line)
+        if m:
+            if c['spin']:
+                c['spin'][-1] = [float(m.group(i)) for i in (1, 2, 3)]      # the last report of the step
+            continue
+        m = ALPHA_COUR.match(line)
+        if m:
+            c['pending_aco'] = float(m.group(2))
+            continue
+        m = COUR.search(line)
+        if m:
+            c['pending_co'] = float(m.group(2))
+            continue
+        m = DT.match(line)
+        if m:
+            c['pending_dt'] = float(m.group(1))
+            continue
+        if c['cur'] is None:
+            continue
+        m = IMPLICIT.search(line)
+        if m:
+            for name, v in zip(('rho', 'rhoU', 'rhoE'), (m.group(1), m.group(2), m.group(3))):
+                series = c['impl'].setdefault(name, [None] * len(c['time']))
+                series.extend([None] * (len(c['time']) - len(series)))
+                series[-1] = float(v)
+            continue
+        m = CFL_AUTO.search(line)
+        if m:
+            c['cfl'][-1] = float(m.group(1))
+            continue
+        m = RES.search(line)
+        if m:
+            name = m.group(1)
+            r = REGION.match(line)
+            if r and r.group(1) not in ('region0', 'fluid'):       # (the fluid: unnamed, or the region 'fluid')
+                name = '%s (%s)' % (name, r.group(1))       # the solid's energy beside the fluid's
+            if name not in c['cur']:
+                c['cur'].add(name)
+                series = c['res'].setdefault(name, [None] * len(c['time']))
+                series.extend([None] * (len(c['time']) - len(series)))
+                series[-1] = float(m.group(2))
+            continue
+        m = CONT.search(line)
+        if m and c['cont'] and c['cont'][-1] is None:
+            c['cont'][-1] = float(m.group(1))
+            continue
+        m = CLOCK.search(line)
+        if m:
+            c['clock'] = float(m.group(1))
+    n = len(c['time'])
+    stride = max(1, int(math.ceil(n / float(max_points))))
+    pick = list(range(0, n, stride))
+    if n and pick[-1] != n - 1:
+        pick.append(n - 1)
+
+    def thin(series):
+        s = series + [None] * (n - len(series))
+        return [s[i] for i in pick]
+
+    # velocity components as one line: the largest of them
+    res = {}
+    comps = [k for k in c['res'] if k in ('Ux', 'Uy', 'Uz')]
+    if comps:
+        merged = []
+        for i in range(n):
+            vals = [c['res'][k][i] for k in comps if i < len(c['res'][k]) and c['res'][k][i] is not None]
+            merged.append(max(vals) if vals else None)
+        res['U'] = [merged[i] for i in pick]
+    for k, v in c['res'].items():
+        if k not in comps:
+            res[k] = thin(v)
+    for k, v in c['impl'].items():
+        if k not in res:
+            top = max([x for x in v if x is not None] + [0.0])
+            res[k] = [None if x is None else (x / top if top > 0 else x) for x in thin(v)]
+    tail = data[-3000:].decode('utf-8', 'replace') if data else ''
+    if not tail:
+        with open(f, 'rb') as fh:
+            fh.seek(max(0, size - 3000))
+            tail = fh.read().decode('utf-8', 'replace')
+    return {'steps': n, 'time': [c['time'][i] for i in pick], 'residuals': res, 'continuity': thin(c['cont']),
+            'courant': thin(c['cour']), 'deltaT': thin(c['dt']), 'clock': c['clock'],
+            'spin': thin(c['spin']) if any(v is not None for v in c['spin']) else None,
+            'cfl': thin(c['cfl']) if any(v is not None for v in c['cfl']) else None,
+            'interfaceCourant': thin(c['acour']) if any(v is not None for v in c['acour']) else None,
+            'tail': '\n'.join(tail.split('\n')[-25:])}
+
+
+def _read_dat(path):
+    """Rows of numbers from an OpenFOAM .dat file (comment lines skipped, brackets removed)."""
+    rows = []
+    try:
+        with open(path) as f:
+            for line in f:
+                if line.startswith('#') or not line.strip():
+                    continue
+                try:
+                    rows.append([float(x) for x in line.replace('(', ' ').replace(')', ' ').split()])
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return rows
+
+
+def _latest_files(case, func, name, base=False):
+    """All files <postProcessing>/<func>/<start time>/<name>, by start time (base: `case` is already
+    the folder that holds <func>, as for a region's functions in postProcessing/<region>)."""
+    d = (Path(case) if base else Path(case) / 'postProcessing') / func
+    if not d.is_dir():
+        return []
+    out = []
+    for t in d.iterdir():
+        if t.is_dir() and TIME_DIR.match(t.name):
+            for f in t.glob(name.split('.')[0] + '*.dat'):
+                out.append((float(t.name), f.name, f))
+    return [f for _, _, f in sorted(out)]
+
+
+def body_log_states(case):
+    """The state the rigid body's mover reports in the solver log, the last report of each time step:
+    -> sorted list of (time, centre of mass (3), orientation (9, by rows)). A run continued on a new mesh appends to
+    the same log; a time reported in two passes keeps the later report."""
+    f = Path(case) / LOG
+    if not f.exists():
+        return []
+    out, t, cm, q = {}, None, None, None
+    with open(f, errors='replace') as fh:
+        for line in fh:
+            m = TIME.match(line)
+            if m:
+                if t is not None and cm is not None and q is not None:
+                    out[t] = (cm, q)
+                t, cm, q = float(m.group(1)), None, None
+                continue
+            m = BODY_CM.match(line)
+            if m:
+                cm = [float(x) for x in m.group(1).split()]
+                continue
+            m = BODY_Q.match(line)
+            if m and len(m.group(1).split()) == 9:
+                q = [float(x) for x in m.group(1).split()]
+    if t is not None and cm is not None and q is not None:
+        out[t] = (cm, q)
+    return [(k, v[0], v[1]) for k, v in sorted(out.items())]
+
+
+def body_axes(case, model, times):
+    """For a moving body: at each of the given times, its axes (the model's axes, or the body's own system, as they
+    stood at the start, turned with the body since), the point the moments are taken about (the centre of mass, or
+    the moving axis point of a prescribed motion), and the angle the body has turned by since the start.
+    -> {'axes': [3x3 per time, columns the axes in the model], 'about': [point per time], 'angle': [degrees],
+        'what': 'centre of mass' | 'axis point'} or None (no moving body, or not known at those times).
+    A body moved by the flow: from the mover's reports in the log, across new meshes made on the way
+    (physics.bodyStateHistory). A prescribed motion (a body given by its walls, a sliding region turning steadily
+    or to and fro): from the motion itself. A region driven by the flow behind a sliding interface: None."""
+    import numpy as np
+    import setup
+    ctx = setup.Ctx(case, model)
+    ph0 = dict(model['physics'])
+    if ctx.body:
+        states = body_log_states(case)
+        if not states:
+            return None
+        hist = sorted(ph0.get('bodyStateHistory') or [], key=lambda h: float(h['time']))
+        start = dict(ph0, bodyState=None)
+        g = setup.motion_in_global(start)
+        q0 = setup.body_frame(g)[1]
+        b = np.array(g['bodyAxesMatrix'], float) if g.get('bodyAxes', 'global') == 'body' and g.get('bodyAxesMatrix') else np.eye(3)
+        ts = np.array([s_[0] for s_ in states])
+        # the orientation since the very start at each report: the mover's frame starts again from the model's axes
+        # at each new mesh made on the way, for a body not free about all three axes (tools/solver/remesh.py)
+        ws = [np.array(s_[2]).reshape(3, 3) for s_ in states]
+        q_abs_all = []
+        if hist:
+            for k_, w in enumerate(ws):
+                done = [h for h in hist if float(h['time']) < ts[k_] - 1e-12]
+                q_abs_all.append(w @ np.array(done[-1]['turned'], float).reshape(3, 3) if done and done[-1].get('reset', True) else w)
+        else:
+            # (a run continued before that was recorded: a new mesh shows as a jump of the reported orientation back
+            # to the model's axes, much larger than a step's turning)
+            reset = sum(bool(ph0.get(x, True)) for x in ('bodyTurnX', 'bodyTurnY', 'bodyTurnZ')) < 3
+            ang = lambda a, b_: math.acos(max(-1.0, min(1.0, (np.trace(a @ b_.T) - 1) / 2)))   # noqa: E731
+            steps = sorted(ang(ws[i], ws[i - 1]) for i in range(1, len(ws))) or [0.0]
+            typical = steps[len(steps) // 2]
+            c = np.eye(3)
+            for k_, w in enumerate(ws):
+                if k_ and reset:
+                    jump = ang(w, ws[k_ - 1])
+                    if jump > max(math.radians(2.0), 20 * typical) and ang(w, np.eye(3)) < jump:
+                        c = ws[k_ - 1] @ c
+                q_abs_all.append(w @ c)
+        axes, about, angle = [], [], []
+        for t in times:
+            k = int(np.argmin(np.abs(ts - t)))
+            if abs(ts[k] - t) > 1e-9 * max(1.0, abs(t)) + 1e-12:
+                axes.append(None); about.append(None); angle.append(None)
+                continue
+            r = q_abs_all[k] @ q0.T                            # turned since the very start, in the model's axes
+            axes.append((r @ b).tolist())
+            about.append(states[k][1])
+            angle.append(math.degrees(math.acos(max(-1.0, min(1.0, (np.trace(r) - 1) / 2)))))
+        return {'axes': axes, 'about': about, 'angle': angle, 'what': 'centre of mass'}
+    if ctx.moved_body or (ctx.sliding and not ctx.free_rotation):
+        g = setup.motion_in_global(ph0)
+        mot = setup.moved_body_motion(g)
+        if ctx.sliding and not ctx.oscillating:
+            mot = dict(mot, velocity=[0.0, 0.0, 0.0], travelAmplitude=[0.0, 0.0, 0.0])
+        b = np.eye(3)
+        if ph0.get('rotationAxes', 'global') == 'body':
+            bb, _ = setup.axes_matrix(ph0.get('rotationAxesX', [1, 0, 0]), ph0.get('rotationAxesY', [0, 1, 0]))
+            if bb is not None:
+                b = np.array(bb, float)
+        n = np.array(mot['axis'], float)
+        cross = np.array([[0, -n[2], n[1]], [n[2], 0, -n[0]], [-n[1], n[0], 0]])
+        axes, about, angle = [], [], []
+        for t in times:
+            a, trav = setup.moved_body_place(mot, t)
+            r = np.eye(3) + math.sin(a) * cross + (1 - math.cos(a)) * (cross @ cross)
+            axes.append((r @ b).tolist())
+            about.append([o + d for o, d in zip(mot['origin'], trav)])
+            angle.append(math.degrees(a))
+        return {'axes': axes, 'about': about, 'angle': angle, 'what': 'axis point'}
+    return None
+
+
+def monitors(case, model, max_points=1500):
+    """Forces (total, split into drag and lift, with coefficients) and the mass flow of each open patch."""
+    from setup import Ctx, mag, unit
+    ctx = Ctx(case, model)
+    mon = model['monitors']
+    out = {'forces': None, 'flows': {}}
+    # the fluid's function objects write to postProcessing/<region> when the fluid is a named region
+    pp = Path(case) / 'postProcessing' / ctx.fluid_region if ctx.fluid_region else Path(case) / 'postProcessing'
+
+    def fluid_files(func, name):
+        return _latest_files(pp, func, name, base=True)
+
+    def thin(rows):
+        stride = max(1, int(math.ceil(len(rows) / float(max_points))))
+        r = rows[::stride]
+        if rows and r[-1] is not rows[-1]:
+            r.append(rows[-1])
+        return r
+
+    rows = []
+    for f in fluid_files('forces', 'forces.dat'):
+        rows += _read_dat(f)
+    if rows:
+        rows = thin(rows)
+        drag, lift = unit(mon['dragDirection']), unit(mon['liftDirection'], (0.0, 0.0, 1.0))
+        U = ctx.reference_speed()
+        q = 0.5 * ctx.rho * U * U * max(float(mon['referenceArea']), 1e-30)
+        t, fd, fl, cd, cl, fx, fy, fz, mx, my, mz = [], [], [], [], [], [], [], [], [], [], []
+        for r in rows:
+            if len(r) < 7:
+                continue
+            # time, then total force (3) and total moment (3) in OpenFOAM 13; older: pressure + viscous
+            if len(r) >= 19:
+                F = [r[1 + i] + r[4 + i] for i in range(3)]
+                M = [r[10 + i] + r[13 + i] for i in range(3)]
+            elif len(r) >= 13:
+                F = [r[1 + i] + r[4 + i] for i in range(3)]
+                M = [r[7 + i] + r[10 + i] for i in range(3)]
+            else:
+                F, M = r[1:4], r[4:7]
+            t.append(r[0])
+            d_, l_ = sum(a * b for a, b in zip(F, drag)), sum(a * b for a, b in zip(F, lift))
+            fd.append(d_)
+            fl.append(l_)
+            cd.append(d_ / q)
+            cl.append(l_ / q)
+            fx.append(F[0]); fy.append(F[1]); fz.append(F[2])
+            mx.append(M[0]); my.append(M[1]); mz.append(M[2])
+        out['forces'] = {'time': t, 'drag': fd, 'lift': fl, 'Cd': cd, 'Cl': cl, 'Fx': fx, 'Fy': fy, 'Fz': fz,
+                         'Mx': mx, 'My': my, 'Mz': mz, 'referenceSpeed': U, 'density': ctx.rho, 'compressible': ctx.compressible,
+                         'referenceLength': float(mon.get('referenceLength', 1.0))}
+        # a moving body: the same force along its own axes, the moment about its centre (or moving axis point)
+        try:
+            ba = body_axes(case, model, t)
+        except Exception:                            # a half-written log: next time
+            ba = None
+        if ba:
+            import numpy as np
+            o = np.array([float(x) for x in mon.get('forceOrigin', [0, 0, 0])])
+            rows_b = {'time': [], 'Fx': [], 'Fy': [], 'Fz': [], 'Mx': [], 'My': [], 'Mz': [], 'angle': []}
+            for i, ti in enumerate(t):
+                if ba['axes'][i] is None:
+                    continue
+                a = np.array(ba['axes'][i])
+                F = np.array([fx[i], fy[i], fz[i]])
+                M = np.array([mx[i], my[i], mz[i]]) - np.cross(np.array(ba['about'][i]) - o, F)
+                Fb, Mb = a.T @ F, a.T @ M
+                rows_b['time'].append(ti)
+                for k_, v_ in zip(('Fx', 'Fy', 'Fz', 'Mx', 'My', 'Mz'), list(Fb) + list(Mb)):
+                    rows_b[k_].append(float(v_))
+                rows_b['angle'].append(ba['angle'][i])
+            if rows_b['time']:
+                out['bodyAxes'] = dict(rows_b, about=ba['what'],
+                                       axes='the body\'s own system' if model['physics'].get('bodyAxes' if ctx.body else 'rotationAxes', 'global') == 'body'
+                                       else 'the model\'s axes as they stood at the start')
+    for p in ctx.patches:
+        rows = []
+        for f in fluid_files('flow_' + p['name'], 'surfaceFieldValue.dat'):
+            rows += _read_dat(f)
+        if rows:
+            rows = thin(rows)
+            # incompressible: the flux is a volume flow; times density gives kg/s (two fluids: the mass flux itself).
+            # Positive leaves the domain.
+            scale = 1.0 if ctx.compressible or ctx.vof else ctx.rho
+            out['flows'][p['name']] = {'time': [r[0] for r in rows if len(r) > 1], 'massFlow': [r[1] * scale for r in rows if len(r) > 1]}
+    out['pressures'] = {}
+    scale_p = 1.0 if ctx.compressible or ctx.vof else ctx.rho
+    for p in ctx.patches:
+        rows = []
+        for f in fluid_files('pressure_' + p['name'], 'surfaceFieldValue.dat'):
+            rows += _read_dat(f)
+        if rows:
+            rows = thin(rows)
+            out['pressures'][p['name']] = {'time': [r[0] for r in rows if len(r) > 1], 'p': [r[1] * scale_p for r in rows if len(r) > 1]}
+    # conjugate heat transfer: the mean temperature of each solid and of each wall shared with one, and the
+    # heat through those walls (positive into the fluid)
+    out['temperatures'], out['heat'] = {}, {}
+    for r in ctx.regions:
+        rows = []
+        for f in _latest_files(Path(case) / 'postProcessing' / r, 'T_' + r, 'volFieldValue.dat', base=True):
+            rows += _read_dat(f)
+        if rows:
+            rows = thin(rows)
+            out['temperatures']['solid ' + r] = {'time': [x[0] for x in rows if len(x) > 1], 'T': [x[1] for x in rows if len(x) > 1]}
+    for q in ctx.patches:
+        if not (q['type'].startswith('mapped') or q['type'].startswith('nonConformalMapped')):
+            continue
+        rows = []
+        for f in fluid_files('Twall_' + q['name'], 'surfaceFieldValue.dat'):
+            rows += _read_dat(f)
+        if rows:
+            rows = thin(rows)
+            out['temperatures']['wall ' + q['name']] = {'time': [x[0] for x in rows if len(x) > 1], 'T': [x[1] for x in rows if len(x) > 1]}
+    # wallHeatFlux.dat: time, patch name, min, max, Q [W], q [W/m2]
+    per = {}
+    for f in fluid_files('wallHeatFlux', 'wallHeatFlux.dat'):
+        try:
+            with open(f) as fh:
+                for line in fh:
+                    w = line.split()
+                    if len(w) >= 6 and not line.startswith('#'):
+                        try:
+                            per.setdefault(w[1], {})[float(w[0])] = float(w[4])
+                        except ValueError:
+                            pass
+        except OSError:
+            pass
+    for name, series in per.items():
+        rows = thin(sorted(series.items()))
+        out['heat'][name] = {'time': [t for t, _ in rows], 'Q': [v for _, v in rows]}
+    if ctx.vof:
+        # two fluids: the volume of fluid 1 in the domain (postProcessing/fluidVolume)
+        rows = []
+        for f in fluid_files('fluidVolume', 'volFieldValue.dat'):
+            rows += _read_dat(f)
+        if rows:
+            rows = thin(rows)
+            v = [r[1] for r in rows if len(r) > 1]
+            out['volume'] = {'fluid': ctx.phase1, 'time': [r[0] for r in rows if len(r) > 1], 'volume': v,
+                             'change': (100.0 * (v[-1] - v[0]) / v[0]) if v and v[0] != 0 else None}
+    if out['flows']:
+        last = {k: v['massFlow'][-1] for k, v in out['flows'].items() if v['massFlow']}
+        inflow = -sum(v for v in last.values() if v < 0)
+        net = sum(last.values())
+        out['balance'] = {'in': inflow, 'out': sum(v for v in last.values() if v > 0), 'net': net,
+                          'percent': (100.0 * net / inflow) if inflow > 0 else None}
+    return out
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 7 and sys.argv[1] == '--watch-body':
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        watch_body(sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5]), float(sys.argv[6]))
+    elif len(sys.argv) == 10 and sys.argv[1] == '--watch-steady':
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        ramp = (int(sys.argv[7]), float(sys.argv[8]), float(sys.argv[9])) if int(sys.argv[7]) > 0 else None
+        watch_steady(sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6]), ramp)

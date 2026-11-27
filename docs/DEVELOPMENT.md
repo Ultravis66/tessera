@@ -1,0 +1,186 @@
+# Development
+
+## Build
+
+OpenFOAM Foundation 13 or 14. `build.sh` copies the sources to its build folder, so the
+source tree stays clean and an installed cfMesh is never overwritten:
+
+```bash
+./build.sh                                # OpenFOAM 13, into build/
+OPENFOAM_VERSION=14 ./build.sh            # OpenFOAM 14, into build-of14/
+BUILD_DIR=/some/where ./build.sh          # another folder (e.g. while a run uses build/)
+OPENFOAM_BASHRC=/path/etc/bashrc ./build.sh   # any other OpenFOAM installation
+./build.sh clean                          # from scratch
+```
+
+Each build records the OpenFOAM it was made with (`<build>/openfoam_bashrc`); the run
+scripts source that one. The two versions share one source tree; the few differences
+are behind `#if CFMESH_OF_VERSION >= 14`. The build log is `<build>/build.log` and
+should stay free of compiler warnings.
+
+Building by hand: the OpenFOAM bashrc resets `FOAM_USER_LIBBIN`/`FOAM_USER_APPBIN`, so
+export them *after* sourcing it, then `wmake libso meshLibrary` and
+`wmake executables/cartesianMesh` in `source/`.
+
+## Running
+
+```bash
+tests/tools/run_mesher.sh <case> build [threads] [timeout min] [stall min]
+tools/summary/layer_coverage.py <case>    # layer coverage by wall area, first-cell height
+```
+
+The runner writes a one-line `STATUS` and `run_summary.json`. It stops the mesher at the
+time limit, when the log stops growing, when a file `STOP` appears in the case (the GUI's
+Stop mesher button, the `stop_mesh` tool) and when the machine runs out of memory (less
+than 4 percent available while the mesher holds more than half; `MEMORY_GUARD=0` turns
+that off). A mesh whose layers were
+never subdivided is flagged `-LAYERS-UNSPLIT`. Judge layers by wall area
+(`layer_coverage.py`), not by the mesher's point-based coverage line.
+
+## Edge cases
+
+```bash
+tests/robustness/run.py --build <build dir> --threads 3 \
+    --paths snapped,snapped_layers,cut,cut_layers,cut_tri,cut_tri_layers
+```
+
+28 generated geometries built to provoke the usual mesher failures (tangent and overlapping
+bodies, parts thinner than a cell, sharp tips, acute notches, hollow parts, needle and
+duplicate triangles, extreme scales), each meshed on six mesher paths. A run is judged by
+checkMesh **and** by the meshed volume and the body's wetted area against the exact values: a
+mesh that has lost a part passes checkMesh. The table goes to `<work>/report.md`; about 25
+minutes for everything. Not a hash test: run it beside the regression after changes to the
+cutting or snapping stages and compare the verdicts. Known limits at the suite's cell size
+(verdict AREA): parts thinner than a cell on the plain cut path (the mesher warns; they are
+kept with `cutThinParts` and `recoverSharpEdges`) and under-resolved acute notches, star
+points and needle triangles.
+
+## Pre-processor
+
+```bash
+tests/preprocess/test_surface.py         # geometry operations of tools/preprocess/surface.py
+```
+
+## Sliding mesh
+
+```bash
+tests/solver/sliding_mesh/run.py [--build DIR]   # two regions meshed, joined, run; about two minutes
+```
+
+A duct whose middle turns: with nothing in the turning region the uniform stream must come
+through undisturbed (the interface's error, measured), and with a paddle in it the run must
+finish with the interface covered and the mass balance closed. Runs the real solver on one
+process; run it for both OpenFOAM versions (`--build build` and `--build build-of14`).
+
+## Conjugate heat transfer
+
+```bash
+tests/solver/cht/run.py [--build DIR]            # water against steel, the exact solution; a minute
+tests/solver/cht/pipe.py [--build DIR]           # heated laminar pipe, Nu = 4.364; two minutes on 16 cores
+```
+
+The water is meshed with boundary layers on the wall, the steel is added by
+`tools/solver/cht.py` (face to face, cells of equal thickness), the two-region solver runs
+20 s on one process, and the contact temperature and both temperature profiles are compared
+with the textbook solution for two bodies in sudden contact. Run it for both OpenFOAM versions.
+The solver test matrix (`tests/solver/run_matrix.py`) has `cht_` variants with flow: a gas
+and a liquid, with and without a turbulence model, steady and transient.
+
+## Publishing validation results
+
+```bash
+tools/validation/package.py --root <results> --out <staging folder> \
+    --finished-markers <queue marker folder> --select tests/validation/publish.json --build <mesher build>
+tools/validation/package.py verify <staging>/downloads/<case>.zip --scratch <folder> --checkmesh
+tools/validation/package.py scan <folder>            # the privacy scan alone
+tests/validation/package_check.py --build <mesher build> --work <folder>   # the tool's own check, a minute
+```
+
+`package.py` turns a results root of `tools/validation/runner.py` into what is published: `repo/` (a top
+README with every case's counts and best result; per case a README with the reference, every run in a table,
+the misses with the case's notes, pictures, and the small files to rebuild each run: `system/`, `constant/`
+without the mesh, `0/`, the geometry gzip-compressed, `definition.py`, `rebuild.sh`), `downloads/<case>.zip`
+(the chosen runs with the mesh and the final time, a `.foam` file, `result.json` and `VIEW.md`: open in ParaView,
+the GUI's Results tab or OpenFOAM; meant as release assets, never committed), `MANIFEST.md` (sizes, sha256 of the
+zips) and `TODO.md` (skipped cases, pictures not made). It can be run again at any time; it replaces `repo/` and
+`downloads/` in the output folder.
+
+* **Cases:** only finished ones: a case is skipped while a variant folder has no `result.json`, while its files
+  changed within `--settle-minutes` (30), or without a marker in `--finished-markers` (the validation queue's
+  marker folder). `--cases` / `--skip` take shell patterns.
+* **Variants with a download:** the best PASS of each mesher path (snapped, snapped with layers, offset layers,
+  cut cells, 2D; best = smallest largest error, as in RESULTS.md), plus a case's `PUBLISH = [...]`, plus
+  `--select` (`tests/validation/publish.json`) and `--variant case/variant`. ERROR and BADMESH never; MISS and
+  INFO are in every table and get a download only when selected. A case over `--split-mb` (500 MB before
+  compression) gets one zip per variant; a variant over `--max-zip-mb` (1900) gets none.
+* **Pictures:** per downloaded variant the case's field on a plane with a detail of the cells (matplotlib from
+  the cut the project's results reader makes; no OpenGL needed), and one chart per case of every run's deviation
+  from the reference. What a picture shows is set in `PICTURES` in the tool.
+* **Privacy:** copied text (logs, dictionaries, JSON) is cleaned of local paths, the host name and the add-on
+  libraries' folder (`libs ("libdensityFluid.so")`, found through `LD_LIBRARY_PATH` by `rebuild.sh --solve`);
+  then every generated file and every zip member is scanned for local paths, host names and e-mail addresses,
+  and any finding fails the run (exit status 3).
+* `--standalone <case>` writes one case as a repository of its own (the big cases); `--release-base <url>` makes
+  the download links absolute once the repository and its release exist.
+
+## Exporting the public tree
+
+```bash
+tools/release/export.py [--out DIR] [--name NAME] [--validation-url URL]   # default out: work/publish/mesher/tree
+tests/release/export_check.py                                             # the tool's own check, under a minute
+```
+
+The public repository is not this repository's history but a fresh one, made by `export.py` from the
+working tree of this checkout: the files `git ls-files` lists, minus the paths in `EXCLUDE` at the top of
+the tool (each with its reason: agent instructions, internal reports, working notes), with `{{NAME}}` and
+`{{VALIDATION_URL}}` filled in in `README.md`, `NOTICE` and `CHANGELOG.md` when given (left as they are
+otherwise). The tree becomes a git repository with one commit, author and committer the project's public
+no-reply identity, a plain message, no remote; nothing is pushed. Before the commit the tree is scanned
+for private content (the scanner of `tools/validation/package.py`: local absolute paths, Windows and WSL
+paths, host names, e-mail addresses other than the original cfMesh author's in the copyright headers;
+plus session links and machine accounts), and after it the commit's metadata; any finding stops the
+export with exit status 3 and nothing committed. A line that must hold such a pattern (the scanner's
+own regular expressions, the made-up leaks its tests plant) carries the marker `privacy-scan: allow`;
+the MANIFEST lists every such line. `MANIFEST.md` beside the tree (not in it) gives the file count,
+the total size, the largest files and the exclude list as applied. Run it again at any time: it
+replaces a folder it wrote before and refuses any other. Paths in committed files are relative or come
+from the environment (`MESHER_VALIDATION_ROOT`, `GUI_TEST_BROWSER`, ...), never a local absolute path.
+
+## Regression test
+
+```bash
+tests/regression/run.py --build          # build into $CFMESH_TEST_WORK and run all cases
+tests/regression/run.py singleOrifice    # one case, reuse the last build
+OPENFOAM_VERSION=14 tests/regression/run.py --build   # the same against OpenFOAM 14
+```
+
+Each case is meshed single-threaded (OpenMP results are not bit-identical across thread
+counts) and the written polyMesh is hashed. All cases are in `tests/regression/cases`:
+eight stock cfMesh tutorials (five octree cases and the three boundary-layer cases
+`singleOrifice`, `multipleOrifices`, `elbow_90degree`) and `rotor37_coarse`, a 4x coarsened
+production Rotor37 setup that exercises the boundary-layer and patch-role code, and
+`singleOrifice_legacy`, the single orifice with the original cfMesh layer code
+(`boundaryLayerArchitecture legacy`). The whole
+suite takes about ten minutes; run all of it, not only Rotor37.
+
+The rule:
+
+* A **refactoring** must leave every hash in `golden.json` (OpenFOAM 13) and
+  `golden-of14.json` (OpenFOAM 14) unchanged.
+* A **behaviour change** (a bug fix, a new default) gets its own commit, updates
+  `golden.json` with `--update-golden`, and states the before/after quality in the message.
+
+A changed hash in a case your change should not touch usually means undefined behaviour.
+Run that case under valgrind (`valgrind --track-origins=yes`) with a `-g` build. That is how
+the uninitialised BL thickness settings were found.
+
+## Code conventions
+
+* Patch-specific behaviour goes through `PatchRoleMap` roles, never patch names.
+* No diagnostic files written into the case directory. Report through `Info`, or behind a
+  meshDict switch that writes into `<case>/diagnostics/`.
+* No environment-variable switches; options belong in meshDict.
+* One responsibility per file. `cartesianMeshGenerator*.C` is split by pipeline stage.
+* New meshDict keywords are documented in `schema/docs/*.yaml` (the GUI and
+  `docs/MESHDICT_REFERENCE.md` are generated from the schema; `tests/schema/check_schema.py`
+  fails on an undocumented setting).

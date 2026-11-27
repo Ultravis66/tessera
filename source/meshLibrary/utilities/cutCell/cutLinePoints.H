@@ -1,0 +1,499 @@
+/*---------------------------------------------------------------------------*\
+    Stage 3b of cutCellMesher::cut(): points put into the cut lines. A cut line
+    runs straight across a grid face from one cut point to the next. Where it
+    passes from one patch to another a junction point is put in, moved onto the
+    sharp edge between the patches; with cutCell/recoverSharpEdges the line is
+    followed along the surface triangles and a point put in at every sharp edge
+    it crosses, inside a patch as well.
+
+    Included by cutCellMesher.C (at namespace level): the region queries
+    (surfaceData::regionAt, regionPlane, cutLineData::pointRegion), then the stage,
+    cutCellMesher::cutLinePoints. It changes the clipped faces and adds points to
+    the cut mesh, and fills the cut-line data (cutLineData, cutCellStages.H).
+\*---------------------------------------------------------------------------*/
+
+
+// ---- patch junctions: where a cut line inside a face runs from one
+// surface patch to another (blade into hub, ...), the junction point is
+// inserted there, so cut faces can be split along the junction below
+// With offset layers the cut surface is the boundary or the layers'
+// outer edge (their cap), whichever is nearer. The cap counts as a
+// region of its own, nSurfPatches (one for all layered patches: where
+// the caps of two patches meet there is nothing to recover): where it runs into a
+// boundary without layers (a symmetry plane, an inlet) there is a
+// junction like the one between two patches. Without it the cut line
+// from the cap to that boundary cut the corner off, the layer columns
+// next to the boundary leaned out of it, and a flat symmetry plane was
+// left dented all along the layered wall.
+label cutCellMesher::surfaceData::regionAt(const point& x) const
+{
+    point nr; scalar d2; label tri, region;
+    octree_.findNearestSurfacePoint(nr, d2, tri, region, x, 10, false, nClipPlanes ? &cutRegion : nullptr);
+    if( offsetLayers && region >= 0 )
+    {
+        const scalar dSurf = std::sqrt(d2);
+        label pl = -1;
+        const scalar b = layerDistance(x, tri, dSurf, nr, pl);
+        if( pl >= 0 && mag(b) < dSurf ) return nSurfPatches;
+    }
+    return region;
+}
+
+// the plane of a region near x: a point on it and its unit normal.
+// A patch: the nearest point of the patch and its triangle's normal.
+// A cap: the nearest point of the wall moved out by the layer thickness.
+bool cutCellMesher::surfaceData::regionPlane(const label r, const point& x, point& onIt, vector& n, scalar& distToIt) const
+{
+    point pw; scalar d2; label t;
+    if( r < nSurfPatches )
+    {
+        octree_.findNearestSurfacePointInRegion(pw, d2, t, r, x);
+        if( t < 0 || t >= nTri ) return false;
+        n = fn[t];
+        if( mag(n) < VSMALL ) return false;
+        n /= mag(n);
+        onIt = pw;
+        distToIt = std::sqrt(d2);
+        return true;
+    }
+    label pl = -1;
+    octree_.findNearestSurfacePoint(pw, d2, t, pl, x, 10, true, &layeredRegion);
+    if( pl < 0 ) return false;
+    n = x - pw;
+    if( mag(n) < VSMALL ) return false;
+    n /= mag(n);
+    const scalar tl = limitedThickness(x, pw, std::sqrt(d2), pl);
+    onIt = pw + tl*n;
+    distToIt = mag(std::sqrt(d2) - tl);
+    return true;
+}
+
+// the region of a point of the cut mesh (remembered)
+label cutCellMesher::cutLineData::pointRegion(const label v)
+{
+    const auto it = regionOfPoint.find(v);
+    if( it != regionOfPoint.end() ) return it->second;
+    const label r = surface.regionAt(P[v]);
+    regionOfPoint[v] = r;
+    return r;
+}
+
+
+void cutCellMesher::cutLinePoints
+(
+    const surfaceData& surface,
+    const gridData& grid,
+    cutMeshData& cutMesh,
+    cutLineData& cutLines
+)
+{
+    // reads
+    const triSurf& surf = surface.surf;
+    const pointField& sp = surface.sp;
+    const label nTri = surface.nTri;
+    const bool offsetLayers = surface.offsetLayers;
+    const label nClipPlanes = surface.nClipPlanes;
+    const boolList& cutRegion = surface.cutRegion;
+    const std::vector<vector>& fn = surface.fn;
+    const faceListPMG& faces = grid.faces;
+    const label nPoints = grid.nPoints;
+    const label nFaces = grid.nFaces;
+    const std::vector<scalar>& hP = grid.hP;
+    // changes: the points and the clipped faces of the cut mesh
+    std::vector<point>& P = cutMesh.P;
+    std::vector<poly>& clipped = cutMesh.clipped;
+    std::map<label, poly>& clipped2 = cutMesh.clipped2;
+    // fills: the cut-line data
+    label& nTraced = cutLines.nTraced;
+    label& nTraceCorners = cutLines.nTraceCorners;
+    label& nTraceFailed = cutLines.nTraceFailed;
+    auto& sharpAt = cutLines.sharpAt;
+    auto& sharpPointNormal = cutLines.sharpPointNormal;
+    auto& sharpEdgeOfPoint = cutLines.sharpEdgeOfPoint;
+    auto& isJunction = cutLines.isJunction;
+    label& nJunctionPoints = cutLines.nJunctionPoints;
+    label& nJunctionRecovered = cutLines.nJunctionRecovered;
+    label& nJNotOnSurface = cutLines.nJNotOnSurface;
+    label& nJParallel = cutLines.nJParallel;
+    label& nJNoPlane = cutLines.nJNoPlane;
+    label& nJTooFar = cutLines.nJTooFar;
+    label& nJOutsideFace = cutLines.nJOutsideFace;
+
+    // ---- sharp edges (cutCell/recoverSharpEdges): the cut line across a
+    // grid face, from one cut point to the next, is straight. Where the
+    // surface turns a sharp edge between the two, the straight line cuts
+    // the edge off; between two patches the junction point below puts it
+    // back, but inside one patch nothing did (a box given as one patch had
+    // every edge chamfered one cell wide), and nothing did where a thin
+    // part ends inside the face (a trailing edge, the rim of a plate).
+    // Here the line the surface really draws on the face is followed from
+    // triangle to triangle, and a point is put in wherever it crosses a
+    // sharp edge of the surface: one between two triangles more than 30
+    // degrees apart or of two patches.
+    const bool sharpEdges = cutLines.sharpEdges = recoverSharpEdges_ && !offsetLayers;
+    std::unordered_set<unsigned long long> sharpEdge;            // surface edges, by their two points
+    if( sharpEdges )
+    {
+        std::unordered_map<unsigned long long, std::pair<label, label>> trisOfEdge;
+        trisOfEdge.reserve(2*nTri);
+        std::unordered_set<unsigned long long> crowded;           // more than two triangles
+        for( label t = 0; t < nTri; ++t )
+            for( label k = 0; k < 3; ++k )
+            {
+                const unsigned long long key = edgeKey(surf[t][k], surf[t][(k + 1) % 3]);
+                auto it = trisOfEdge.find(key);
+                if( it == trisOfEdge.end() ) trisOfEdge[key] = std::make_pair(t, label(-1));
+                else if( it->second.second < 0 ) it->second.second = t;
+                else crowded.insert(key);
+            }
+        for( label t = 0; t < nTri; ++t )
+            for( label k = 0; k < 3; ++k )
+            {
+                const label a = surf[t][k], b = surf[t][(k + 1) % 3];
+                if( a > b ) continue;                             // once per edge
+                const unsigned long long key = edgeKey(a, b);
+                const auto& tt = trisOfEdge[key];
+                if( tt.second < 0 || crowded.count(key) ) continue;
+                const scalar m = mag(fn[tt.first])*mag(fn[tt.second]);
+                const bool sharp = surf[tt.first].region() != surf[tt.second].region()
+                    || (m > VSMALL && (fn[tt.first] & fn[tt.second]) < 0.866*m);
+                if( !sharp ) continue;
+                sharpEdge.insert(key);
+                sharpAt[a].push_back(b);
+                sharpAt[b].push_back(a);
+            }
+        for( label t = 0; t < nTri; ++t )
+        {
+            const scalar m = mag(fn[t]);
+            if( m < VSMALL ) continue;
+            for( label k = 0; k < 3; ++k )
+                if( sharpAt.count(surf[t][k]) )
+                {
+                    auto it = sharpPointNormal.find(surf[t][k]);
+                    if( it == sharpPointNormal.end() ) sharpPointNormal[surf[t][k]] = fn[t]/m;
+                    else it->second += fn[t]/m;
+                }
+        }
+    }
+    // the points where the cut line of face fI from cut point u to v crosses
+    // sharp edges, in order, each with its surface edge
+    auto traceCorners = [&]
+    (
+        const label fI, const label u, const label v,
+        std::vector<std::pair<point, unsigned long long>>& corners
+    ) -> bool
+    {
+        corners.clear();
+        const face& of = faces[fI];
+        poly ofp(of.begin(), of.end());
+        vector nF; point cF;
+        polyGeometry(ofp, P, nF, cF);
+        if( mag(nF) < VSMALL ) return false;
+        nF /= mag(nF);
+        scalar R = 0, h = 0;
+        forAll(of, i)
+        {
+            R = max(R, mag(P[of[i]] - cF));
+            h = max(h, mag(P[of.nextLabel(i)] - P[of[i]]));
+        }
+        // (how far off the triangles a cut point may lie; it must stay well
+        // under the thickness of a thin part, or the line from one side
+        // of it counts as arrived at the other at once)
+        const scalar tol = 1e-3*h;
+        auto insideFace = [&](const point& x, const scalar margin) -> bool
+        {
+            forAll(of, i)
+            {
+                const point& q0 = P[of[i]];
+                const point& q1 = P[of.nextLabel(i)];
+                if( (((q1 - q0) ^ (x - q0)) & nF) < margin*h*mag(q1 - q0) ) return false;
+            }
+            return true;
+        };
+        // The plane the line is followed in: through both cut points and
+        // as near the face's own as that allows. (The face's points have
+        // been pushed off the surface, so it is not flat, and a cut point
+        // on one of its edges can lie 0.06 of the cell off its mean plane.)
+        vector nP = nF;
+        {
+            const vector uv = P[v] - P[u];
+            if( mag(uv) > VSMALL )
+            {
+                nP -= (nP & uv)*uv/magSqr(uv);
+                if( mag(nP) < 0.5 ) return false;
+                nP /= mag(nP);
+            }
+        }
+        const point pP = P[u];
+        // where each triangle near the face crosses that plane: a segment
+        // between two of its edges
+        struct seg { unsigned long long k[2]; point x[2]; };
+        std::vector<seg> segs;
+        std::unordered_map<unsigned long long, std::pair<label, label>> segsOfEdge;
+        {
+            const vector half(1.01*R, 1.01*R, 1.01*R);
+            const boundBox bb(cF - half, cF + half);
+            DynList<label> tris;
+            octree_.findTrianglesInBox(bb, tris);
+            std::vector<label> ts;
+            forAll(tris, i) ts.push_back(tris[i]);
+            std::sort(ts.begin(), ts.end());
+            ts.erase(std::unique(ts.begin(), ts.end()), ts.end());
+            for( const label t : ts )
+            {
+                if( t < 0 || t >= nTri ) continue;
+                if( nClipPlanes && !cutRegion[surf[t].region()] ) continue;
+                scalar d[3];
+                for( label k = 0; k < 3; ++k )
+                {
+                    d[k] = (sp[surf[t][k]] - pP) & nP;
+                    if( d[k] == 0 ) d[k] = VSMALL;      // a corner in the plane counts as above it
+                }
+                seg sg;
+                label n = 0;
+                for( label k = 0; k < 3 && n < 2; ++k )
+                {
+                    const label k1 = (k + 1) % 3;
+                    if( (d[k] > 0) == (d[k1] > 0) ) continue;
+                    sg.k[n] = edgeKey(surf[t][k], surf[t][k1]);
+                    sg.x[n] = sp[surf[t][k]] + (d[k]/(d[k] - d[k1]))*(sp[surf[t][k1]] - sp[surf[t][k]]);
+                    ++n;
+                }
+                if( n != 2 ) continue;
+                const label id = segs.size();
+                segs.push_back(sg);
+                for( label e = 0; e < 2; ++e )
+                {
+                    auto it = segsOfEdge.find(sg.k[e]);
+                    if( it == segsOfEdge.end() ) segsOfEdge[sg.k[e]] = std::make_pair(id, label(-1));
+                    else if( it->second.second < 0 ) it->second.second = id;
+                    else return false;                  // three triangles on one edge
+                }
+            }
+        }
+        auto distToSeg = [&](const point& x, const point& a, const point& b) -> scalar
+        {
+            const vector ab = b - a;
+            const scalar l2 = magSqr(ab);
+            const scalar s = l2 > VSMALL ? min(max(((x - a) & ab)/l2, scalar(0)), scalar(1)) : 0;
+            return mag(x - (a + s*ab));
+        };
+        // the segment the first cut point lies on
+        label s0 = -1;
+        scalar best = tol;
+        for( size_t i = 0; i < segs.size(); ++i )
+        {
+            const scalar dd = distToSeg(P[u], segs[i].x[0], segs[i].x[1]);
+            if( dd < best ) { best = dd; s0 = i; }
+        }
+        if( s0 < 0 ) return false;
+        // followed both ways round; one of them leaves the face, the other
+        // reaches the second cut point
+        for( label way = 0; way < 2; ++way )
+        {
+            corners.clear();
+            point last = P[u];
+            label sI = s0, e = way;
+            bool reached = false;
+            for( label step = 0; step < 200; ++step )
+            {
+                const seg& sg = segs[sI];
+                if( distToSeg(P[v], last, sg.x[e]) < tol ) { reached = true; break; }
+                if( !insideFace(sg.x[e], -1e-3) ) break;
+                last = sg.x[e];
+                if( sharpEdge.count(sg.k[e]) ) corners.push_back(std::make_pair(last, sg.k[e]));
+                const auto it = segsOfEdge.find(sg.k[e]);
+                if( it == segsOfEdge.end() ) break;
+                const label next = it->second.first == sI ? it->second.second : it->second.first;
+                if( next < 0 ) break;
+                e = segs[next].k[0] == sg.k[e] ? 1 : 0;
+                sI = next;
+            }
+            if( !reached ) continue;
+            // a crossing on top of a cut point or of the crossing before it
+            // is no point of its own
+            std::vector<std::pair<point, unsigned long long>> kept;
+            for( const auto& cr : corners )
+            {
+                if( mag(cr.first - P[u]) < 1e-3*h || mag(cr.first - P[v]) < 1e-3*h ) continue;
+                if( !kept.empty() && mag(cr.first - kept.back().first) < 1e-3*h ) continue;
+                if( !insideFace(cr.first, 1e-3) ) continue;
+                kept.push_back(cr);
+            }
+            corners.swap(kept);
+            return true;
+        }
+        corners.clear();
+        return false;
+    };
+    // the triangle normal at a cut point
+    auto normalAt = [&](const label p) -> vector
+    {
+        point nr; label tri;
+        if( surface.rawSigned(P[p], nr, tri) >= GREAT || tri < 0 ) return vector::zero;
+        const scalar m = mag(fn[tri]);
+        return m > VSMALL ? vector(fn[tri]/m) : vector::zero;
+    };
+    // the cut-line points on sharp edges: their surface edge
+    // why a junction point stayed on the straight cut line
+    if( splitAtJunctions_ )
+    {
+        std::unordered_map<unsigned long long, label> junctionOf;
+        std::vector<std::pair<label, poly*>> secondParts;
+        for( auto& kv : clipped2 ) secondParts.push_back(std::make_pair(kv.first, &kv.second));
+        for( label k = 0; k < nFaces + label(secondParts.size()); ++k )
+        {
+            const label fI = k < nFaces ? k : secondParts[k - nFaces].first;
+            poly& pf = k < nFaces ? clipped[fI] : *secondParts[k - nFaces].second;
+            if( pf.empty() ) continue;
+            poly out;
+            bool changed = false;
+            for( size_t i = 0; i < pf.size(); ++i )
+            {
+                const label u = pf[i], v = pf[(i + 1) % pf.size()];
+                out.push_back(u);
+                // cut lines join two cut points (new points)
+                if( u < nPoints || v < nPoints ) continue;
+                if( sharpEdges )
+                {
+                    // worth following: the surface faces another way at the
+                    // two ends or is another patch, or the line runs through
+                    // a thin part
+                    bool follow = cutMesh.thinPair(u, v);
+                    if( !follow ) follow = cutLines.pointRegion(u) != cutLines.pointRegion(v);
+                    if( !follow )
+                    {
+                        const vector nu = normalAt(u), nv = normalAt(v);
+                        follow = (nu & nv) < 0.94;
+                    }
+                    if( follow )
+                    {
+                        std::vector<std::pair<point, unsigned long long>> corners;
+                        if( traceCorners(fI, u, v, corners) )
+                        {
+                            ++nTraced;
+                            for( const auto& cr : corners )
+                            {
+                                sharpEdgeOfPoint[P.size()] = cr.second;
+                                out.push_back(P.size());
+                                P.push_back(cr.first);
+                                ++nTraceCorners;
+                            }
+                            if( !corners.empty() ) changed = true;
+                            continue;
+                        }
+                        ++nTraceFailed;
+                    }
+                }
+                if( cutMesh.thinPair(u, v) ) continue;          // along a grid edge, through the solid
+                const label ru = cutLines.pointRegion(u), rv = cutLines.pointRegion(v);
+                if( ru < 0 || rv < 0 || ru == rv ) continue;
+                const unsigned long long k = edgeKey(u, v);
+                auto it = junctionOf.find(k);
+                if( it == junctionOf.end() )
+                {
+                    // bisection on the nearest patch along the segment
+                    scalar a = 0, b = 1;
+                    for( label it2 = 0; it2 < 12; ++it2 )
+                    {
+                        const scalar m = 0.5*(a + b);
+                        (surface.regionAt(P[u] + m*(P[v] - P[u])) == ru ? a : b) = m;
+                    }
+                    const scalar m = min(max(0.5*(a + b), scalar(0.05)), scalar(0.95));
+                    point xJ = P[u] + m*(P[v] - P[u]);
+                    // Recover the sharp edge. The straight cut line from u
+                    // to v cuts the corner off (a chamfer one cell wide along
+                    // every edge between two patches). Where both ends lie on
+                    // the surface itself, the junction point goes to where
+                    // the two patches meet in the plane of this face: the
+                    // point on the tangent planes of both patches and on the
+                    // face plane, found in a few steps (curved patches).
+                    // Smooth junctions (planes nearly parallel) and points
+                    // that would leave the face stay on the straight line.
+                    {
+                        const face& of = faces[fI];
+                        poly ofp(of.begin(), of.end());
+                        vector nF; point cF;
+                        polyGeometry(ofp, P, nF, cF);
+                        const scalar L = mag(P[v] - P[u]);
+                        point pu, pv; vector nu, nv; scalar du = GREAT, dv = GREAT;
+                        const bool haveU = surface.regionPlane(ru, P[u], pu, nu, du);
+                        const bool haveV = surface.regionPlane(rv, P[v], pv, nv, dv);
+                        // (an end may sit off its surface by the distance cuts are
+                        // kept away from the ends of a grid edge)
+                        const scalar tol = max(0.02*L, 0.75*snapFraction_*max(hP[of[0]], L));
+                        if( !(haveU && haveV) ) ++nJNoPlane;
+                        else if( !(du < tol && dv < tol) ) ++nJNotOnSurface;
+                        if
+                        (
+                            mag(nF) > VSMALL && L > VSMALL
+                         && haveU && haveV && du < tol && dv < tol
+                        )
+                        {
+                            nF /= mag(nF);
+                            const point x0 = xJ;
+                            point x = xJ;
+                            bool ok = true;
+                            for( label it3 = 0; it3 < 4 && ok; ++it3 )
+                            {
+                                point pa, pb; vector na, nb; scalar da, db;
+                                if( !surface.regionPlane(ru, x, pa, na, da) || !surface.regionPlane(rv, x, pb, nb, db) ) { ok = false; ++nJNoPlane; break; }
+                                // na.x = na.pa, nb.x = nb.pb, nF.x = nF.x0
+                                // Where the line the two surfaces meet in runs
+                                // along the grid face (no single crossing), the
+                                // third plane is the one across that line through
+                                // the straight-line point: the nearest point of
+                                // the line.
+                                vector nT = nF;
+                                scalar det = na & (nb ^ nT);
+                                if( mag(det) < 0.17 )
+                                {
+                                    nT = na ^ nb;
+                                    if( mag(nT) < 0.17 ) { ok = false; ++nJParallel; break; }
+                                    nT /= mag(nT);
+                                    det = na & (nb ^ nT);
+                                }
+                                const scalar ra = na & pa, rb = nb & pb, rf = nT & x0;
+                                x = (ra*(nb ^ nT) + rb*(nT ^ na) + rf*(na ^ nb))/det;
+                            }
+                            if( ok && mag(x - x0) <= L )
+                            {
+                                // inside the (convex) face it lies in
+                                bool inside = true;
+                                forAll(of, i)
+                                {
+                                    const point& q0 = P[of[i]];
+                                    const point& q1 = P[of.nextLabel(i)];
+                                    if( (((q1 - q0) ^ (x - q0)) & nF) < -1e-3*L*mag(q1 - q0) ) { inside = false; break; }
+                                }
+                                if( inside ) { xJ = x; ++nJunctionRecovered; }
+                                else ++nJOutsideFace;
+                            }
+                            else if( ok ) ++nJTooFar;
+                        }
+                    }
+                    // a junction point that lands on an end of its cut line
+                    // (the end already lies on the edge between the patches)
+                    // is that end: a second point there leaves faces without
+                    // area and cells that do not close
+                    const scalar Lj = mag(P[v] - P[u]);
+                    label id = -1;
+                    if( mag(xJ - P[u]) < 1e-6*Lj ) id = u;
+                    else if( mag(xJ - P[v]) < 1e-6*Lj ) id = v;
+                    else
+                    {
+                        id = P.size();
+                        P.push_back(xJ);
+                    }
+                    it = junctionOf.emplace(k, id).first;
+                    ++nJunctionPoints;
+                }
+                if( it->second != u && it->second != v ) out.push_back(it->second);
+                changed = true;
+            }
+            if( changed ) pf.swap(out);
+        }
+        isJunction.assign(P.size(), 0);
+        for( const auto& kv : junctionOf ) isJunction[kv.second] = 1;
+    }
+}

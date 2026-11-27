@@ -1,0 +1,49 @@
+NASA Rotor 37: data files of the validation case tests/validation/cases/rotor37.py (fetched 2026-11-26).
+
+Files here:
+  Rotor37_cfmesh_gap.stl.xz
+      The user's surface Rotor37_cfmesh_gap.stl (20 degree sector, two blades, tip gap 0.356 mm), byte for byte,
+      xz-compressed. sha256 of the unpacked STL: 4a46e0fa3373bea573e7959d78177c4222d90b285c804d0381be162b10046d8f
+      (5603086 bytes). Patch names as in the file: the gas ENTERS through "outlet" (z = -0.08 m) and LEAVES through
+      "inlet" (z = +0.13 m).
+  rotor37_exp_data.xlsx
+      Unchanged copy of "Rotor37_exp/rotor 37 exp data.xlsx" from the zip linked on the NASA Turbulence Modeling
+      Resource page "rotor37 exp" (https://tmbwg.github.io/turbmodels/Other_exp_Data/rotor37_exp.html):
+      https://www.nasa.gov/wp-content/uploads/2025/10/rotor37-exp.zip
+      (zip sha256 a89d347ac7ce6442f55ae2a4f7368d9d0ac5d6a96fbca019210744108309a392,
+       xlsx sha256 fcfe2828c5b85312b935be2eae3bc98e8600e3ddad59be4f61a63186416a189b).
+      The page: "The Excel file describes the rotor's performance at 100% speed, along with run conditions and
+      profile data at the exit of the test rig." Sheet "map data", block "r37_map.dat": 13 points, mass flow
+      (lbm/s), total pressure ratio, total temperature ratio, adiabatic efficiency; the first marked "choked", one
+      "peak eff.", one "near stall". Sheet "exit data": spanwise profiles at peak efficiency and near stall (not used).
+  speedline_100pct.csv
+      The "r37_map.dat" block as read from the xlsx by the case's measured_speedline() (lbm/s x 0.45359237 = kg/s).
+  tp1337_table5a.csv
+      Reid, L. and Moore, R. D., "Design and overall performance of four highly loaded, high speed inlet stages for
+      an advanced high-pressure-ratio core compressor", NASA TP-1337, 1978,
+      https://ntrs.nasa.gov/citations/19780025165 (PDF .../api/citations/19780025165/downloads/19780025165.pdf,
+      sha256 5c2b9b2b1b701c9c5c14a167ad8bcea92af3c66fe452aaacfac4f691549c5157), Table V(a) (report p. 71): the
+      rotor values of STAGE 37 (rotor with stator) at 100 % speed, typed from the scan. Not the case's reference
+      (see the file's header). Table I (report p. 64) gives the design values quoted by the case: rotor pressure
+      ratio 2.106, temperature ratio 1.270, adiabatic efficiency 0.877, flow 20.188 kg/s, 17188.7 rpm, 36 blades.
+
+Numbers the case takes from documents (not kept here):
+  Suder, K. L., "Experimental Investigation of the Flow Field in a Transonic, Axial Flow Compressor With Respect to
+  the Development of Blockage and Loss", NASA TM-107310, 1996 (in the zip above, NASA-TM-107310-Suder.pdf;
+  https://ntrs.nasa.gov/citations/19970001675):
+    p. 28-29  measurement uncertainties: mass flow +-0.3 kg/s, flow angle +-1.0 deg, total pressure +-0.01 N/cm2,
+              total temperature +-0.6 K; total temperature mass averaged, total pressure energy averaged across
+              the annulus.
+    p. 50     measurements corrected to standard day at the rotor inlet (288.2 K, 101325 Pa), mass flow included.
+    p. 59     "the best estimate of the actual rotor choking mass flow is 20.93 kg/s"; highest measured flow
+              20.90 kg/s (the facility diffuser choked, not the rotor).
+  Chima, R. V., "SWIFT Code Assessment for Two Similar Transonic Compressors", NASA/TM-2009-215520 (AIAA-2009-1058),
+  https://ntrs.nasa.gov/api/citations/20090011785/downloads/20090011785.pdf
+  (sha256 eebe71f964293c7a7ee820e4e6754f6441f592967d780d830d7633312374bd2a):
+    p. 2      stations 1 and 4 "located 4.19 cm upstream and 10.67 cm downstream of the blade hub leading edge".
+    p. 3      1994 ASME/IGTI blind test, 16 codes: "Most codes over predicted the overall pressure and temperature
+              ratios and under predicted the efficiency. Predicted overall pressure ratios varied by nearly 10
+              percent and predicted efficiencies varied by about 6 points."
+
+Not found in a fetchable source, and therefore not used: the AGARD-AR-355 report itself (the NATO STO link
+https://www.sto.nato.int/publications/AGARD/AGARD-AR-355/AGARD-AR-355.pdf answered 404 on 2026-11-26).

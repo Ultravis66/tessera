@@ -1,0 +1,16 @@
+/artifacts/
+/qualification/
+**/lnInclude
+**/Make/linux*/
+**/__pycache__/
+lnInclude/
+Make/linux64*/
+__pycache__/
+*.pyc
+
+# cfMesh v2 local folders (not in git)
+/build/
+/cases/
+/work/
+build-of14/
+build_fb*/

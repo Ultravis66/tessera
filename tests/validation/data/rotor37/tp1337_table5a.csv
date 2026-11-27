@@ -1,0 +1,11 @@
+# NASA TP-1337 (Reid and Moore, 1978), Table V(a), "Overall performance for stage 37", 100 percent of design speed.
+# Typed by hand from the scanned page (page 71 of the report, page 81 of the NTRS PDF) and checked against the PDF's
+# own text layer; NOT the case's reference: this is rotor 37 tested WITH its stator, and the rotor values are not
+# measured behind the rotor (no probes fitted between rotor and stator: station-2 values were translated from
+# behind the stator along design streamlines, report p. 10). Kept for comparison only. Flow in kg/s, speed in rpm.
+reading,rotor_total_pressure_ratio,rotor_total_temperature_ratio,rotor_adiabatic_efficiency,airflow_orifice,airflow_rotor_inlet,rotative_speed,percent_design_speed
+4193,1.785,1.214,0.842,20.93,20.82,17196.8,100.0
+4192,1.917,1.237,0.862,20.83,20.75,17169.3,99.9
+4182,2.056,1.261,0.876,20.74,20.70,17254.8,100.4
+4188,2.157,1.283,0.867,20.43,20.36,17229.7,100.2
+4187,2.196,1.296,0.852,19.60,19.56,17203.6,100.1

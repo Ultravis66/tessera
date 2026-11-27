@@ -1,0 +1,45 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Rotating-frame null test: uniform axial flow    
+    \\  /    A nd           |                                        
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       volVectorField;
+    location    "0";
+    object      U;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 1 -1 0 0 0 0];
+internalField   uniform (0.0 0.0 -150.0);
+boundaryField
+{
+    inlet
+    {
+        type            totalConditionsInletVelocity;
+        T0              288.15;
+        gamma           1.4;
+        inletDirection  uniform (0 0 -1);
+        value           uniform (0 0 0);
+    }
+    outlet
+    {
+        type            inletOutlet;
+        inletValue      uniform (0.0 0.0 0.0);
+        value           uniform (0.0 0.0 0.0);
+    }
+    hub
+    {
+        type            slip;
+    }
+    shroud
+    {
+        type            slip;
+    }
+}
+
+// ************************************************************************* //

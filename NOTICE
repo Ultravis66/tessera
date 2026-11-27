@@ -1,0 +1,42 @@
+Tessera
+A cartesian mesher, GUI and solver setup tools for OpenFOAM Foundation 13 and 14.
+Licence: GNU General Public License version 3 or (at your option) any later version; the text
+is in COPYING.
+
+This program is a modified version of cfMesh.
+
+  cfMesh
+    Author: Franjo Juretic. Copyright (C) Creative Fields, Ltd.
+    Licensed under the GNU General Public License version 3 or any later version.
+    The files under source/ that carry the cfMesh header ("This file is part of cfMesh") come
+    from cfMesh. Many of them were modified for this project from 2026 on; the changes are
+    summarised in CHANGELOG.md. Files without that header under source/ were written for this
+    project.
+
+  cfMesh-OpenFOAM13 (https://github.com/Ultravis66/cfMesh-OpenFOAM13)
+    The first public port of cfMesh to OpenFOAM Foundation 13 (version 1.0.0), by the author of
+    this project; Tessera continues it under a new name with a new history.
+
+Other parts:
+
+  tools/solver/openfoam/shockFluidMRF, tools/solver/openfoam/densityFluid
+    Modified copies of the shockFluid solver module of OpenFOAM (Copyright (C) OpenFOAM
+    Foundation, GNU General Public License version 3 or any later version). The files taken
+    from OpenFOAM keep the OpenFOAM Foundation's header.
+
+  gui/static/vendor/three.module.js, gui/static/vendor/OrbitControls.js
+    three.js r160, Copyright 2010-2023 Three.js Authors, MIT licence, unmodified
+    (gui/static/vendor/README.md).
+
+  tests/validation/data/sajben_diffuser
+    Unchanged files of the NASA Glenn NPARC Alliance Validation Archive; sources, URLs and
+    checksums in SOURCES.txt there.
+
+  tests/regression/cases: asmoOctree, bunnyOctree, intakePortOctree, sBendOctree, sawOctree,
+  singleOrifice, multipleOrifices, elbow_90degree
+    Tutorial cases of cfMesh.
+
+Trade marks: this offering is not approved or endorsed by OpenCFD Limited, producer and
+distributor of the OpenFOAM software via www.openfoam.com, and owner of the OPENFOAM(R) and
+OpenCFD(R) trade marks. It is not affiliated with The OpenFOAM Foundation or with Creative Fields,
+Ltd.

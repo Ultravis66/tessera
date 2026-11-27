@@ -1,0 +1,45 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+
+surfaceFile     "constant/geometry.fms";
+maxCellSize     0.5;
+localRefinement
+{
+    sphere
+    {
+        cellSize                0.0625;
+    }
+}
+
+objectRefinements
+{
+    wake
+    {
+        type                    box;
+        cellSize                0.25;
+        centre                  ( 1.5 0 0 );
+        lengthX                 4.0;
+        lengthY                 2.0;
+        lengthZ                 2.0;
+    }
+}
+
+boundaryLayers
+{
+    boundaryLayerArchitecture legacyEnhanced;
+    patchBoundaryLayers
+    {
+        sphere
+        {
+            nLayers                 3;
+            thicknessRatio          1.2;
+        }
+    }
+}
+

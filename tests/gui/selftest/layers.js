@@ -1,0 +1,98 @@
+// Settings, Boundary layers: the preview of what the layer settings will give follows the
+// edits and warns; advanced settings are grouped; the run is preceded by the same warnings.
+import { harness } from './lib.js';
+
+export async function run(ctx) {
+  const t = harness();
+  await t.guard(async () => {
+    const { S } = ctx;
+    await t.until(() => S.meshDict, 'the settings');
+    t.click(t.all('#tabs button').find((b) => b.dataset.tab === 'settings'));
+    await t.sleep(300);
+    const tab = t.one('#tab-settings');
+    const group = (name) => t.all('details.group', tab).find((d) => d.querySelector('summary').textContent.trim() === name);
+    const bl = group('Boundary layers');
+    if (!t.check(!!bl, 'there is a Boundary layers group')) return;
+    bl.open = true;
+    await t.until(() => t.all('#layerPlan .planrow').length > 0, 'the layer preview');
+    const rows = () => t.all('#layerPlan .planrow');
+    const cell = (patch, i) => { const r = rows().find((x) => x.dataset.patch === patch); const c = r && r.querySelector({ 3: '.p-first', 4: '.p-ratio', 5: '.p-stack', 6: '.p-above' }[i]); return c ? c.textContent.trim() : null; };
+    t.check(rows().length >= 3, 'the preview lists the layered patches (' + rows().map((r) => r.dataset.patch).join(', ') + ')');
+    t.check(t.one('#layerPlan').parentElement === bl.querySelector('.body') && t.one('#layerPlan') === bl.querySelector('.body').firstElementChild, 'it is the first thing in the group');
+    const warn = () => t.all('#layerPlan .planwarn li').map((l) => l.textContent);
+    t.check(warn().some((w) => /every patch/.test(w) && /inlet/.test(w)), 'global layers on patches that are not walls are warned about');
+    t.note('warnings: ' + warn().map((w) => w.slice(0, 90)).join(' | '));
+    const wall = (rows().find((r) => !r.querySelector('.ph .warnc')) || {}).dataset.patch;
+    t.check(!!wall, 'a wall patch is in the table (' + wall + ')');
+    const first0 = cell(wall, 3), stack0 = cell(wall, 5);
+    t.check(/^≈/.test(first0), 'the first layer is an estimate with this method (' + first0 + ')');
+
+    // a higher ratio: thinner first layer, same stack
+    const row = (title) => t.all('.setting', tab).find((d) => d.querySelector('.lbl') && d.querySelector('.lbl').title === title);
+    const ratio = row('boundaryLayers / thicknessRatio');
+    if (!t.check(!!ratio, 'the ratio setting is there')) return;
+    t.change(ratio.children[1], '1.5');
+    await t.until(() => cell(wall, 4) === '1.5', 'the preview with ratio 1.5');
+    t.check(cell(wall, 4) === '1.5', 'the preview follows the unsaved edit (ratio 1.5)');
+    const num = (s) => parseFloat(String(s).replace('≈', ''));
+    t.check(num(cell(wall, 3)) < num(first0) && cell(wall, 5) === stack0, 'ratio 1.5: thinner first layer (' + first0 + ' -> ' + cell(wall, 3) + '), same stack (' + stack0 + ')');
+
+    // a first-layer limit that applies: the jump is announced, and stretch removes it
+    const h1 = row('boundaryLayers / maxFirstLayerThickness');
+    t.change(h1.children[1], String(num(cell(wall, 3)) / 20));
+    await t.until(() => warn().some((w) => /times thicker/.test(w)), 'the warning about the last layer');
+    t.check(warn().some((w) => /times thicker/.test(w) && /stretch/.test(w)), 'a limit that applies warns about the thick last layer and names the ways out');
+    t.check(/the one below/.test(cell(wall, 6)), 'the table shows the step inside the stack (' + cell(wall, 6) + ')');
+    const capped = row('boundaryLayers / cappedFirstLayerGrowth');
+    if (t.check(!!capped && capped.querySelector('.lbl').textContent.startsWith('Capped first layer growth'), 'the capped-growth setting is shown with its label')) {
+      t.change(capped.children[1], 'stretch');
+      await t.until(() => !warn().some((w) => /times thicker/.test(w)), 'the preview with stretch');
+      t.check(!warn().some((w) => /times thicker/.test(w)) && num(cell(wall, 4)) > 1.5, 'stretch: no thick last layer, the ratio is raised (' + cell(wall, 4) + ')');
+    }
+
+    // offset layers without a first layer height make no layers
+    t.change(h1.children[1], '');
+    S.edits['boundaryLayers/boundaryLayerArchitecture'] = 'offsetLayers';
+    t.change(ratio.children[1], '1.4');
+    await t.until(() => rows().some((r) => /no layers will be made/.test(r.textContent)), 'the offset-layers preview');
+    t.note('offset layers: ' + rows().map((r) => r.textContent.replace(/\s+/g, ' ').trim().slice(0, 80)).join(' | '));
+    t.check(rows().every((r) => !!r.querySelector('.p-none')), 'Offset layers without a first layer height: every patch says no layers will be made');
+    t.check(t.one('#layerPlan').scrollWidth <= t.one('#layerPlan').clientWidth + 1, 'the preview fits the sidebar (no sideways overflow)');
+
+    // advanced settings come in named sub-groups; labels replace bare keys
+    const subs = t.all('details.subgroup > summary', bl).map((x) => x.textContent.trim());
+    t.check(subs.some((x) => x.startsWith('Patch roles (turbomachinery)')), 'patch roles are a named sub-group (' + subs.map((x) => x.slice(0, 28)).join(' | ') + ')');
+    t.check(!t.all('details.subgroup', bl).some((d) => d.open), 'the sub-groups are closed until clicked');
+    const geo = group('Geometry');
+    geo.open = true;
+    t.check(t.all('.setting .lbl', geo).some((l) => l.textContent.includes('Run surface preprocessing')), 'the preprocessing switch reads "Run surface preprocessing", not "active"');
+
+    // cut cells have their own group (not Experimental), with the limits in the help
+    const cutg = group('Cut cells');
+    if (t.check(!!cutg, 'there is a Cut cells group in Settings')) {
+      cutg.open = true;
+      const use = t.all('.setting', cutg).find((d) => d.querySelector('.lbl').textContent.includes('Use cut cells'));
+      t.check(!!use, 'with the switch "Use cut cells"');
+      const e = S.schemaIndex.get('/cutCell enabled');
+      t.check(e && /LIMITS/.test(e.help) && /Sharp edges/.test(e.help), 'its help states the limits');
+      t.check(!t.all('#experimentalBody .setting .lbl').some((l) => l.title === 'cutCell / enabled'), 'it is no longer under Experimental');
+    }
+
+    // the same warnings before a run, and in Check settings
+    t.click('#discardEdits');
+    await t.sleep(400);
+    t.click('#validateCase');
+    await t.until(() => t.modalOpen() && /Settings check/.test(t.one('#modalBody').textContent), 'the settings check');
+    t.check(/every patch/.test(t.one('#modalBody').textContent), 'Check settings lists the layer warnings');
+    t.modalButton('Close');
+    await t.sleep(200);
+    t.click('#runMesh');
+    await t.until(() => t.modalOpen() && /Before you run/.test(t.one('#modalBody').textContent), 'the warning before the run');
+    t.check(/every patch/.test(t.one('#modalBody').textContent), 'Run mesher shows the warnings first');
+    t.check(t.all('#modalButtons button').map((b) => b.textContent).join(',') === 'Cancel,Run anyway', 'with Cancel and Run anyway');
+    t.modalButton('Cancel');
+    await t.sleep(300);
+    t.check(!t.modalOpen() && t.one('#stopMesh').hidden, 'Cancel starts nothing');
+    t.check(ctx.groups.mesh.visible && ctx.groups.mesh.children.length > 0, 'the mesh is still in the view');
+  });
+}

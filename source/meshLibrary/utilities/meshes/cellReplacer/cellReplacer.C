@@ -1,0 +1,101 @@
+/*---------------------------------------------------------------------------*\
+    cellReplacer: see cellReplacer.H
+\*---------------------------------------------------------------------------*/
+
+#include "cellReplacer.H"
+#include "polyMeshGenModifier.H"
+#include "polyMeshGenAddressing.H"
+#include "VRWGraph.H"
+
+namespace Foam
+{
+
+label cellReplacer::replace
+(
+    const boolList& removeCell,
+    const LongList<faceList>& newCells,
+    const std::map<label, faceList>& boundarySplit
+)
+{
+    // Boundary before the change, with split faces replaced
+    const PtrList<boundaryPatch>& patches = mesh_.boundaries();
+    wordList patchNames(patches.size()), patchTypes(patches.size());
+    forAll(patches, patchI)
+    {
+        patchNames[patchI] = patches[patchI].patchName();
+        patchTypes[patchI] = patches[patchI].patchType();
+    }
+
+    VRWGraph bFaces;
+    labelLongList bPatches;
+    {
+        const faceListPMG& faces = mesh_.faces();
+        forAll(patches, patchI)
+        {
+            const label start = patches[patchI].patchStart();
+            const label end = start + patches[patchI].patchSize();
+            for(label faceI = start; faceI < end; ++faceI)
+            {
+                const auto it = boundarySplit.find(faceI);
+                if( it == boundarySplit.end() )
+                {
+                    bFaces.appendList(faces[faceI]);
+                    bPatches.append(patchI);
+                }
+                else
+                {
+                    forAll(it->second, i)
+                    {
+                        bFaces.appendList(it->second[i]);
+                        bPatches.append(patchI);
+                    }
+                }
+            }
+        }
+    }
+
+    polyMeshGenModifier modifier(mesh_);
+    modifier.removeCells(removeCell, false);
+    const label firstNewCell = mesh_.cells().size();
+    modifier.addCells(newCells);
+    modifier.reorderBoundaryFaces();
+    mesh_.clearAddressingData();
+
+    // Owner of each boundary face, found by its points
+    labelLongList bOwners(bFaces.size(), -1);
+    {
+        const faceListPMG& faces = mesh_.faces();
+        const labelList& owner = mesh_.owner();
+        const labelList& neighbour = mesh_.neighbour();
+        const VRWGraph& pointFaces = mesh_.addressingData().pointFaces();
+        forAll(bFaces, bfI)
+        {
+            face bf(bFaces.sizeOfRow(bfI));
+            forAll(bf, i)
+                bf[i] = bFaces(bfI, i);
+            forAllRow(pointFaces, bf[0], pfI)
+            {
+                const label faceI = pointFaces(bf[0], pfI);
+                if( neighbour[faceI] < 0 && faces[faceI] == bf )
+                {
+                    bOwners[bfI] = owner[faceI];
+                    break;
+                }
+            }
+            if( bOwners[bfI] < 0 )
+                FatalErrorInFunction
+                    << "Boundary face " << bf << " not found after replacing cells"
+                    << exit(FatalError);
+        }
+    }
+
+    modifier.replaceBoundary(patchNames, bFaces, bOwners, bPatches);
+    PtrList<boundaryPatch>& bnd = modifier.boundariesAccess();
+    forAll(bnd, patchI)
+        bnd[patchI].patchType() = patchTypes[patchI];
+    modifier.clearAll();
+
+    return firstNewCell;
+}
+
+} // End namespace Foam

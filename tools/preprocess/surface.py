@@ -1,0 +1,903 @@
+#!/usr/bin/env python3
+"""Pre-processor geometry engine: a triangulated surface with named patches and
+the operations that prepare it for meshing.
+
+    Model.load(path)                       .stl (solids = patches), .fms, .obj, .vtk
+    model.apply(op, **args) -> str         one operation, returns a one-line description
+    model.state()                          patches, bounding box, checks
+    model.write(path)                      .fms (patches with types) or .stl
+
+Operations (apply): scale, translate, rotate, mirror, rename_patch, set_type,
+merge_patches, delete_patch, split_by_angle, assign_region, flip_patch, add_box,
+add_sphere, add_cylinder, weld, fill_holes, cut_plane.
+
+Triangles only, numpy and scipy; VTK is used for the cap of a plane cut. No CAD kernel:
+this prepares tessellated geometry, it does not model it.
+
+Command line (checks only):  surface.py <file>
+"""
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mesher_mcp'))
+from geometry import read_any  # noqa: E402
+
+PATCH_TYPES = ('wall', 'patch', 'symmetryPlane', 'symmetry', 'cyclic', 'wedge', 'empty')
+
+
+class OpError(Exception):
+    pass
+
+
+def guess_type(name):
+    n = name.lower()
+    if re.search(r'inlet|outlet|farfield|far_field|freestream|atmosphere|opening|open', n):
+        return 'patch'
+    if 'symm' in n:
+        return 'symmetryPlane'
+    if 'period' in n or 'cyclic' in n:
+        return 'patch'
+    return 'wall'
+
+
+def _fms_types(path):
+    """The patch types an .fms file carries (name, type pairs)."""
+    text = Path(path).read_text(errors='replace')
+    m = re.search(r'(\d+)\s*\(([^()]*)\)', text)
+    words = m.group(2).split() if m else []
+    return dict(zip(words[0::2], words[1::2]))
+
+
+def _vtk_triangles(V, T):
+    import vtk
+    from vtk.util import numpy_support as ns
+    pd, pts, ca = vtk.vtkPolyData(), vtk.vtkPoints(), vtk.vtkCellArray()
+    pts.SetData(ns.numpy_to_vtk(np.ascontiguousarray(V, float), deep=True))
+    pd.SetPoints(pts)
+    ca.SetCells(len(T), ns.numpy_to_vtkIdTypeArray(np.hstack([np.full((len(T), 1), 3, np.int64), np.asarray(T, np.int64)]).ravel(), deep=True))
+    pd.SetPolys(ca)
+    return pd
+
+
+def _boolean_raw(pds, code):
+    """VTK's loop boolean of two closed triangle surfaces: points, triangles, and whether the result is closed."""
+    import vtk
+    from vtk.util import numpy_support as ns
+    f = vtk.vtkLoopBooleanPolyDataFilter()
+    f.SetInputData(0, pds[0])
+    f.SetInputData(1, pds[1])
+    f.SetOperation(code)
+    f.Update()
+    tri = vtk.vtkTriangleFilter()
+    tri.SetInputConnection(f.GetOutputPort())
+    clean = vtk.vtkCleanPolyData()
+    clean.SetInputConnection(tri.GetOutputPort())
+    clean.Update()
+    o = clean.GetOutput()
+    if not o.GetNumberOfPolys():
+        return np.zeros((0, 3)), np.zeros((0, 3), np.int64), False
+    V = ns.vtk_to_numpy(o.GetPoints().GetData()).astype(float)
+    T = ns.vtk_to_numpy(o.GetPolys().GetData()).reshape(-1, 4)[:, 1:].astype(np.int64)
+    q = V[T]
+    T = T[np.linalg.norm(np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]), axis=1) > 0]
+    e = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+    _, cnt = np.unique(e, axis=0, return_counts=True)
+    return V, T, bool((cnt == 2).all())
+
+
+def _boolean_child(src, out):
+    """The child process of Model.op_boolean: the operations named in `src` on its two bodies, into `out`."""
+    import vtk
+    vtk.vtkObject.GlobalWarningDisplayOff()
+    with np.load(src) as z:
+        pds = [_vtk_triangles(z['V0'], z['T0']), _vtk_triangles(z['V1'], z['T1'])]
+        codes = [int(c) for c in z['codes']]
+    res = {}
+    for k, code in enumerate(codes):
+        V, T, closed = _boolean_raw(pds, code)
+        res['V%d' % k], res['T%d' % k], res['closed%d' % k] = V, T, np.array(closed)
+    np.savez(out, **res)
+
+
+class Model:
+    def __init__(self, P, T, R, patches, source=''):
+        self.P = np.asarray(P, float).reshape(-1, 3)
+        self.T = np.asarray(T, np.int64).reshape(-1, 3)
+        self.R = np.asarray(R, np.int64).reshape(-1)
+        self.patches = [dict(p) for p in patches]      # {'name', 'type'}
+        self.source = source
+
+    # ------------------------------------------------------------- input ----
+    @classmethod
+    def load(cls, path):
+        path = Path(path)
+        names, V, T = read_any(path)
+        T = np.asarray(T, np.int64).reshape(-1, 4)
+        types = _fms_types(path) if path.suffix.lower() == '.fms' else {}
+        if not names:
+            names = ['surface']
+        patches = [{'name': n, 'type': types.get(n) if types.get(n) in PATCH_TYPES else guess_type(n)}
+                   for n in names]
+        m = cls(V, T[:, :3], T[:, 3], patches, str(path))
+        m._drop_unused_points()
+        return m
+
+    def copy(self):
+        return Model(self.P.copy(), self.T.copy(), self.R.copy(), self.patches, self.source)
+
+    # ----------------------------------------------------------- helpers ----
+    def _patch(self, name):
+        for i, p in enumerate(self.patches):
+            if p['name'] == name:
+                return i
+        raise OpError('no patch named %s' % name)
+
+    def _new_patch(self, name, ptype=None):
+        name = re.sub(r'[^A-Za-z0-9_.-]', '_', str(name).strip())
+        if not name:
+            raise OpError('give the patch a name (letters, digits, _ - .)')
+        for i, p in enumerate(self.patches):
+            if p['name'] == name:
+                return i
+        self.patches.append({'name': name, 'type': ptype or guess_type(name)})
+        return len(self.patches) - 1
+
+    def _drop_unused_points(self):
+        used = np.zeros(len(self.P), bool)
+        used[self.T.ravel()] = True
+        if used.all():
+            return
+        new = np.cumsum(used) - 1
+        self.P = self.P[used]
+        self.T = new[self.T]
+
+    def _drop_empty_patches(self):
+        keep = [i for i in range(len(self.patches)) if (self.R == i).any()]
+        if len(keep) == len(self.patches):
+            return
+        new = -np.ones(len(self.patches), np.int64)
+        new[keep] = np.arange(len(keep))
+        self.R = new[self.R]
+        self.patches = [self.patches[i] for i in keep]
+
+    def normals(self):
+        a, b, c = self.P[self.T[:, 0]], self.P[self.T[:, 1]], self.P[self.T[:, 2]]
+        return np.cross(b - a, c - a)        # twice the area vector
+
+    def _edges(self):
+        """Sorted edge per triangle side, and for every side the index of its edge."""
+        e = np.sort(np.stack([self.T[:, [0, 1]], self.T[:, [1, 2]], self.T[:, [2, 0]]], 1).reshape(-1, 2), 1)
+        key = e[:, 0] * (len(self.P) + 1) + e[:, 1]
+        uniq, inv, count = np.unique(key, return_inverse=True, return_counts=True)
+        return e, inv, count
+
+    def _regions(self, angle, within=None):
+        """Label of every triangle: connected through edges shared by exactly two
+        triangles of the same patch that meet at less than angle degrees."""
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        m = len(self.T)
+        e, inv, count = self._edges()
+        tri = np.repeat(np.arange(m), 3)
+        order = np.argsort(inv, kind='stable')
+        inv_s, tri_s = inv[order], tri[order]
+        two = count[inv_s] == 2
+        first = np.r_[True, inv_s[1:] != inv_s[:-1]]
+        a = tri_s[two & first]
+        b = tri_s[two & ~first]
+        n = self.normals()
+        ln = np.linalg.norm(n, axis=1) + 1e-300
+        cosang = np.einsum('ij,ij->i', n[a], n[b]) / (ln[a] * ln[b])
+        ok = (self.R[a] == self.R[b]) & (cosang >= math.cos(math.radians(angle)))
+        if within is not None:
+            ok &= within[a] & within[b]
+        g = coo_matrix((np.ones(ok.sum()), (a[ok], b[ok])), shape=(m, m))
+        return connected_components(g, directed=False)[1]
+
+    # ------------------------------------------------------------- state ----
+    def checks(self):
+        e, inv, count = self._edges()
+        area2 = np.linalg.norm(self.normals(), axis=1)
+        srt = np.sort(self.T, 1)
+        dup = len(srt) - len(np.unique(srt, axis=0))
+        return {'openEdges': int((count == 1).sum()), 'nonManifoldEdges': int((count > 2).sum()),
+                'degenerateTriangles': int((area2 <= 1e-30).sum()), 'duplicateTriangles': int(dup)}
+
+    def state(self):
+        area = 0.5 * np.linalg.norm(self.normals(), axis=1)
+        lo, hi = (self.P.min(0), self.P.max(0)) if len(self.P) else (np.zeros(3), np.zeros(3))
+        return {
+            'source': self.source, 'points': int(len(self.P)), 'triangles': int(len(self.T)),
+            'bounds': [lo.tolist(), hi.tolist()], 'diagonal': float(np.linalg.norm(hi - lo)),
+            'patches': [{'name': p['name'], 'type': p['type'], 'triangles': int((self.R == i).sum()),
+                         'area': float(area[self.R == i].sum())} for i, p in enumerate(self.patches)],
+            'checks': self.checks(), 'types': list(PATCH_TYPES),
+        }
+
+    # -------------------------------------------------------- operations ----
+    def apply(self, op, **a):
+        fn = getattr(self, 'op_' + op, None)
+        if fn is None:
+            raise OpError('unknown operation %s' % op)
+        try:
+            return fn(**a)
+        except (TypeError, ValueError, KeyError) as e:
+            raise OpError('%s: %s' % (op, e))
+
+    # transforms
+    def op_scale(self, factor):
+        f = np.asarray(factor, float) * np.ones(3)
+        if (f == 0).any():
+            raise OpError('scale factor must not be zero')
+        self.P *= f
+        if np.prod(f) < 0:
+            self.T = self.T[:, [0, 2, 1]]
+        return 'scale by %s' % ('%g' % f[0] if np.allclose(f, f[0]) else '(%g %g %g)' % tuple(f))
+
+    def op_translate(self, vector):
+        v = np.asarray(vector, float).reshape(3)
+        self.P += v
+        return 'move by (%g %g %g)' % tuple(v)
+
+    def op_rotate(self, axis, angle, origin=(0, 0, 0)):
+        ax = {'x': (1, 0, 0), 'y': (0, 1, 0), 'z': (0, 0, 1)}.get(axis, axis) if isinstance(axis, str) else axis
+        k = np.asarray(ax, float)
+        k /= np.linalg.norm(k)
+        t, o = math.radians(float(angle)), np.asarray(origin, float)
+        v = self.P - o
+        self.P = o + v * math.cos(t) + np.cross(k, v) * math.sin(t) + np.outer(v @ k, k) * (1 - math.cos(t))
+        return 'rotate %g deg about %s' % (float(angle), axis if isinstance(axis, str) else tuple(ax))
+
+    def op_mirror(self, axis, position=0.0, keep=False):
+        i = 'xyz'.index(axis)
+        Q = self.P.copy()
+        Q[:, i] = 2 * float(position) - Q[:, i]
+        if keep:
+            # a cap lying in the mirror plane (a symmetry patch) would become a wall inside
+            tol = 1e-9 * (float(np.linalg.norm(self.P.max(0) - self.P.min(0))) or 1.0)
+            inplane = (np.abs(self.P[self.T][:, :, i] - float(position)) <= tol).all(1)
+            self.T, self.R = self.T[~inplane], self.R[~inplane]
+            n = len(self.P)
+            self.P = np.vstack([self.P, Q])
+            self.T = np.vstack([self.T, self.T[:, [0, 2, 1]] + n])
+            self.R = np.r_[self.R, self.R]
+            self.op_weld()
+        else:
+            self.P = Q
+            self.T = self.T[:, [0, 2, 1]]
+        return 'mirror in %s = %g%s' % (axis, float(position), ', original kept' if keep else '')
+
+    # patches
+    def op_rename_patch(self, patch, name):
+        i = self._patch(patch)
+        name = re.sub(r'[^A-Za-z0-9_.-]', '_', str(name).strip())
+        if not name:
+            raise OpError('give the patch a name (letters, digits, _ - .)')
+        if any(p['name'] == name for j, p in enumerate(self.patches) if j != i):
+            raise OpError('a patch named %s exists already (merge them instead)' % name)
+        self.patches[i]['name'] = name
+        return 'rename %s to %s' % (patch, name)
+
+    def op_set_type(self, patch, type):
+        if type not in PATCH_TYPES:
+            raise OpError('type must be one of %s' % ', '.join(PATCH_TYPES))
+        self.patches[self._patch(patch)]['type'] = type
+        return '%s is now type %s' % (patch, type)
+
+    def op_merge_patches(self, patches, name):
+        ids = [self._patch(p) for p in patches]
+        if len(ids) < 2:
+            raise OpError('choose two or more patches to merge')
+        self.R[np.isin(self.R, ids[1:])] = ids[0]
+        self.patches[ids[0]]['name'] = '__merge__'
+        self._drop_empty_patches()
+        i = self._patch('__merge__')
+        name = re.sub(r'[^A-Za-z0-9_.-]', '_', str(name).strip()) or patches[0]
+        if any(p['name'] == name for j, p in enumerate(self.patches) if j != i):
+            raise OpError('a patch named %s exists already' % name)
+        self.patches[i]['name'] = name
+        return 'merge %s into %s' % (', '.join(patches), name)
+
+    def op_delete_patch(self, patch):
+        i = self._patch(patch)
+        keep = self.R != i
+        if not keep.any():
+            raise OpError('that would delete the whole surface')
+        self.T, self.R = self.T[keep], self.R[keep]
+        self._drop_empty_patches()
+        self._drop_unused_points()
+        return 'delete patch %s' % patch
+
+    def op_split_by_angle(self, patch, angle=30.0, min_triangles=1):
+        """Each smooth piece of the patch (bounded by edges sharper than angle) becomes a patch."""
+        i = self._patch(patch)
+        sel = self.R == i
+        lab = self._regions(float(angle), within=sel)
+        labs, counts = np.unique(lab[sel], return_counts=True)
+        big = [l for l, c in sorted(zip(labs, counts), key=lambda x: -x[1]) if c >= int(min_triangles)]
+        if len(big) < 2:
+            return 'split %s at %g deg: one piece, nothing to split' % (patch, float(angle))
+        base, ptype = self.patches[i]['name'], self.patches[i]['type']
+        for k, l in enumerate(big[1:], 1):
+            j = self._new_patch('%s_%d' % (base, k), ptype)
+            self.R[sel & (lab == l)] = j
+        return 'split %s at %g deg into %d patches' % (patch, float(angle), len(big))
+
+    def op_assign_region(self, patch, triangle, name, angle=30.0, type=None):
+        """The smooth region around one triangle of a patch (index within the patch) moves to patch 'name'."""
+        i = self._patch(patch)
+        ids = np.flatnonzero(self.R == i)
+        if not 0 <= int(triangle) < len(ids):
+            raise OpError('no such triangle on %s' % patch)
+        seed = ids[int(triangle)]
+        lab = self._regions(float(angle), within=self.R == i)
+        sel = lab == lab[seed]
+        j = self._new_patch(name, type)
+        self.R[sel] = j
+        self._drop_empty_patches()
+        return 'assign %d triangles of %s to %s' % (int(sel.sum()), patch, name)
+
+    def op_flip_patch(self, patch):
+        sel = self.R == self._patch(patch)
+        self.T[sel] = self.T[sel][:, [0, 2, 1]]
+        return 'flip the normals of %s' % patch
+
+    # bodies
+    def _selection(self, patches, what='the body'):
+        names = [patches] if isinstance(patches, str) else list(patches or [])
+        if not names:
+            raise OpError('tick the patches of %s' % what)
+        return np.isin(self.R, [self._patch(n) for n in names]), names
+
+    def _unique_name(self, base):
+        used = {q['name'] for q in self.patches}
+        name, k = base, 2
+        while name in used:
+            name = '%s_%d' % (base, k)
+            k += 1
+        return name
+
+    def op_split_bodies(self, patches):
+        """Each separate piece of the given patches (pieces that share no point) becomes a patch of
+        its own: the largest keeps the name, the others are called name_2, name_3, ..."""
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        _, names = self._selection(patches, 'what to split')
+        made = []
+        for name in names:
+            i = self._patch(name)
+            tris = np.flatnonzero(self.R == i)
+            T = self.T[tris]
+            n = len(self.P)
+            g = coo_matrix((np.ones(2 * len(T), np.int8), (np.r_[T[:, 0], T[:, 1]], np.r_[T[:, 1], T[:, 2]])), shape=(n, n))
+            _, lab = connected_components(g, directed=False)
+            lab = lab[T[:, 0]]
+            ids, counts = np.unique(lab, return_counts=True)
+            if len(ids) == 1:
+                continue
+            if len(ids) > 500:
+                raise OpError('%s falls into %d pieces: its points are probably not merged; use Weld points first' % (name, len(ids)))
+            for k, piece in enumerate(ids[np.argsort(-counts, kind='stable')][1:]):
+                new = self._unique_name('%s_%d' % (name, k + 2))
+                self.patches.append({'name': new, 'type': self.patches[i]['type']})
+                self.R[tris[lab == piece]] = len(self.patches) - 1
+            made.append('%s into %d' % (name, len(ids)))
+        if not made:
+            raise OpError('%s: one piece already' % ', '.join(names))
+        return 'split into bodies: ' + ', '.join(made)
+
+    def op_pattern(self, patches, count, vector=None, axis=None, angle=None, origin=(0, 0, 0), separate=False):
+        """Copies of the given patches: count is the number of instances with the original. Either
+        along a line (each copy `vector` further) or round an axis (x, y, z or a direction) through
+        origin, each copy `angle` degrees further (default: evenly round the full circle).
+        separate: the copies get patches of their own (name_2, name_3, ...); otherwise they join
+        the patch they were copied from."""
+        count = int(count)
+        if not 2 <= count <= 1000:
+            raise OpError('the number of instances must be from 2 to 1000')
+        sel, names = self._selection(patches, 'what to copy')
+        T, R = self.T[sel], self.R[sel]
+        used, inv = np.unique(T, return_inverse=True)
+        V, T0 = self.P[used], inv.reshape(-1, 3)
+        if vector is not None:
+            v = np.asarray(vector, float).reshape(3)
+            if not np.any(v):
+                raise OpError('give the step from one copy to the next (dx dy dz)')
+            what = 'along (%g %g %g)' % tuple(v)
+        else:
+            if axis is None:
+                raise OpError('give either a step vector or an axis')
+            ax = {'x': (1, 0, 0), 'y': (0, 1, 0), 'z': (0, 0, 1)}.get(axis, axis) if isinstance(axis, str) else axis
+            k = np.asarray(ax, float).reshape(3)
+            k /= np.linalg.norm(k)
+            step = math.radians(float(angle)) if angle else 2 * math.pi / count
+            o = np.asarray(origin, float).reshape(3)
+            what = 'round %s, %g deg apart' % (axis if isinstance(axis, str) else tuple(ax), math.degrees(step))
+        for i in range(1, count):
+            if vector is not None:
+                Q = V + i * v
+            else:
+                t, w = i * step, V - o
+                Q = o + w * math.cos(t) + np.cross(k, w) * math.sin(t) + np.outer(w @ k, k) * (1 - math.cos(t))
+            ids = np.arange(len(self.patches))
+            if separate:
+                for r in np.unique(R):
+                    new = self._unique_name('%s_%d' % (self.patches[r]['name'], i + 1))
+                    self.patches.append({'name': new, 'type': self.patches[r]['type']})
+                    ids[r] = len(self.patches) - 1
+            n = len(self.P)
+            self.P = np.vstack([self.P, Q])
+            self.T = np.vstack([self.T, T0 + n])
+            self.R = np.r_[self.R, ids[R]]
+        return 'pattern of %s: %d instances %s' % (', '.join(names), count, what)
+
+    def _closed_part(self, sel, names):
+        """Points and triangles of a selection that must be a closed body; triangles turned outward."""
+        T = self.T[sel]
+        used, inv = np.unique(T, return_inverse=True)
+        V, T = self.P[used], inv.reshape(-1, 3)
+        # points at the same place are one point (a body read from several files or patches)
+        diag = float(np.linalg.norm(V.max(0) - V.min(0))) or 1.0
+        _, first, same = np.unique(np.round(V / (1e-9 * diag)).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+        V, T = V[first], same.reshape(-1)[T]
+        e = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+        _, cnt = np.unique(e, axis=0, return_counts=True)
+        if (cnt != 2).any():
+            raise OpError('%s is not a closed body (%d edges are open or shared by more than two triangles): tick all its '
+                          'patches, and weld or fill holes first' % (', '.join(names), int((cnt != 2).sum())))
+        a = V[T]
+        if np.einsum('ij,ij->i', a[:, 0], np.cross(a[:, 1], a[:, 2])).sum() < 0:
+            T = T[:, [0, 2, 1]]
+        return V, T, self.R[sel]
+
+    def _patches_of_nearest(self, centres, parts):
+        """For each point (the centre of a new triangle) the patch of the nearest triangle of the
+        two bodies. Nearly all new triangles are old ones the cut did not touch: their centre is
+        the centre of that old triangle, and these are matched for all points at once. The pieces
+        made by the cut (a band along the cut line) are looked up one by one, exactly."""
+        n = len(centres)
+        every = np.arange(n)
+        try:
+            from scipy.spatial import cKDTree
+        except ImportError:
+            return self._patches_of_nearest_one_by_one(every, centres, parts, np.zeros(n, np.int64))
+        # "the same point": the result's points come back in single precision
+        same = 2e-6 * max(float(np.abs(V).max()) for V, _, _ in parts if len(V))
+        R = np.zeros(n, np.int64)
+        best = np.full(n, np.inf)
+        for V, T, patch in parts:
+            d, near = cKDTree(V[T].mean(1)).query(centres, k=1, distance_upper_bound=same)
+            hit = np.isfinite(d) & (d < best)                    # the first body keeps a tie
+            R[hit] = np.asarray(patch, np.int64)[near[hit]]
+            best[hit] = d[hit]
+        cut = np.flatnonzero(~np.isfinite(best))
+        if len(cut):
+            R = self._patches_of_nearest_one_by_one(cut, centres, parts, R)
+        return R
+
+    @staticmethod
+    def _patches_of_nearest_one_by_one(which, centres, parts, R):
+        import vtk
+        locs = []
+        for V, T, _ in parts:
+            pd = _vtk_triangles(V, T)
+            loc = vtk.vtkStaticCellLocator()
+            loc.SetDataSet(pd)
+            loc.BuildLocator()
+            locs.append(loc)
+        cp, cid, sid, d2 = [0.0, 0.0, 0.0], vtk.reference(0), vtk.reference(0), vtk.reference(0.0)
+        R = np.array(R, np.int64)
+        for i in which:
+            best = None
+            for k, loc in enumerate(locs):
+                loc.FindClosestPoint(centres[i], cp, cid, sid, d2)
+                if best is None or d2.get() < best[0]:
+                    best = (d2.get(), int(parts[k][2][cid.get()]))
+            R[i] = best[1]
+        return R
+
+    def op_boolean(self, operation, a, b, name=None):
+        """Unite two closed bodies, subtract b from a, or keep what they share. a and b: the patches
+        of each body. The result's triangles keep the patch they came from (or all go to `name`).
+        The result is checked (closed, and its volume against the volumes of the parts); a result
+        that fails is refused and the geometry stays as it was."""
+        ops = {'union': 0, 'unite': 0, 'intersection': 1, 'intersect': 1, 'difference': 2, 'subtract': 2}
+        if operation not in ops:
+            raise OpError('operation: union, difference or intersection')
+        selA, namesA = self._selection(a, 'the first body')
+        selB, namesB = self._selection(b, 'the second body')
+        if (selA & selB).any():
+            raise OpError('the two bodies must be different patches')
+        try:
+            import vtk  # noqa: F401
+        except ImportError:
+            raise OpError('unite / subtract / intersect need the VTK Python module')
+        parts = [self._closed_part(selA, namesA), self._closed_part(selB, namesB)]
+        # Worked on about the middle of the two bodies: the geometry library keeps the result's points
+        # in single precision, which far from the origin is too coarse (two unit spheres 500 away came
+        # back as "do not cut each other").
+        shift = 0.5 * (np.minimum(parts[0][0].min(0), parts[1][0].min(0)) + np.maximum(parts[0][0].max(0), parts[1][0].max(0)))
+        parts = [(V - shift, T, patch) for V, T, patch in parts]
+
+        def volume(V, T):
+            q = V[T]
+            return float(np.einsum('ij,ij->i', q[:, 0], np.cross(q[:, 1], q[:, 2])).sum() / 6)
+
+        vols = [volume(V, T) for V, T, _ in parts]
+        code = ops[operation]
+        label = {0: 'unite', 1: 'intersect', 2: 'subtract'}[code]
+        # The operation and its check (union + intersection = a + b, difference = a - intersection)
+        # run in a process of their own: VTK's filter breaks off (a crash, not an error) on some
+        # inputs, a coarse box cut by a fine sphere for one, and that must not take the caller along.
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix='boolean_') as tmp:
+            src, out = str(Path(tmp) / 'in.npz'), str(Path(tmp) / 'out.npz')
+            np.savez(src, V0=parts[0][0], T0=parts[0][1], V1=parts[1][0], T1=parts[1][1], codes=np.array([code, 0 if code == 1 else 1]))
+            r = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--boolean', src, out], capture_output=True)
+            if r.returncode != 0 or not Path(out).exists():
+                raise OpError('%s: no result: the operation broke off inside the geometry library. The usual cause: faces of the '
+                              'two bodies in the same plane, or edges and points of one lying exactly on the other. Move one '
+                              'body by about a thousandth of its size so that it cuts clearly through the other; nothing was '
+                              'changed' % label)
+            with np.load(out) as z:
+                V, T, closed = z['V0'], z['T0'], bool(z['closed0'])
+                Vc, Tc, closed_c = z['V1'], z['T1'], bool(z['closed1'])
+        if not len(T) or not len(Tc):
+            raise OpError('%s: the two bodies do not cut each other (they are apart, or one lies wholly inside the other); '
+                          'nothing was changed' % label)
+        vol, vol_c = abs(volume(V, T)), abs(volume(Vc, Tc))
+        expected = {0: vols[0] + vols[1] - vol_c, 1: vols[0] + vols[1] - vol_c, 2: vols[0] - vol_c}[code]
+        if not closed or not closed_c or abs(vol - expected) > 1e-5 * (vols[0] + vols[1]):
+            raise OpError('%s: no clean result (the surface came out %s, volume %g where the parts give %g). The usual cause: '
+                          'faces of the two bodies in the same plane, or edges and points of one lying exactly on the '
+                          'other. Move one body by about a thousandth of its size so that it cuts clearly through the '
+                          'other; nothing was changed'
+                          % (label, 'closed' if closed else 'open', vol, expected))
+        # the patch of every new triangle: that of the nearest triangle of a or b
+        if name:
+            R = np.full(len(T), self._new_patch(name, 'wall'), np.int64)
+        else:
+            R = self._patches_of_nearest(V[T].mean(1), parts)
+        keep = ~(selA | selB)
+        n = int(keep.sum())
+        self.T, self.R = self.T[keep], self.R[keep]
+        m = len(self.P)
+        self.P = np.vstack([self.P, V + shift])
+        self.T = np.vstack([self.T, T + m])
+        self.R = np.r_[self.R, R]
+        self._drop_empty_patches()
+        self._drop_unused_points()
+        return '%s %s %s %s: %d triangles, volume %g' % (label, ' + '.join(namesA), {0: 'with', 1: 'with', 2: 'minus'}[code],
+                                                        ' + '.join(namesB), len(T), vol)
+
+    # enclosures
+    def _add(self, V, T, names, ptype=None):
+        n = len(self.P)
+        V, T = np.asarray(V, float), np.asarray(T, np.int64)
+        # an enclosure is a flow boundary unless told otherwise
+        ids = np.array([self._new_patch(nm, ptype or 'patch') for nm in names], np.int64)
+        self.P = np.vstack([self.P, V])
+        self.T = np.vstack([self.T, T[:, :3] + n])
+        self.R = np.r_[self.R, ids[T[:, 3]]]
+
+    def op_add_file(self, path, prefix=None, type=None):
+        """The surface of another file, added to this one: its patches keep their names (with
+        prefix_ in front if given; a name already in use gets _2, _3, ...) and their types
+        (or all get `type`). Nothing is trimmed: parts that overlap are meshed as their union."""
+        other = Model.load(path)
+        if not len(other.T):
+            raise OpError('%s holds no triangles' % Path(path).name)
+        used = {q['name'] for q in self.patches}
+        ids, added = [], []
+        for q in other.patches:
+            name = ('%s_%s' % (prefix, q['name'])) if prefix else q['name']
+            base, k = name, 2
+            while name in used:
+                name = '%s_%d' % (base, k)
+                k += 1
+            used.add(name)
+            added.append(name)
+            ids.append(self._new_patch(name, type or q['type']))
+        n = len(self.P)
+        self.P = np.vstack([self.P, other.P])
+        self.T = np.vstack([self.T, other.T + n])
+        self.R = np.r_[self.R, np.asarray(ids, np.int64)[other.R]]
+        return 'add %s: %d triangles as %s' % (Path(path).name, len(other.T), ', '.join(added))
+
+    def op_add_box(self, min, max, name='farfield', faces=None, type=None):
+        """A box; faces: optional names for (xMin, xMax, yMin, yMax, zMin, zMax), else one patch."""
+        lo, hi = np.asarray(min, float), np.asarray(max, float)
+        if (hi <= lo).any():
+            raise OpError('box max must be greater than min in every direction')
+        V = np.array([[x, y, z] for z in (lo[2], hi[2]) for y in (lo[1], hi[1]) for x in (lo[0], hi[0])])
+        quads = [(0, 4, 6, 2), (1, 3, 7, 5), (0, 1, 5, 4), (2, 6, 7, 3), (0, 2, 3, 1), (4, 5, 7, 6)]
+        names = list(faces) if faces else [name]
+        if faces and len(names) != 6:
+            raise OpError('give six face names: xMin xMax yMin yMax zMin zMax')
+        T = []
+        for k, (a, b, c, d) in enumerate(quads):
+            r = k if faces else 0
+            T += [(a, b, c, r), (a, c, d, r)]
+        self._add(V, T, names, type)
+        return 'add box (%g %g %g) to (%g %g %g) as %s' % (*lo, *hi, ', '.join(names))
+
+    def op_add_sphere(self, centre, radius, name='farfield', segments=48, type=None):
+        c, r, n = np.asarray(centre, float), float(radius), int(max(8, int(segments)))
+        if r <= 0:
+            raise OpError('radius must be positive')
+        m = n // 2
+        V = [c + (0, 0, r)]
+        for i in range(1, m):
+            t = math.pi * i / m
+            for j in range(n):
+                p = 2 * math.pi * j / n
+                V.append(c + r * np.array([math.sin(t) * math.cos(p), math.sin(t) * math.sin(p), math.cos(t)]))
+        V.append(c - (0, 0, r))
+        T, last = [], len(V) - 1
+        ring = lambda i, j: 1 + (i - 1) * n + j % n
+        for j in range(n):
+            T.append((0, ring(1, j), ring(1, j + 1), 0))
+            T.append((last, ring(m - 1, j + 1), ring(m - 1, j), 0))
+            for i in range(1, m - 1):
+                T += [(ring(i, j), ring(i + 1, j), ring(i + 1, j + 1), 0), (ring(i, j), ring(i + 1, j + 1), ring(i, j + 1), 0)]
+        self._add(V, T, [name], type)
+        return 'add sphere radius %g at (%g %g %g) as %s' % (r, *c, name)
+
+    def op_add_cylinder(self, p0, p1, radius, name='farfield', ends=None, segments=64, type=None):
+        """A closed cylinder from p0 to p1; ends: optional names for the two end caps."""
+        a, b, r, n = np.asarray(p0, float), np.asarray(p1, float), float(radius), int(max(8, int(segments)))
+        ax = b - a
+        L = np.linalg.norm(ax)
+        if L <= 0 or r <= 0:
+            raise OpError('the cylinder needs two different end points and a positive radius')
+        ax /= L
+        u = np.cross(ax, (1, 0, 0) if abs(ax[0]) < 0.9 else (0, 1, 0))
+        u /= np.linalg.norm(u)
+        w = np.cross(ax, u)
+        V = [a, b]
+        for j in range(n):
+            p = 2 * math.pi * j / n
+            d = r * (math.cos(p) * u + math.sin(p) * w)
+            V += [a + d, b + d]
+        names = [name] + (list(ends) if ends else [])
+        if ends and len(ends) != 2:
+            raise OpError('give two end names')
+        e0, e1 = (1, 2) if ends else (0, 0)
+        T = []
+        for j in range(n):
+            a0, b0, a1, b1 = 2 + 2 * j, 3 + 2 * j, 2 + 2 * ((j + 1) % n), 3 + 2 * ((j + 1) % n)
+            T += [(a0, a1, b1, 0), (a0, b1, b0, 0), (0, a1, a0, e0), (1, b0, b1, e1)]
+        self._add(V, T, names, type)
+        return 'add cylinder radius %g, length %g as %s' % (r, L, ', '.join(names))
+
+    # repair
+    def op_weld(self, tolerance=None):
+        """Merge points closer than tolerance (default 1e-7 of the diagonal); drop collapsed and repeated triangles."""
+        diag = float(np.linalg.norm(self.P.max(0) - self.P.min(0))) or 1.0
+        tol = float(tolerance) if tolerance else 1e-7 * diag
+        key = np.round(self.P / tol).astype(np.int64)
+        _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+        n0, m0 = len(self.P), len(self.T)
+        self.P = self.P[first]
+        self.T = inv.reshape(-1)[self.T]
+        ok = (self.T[:, 0] != self.T[:, 1]) & (self.T[:, 1] != self.T[:, 2]) & (self.T[:, 0] != self.T[:, 2])
+        self.T, self.R = self.T[ok], self.R[ok]
+        _, keep = np.unique(np.sort(self.T, 1), axis=0, return_index=True)
+        keep.sort()
+        self.T, self.R = self.T[keep], self.R[keep]
+        self._drop_empty_patches()
+        self._drop_unused_points()
+        return 'weld at %g: %d points merged, %d triangles removed' % (tol, n0 - len(self.P), m0 - len(self.T))
+
+    def _boundary_loops(self):
+        e, inv, count = self._edges()
+        side = np.flatnonzero(count[inv] == 1)
+        nxt = {}
+        for s in side:
+            t, k = divmod(int(s), 3)
+            a, b = int(self.T[t, k]), int(self.T[t, (k + 1) % 3])
+            nxt.setdefault(a, []).append((b, t))
+        loops, used = [], set()
+        for start in list(nxt):
+            if start in used or len(nxt[start]) != 1:
+                continue
+            loop, tris, cur = [start], [], start
+            while True:
+                used.add(cur)
+                if cur not in nxt or len(nxt[cur]) != 1:
+                    loop = None
+                    break
+                b, t = nxt[cur][0]
+                tris.append(t)
+                if b == start:
+                    break
+                if b in used:
+                    loop = None
+                    break
+                loop.append(b)
+                cur = b
+            if loop and len(loop) >= 3:
+                loops.append((loop, tris))
+        return loops
+
+    def op_fill_holes(self, max_size=None, name=None):
+        """Close holes (loops of open edges) no wider than max_size (default 5% of the diagonal)."""
+        diag = float(np.linalg.norm(self.P.max(0) - self.P.min(0))) or 1.0
+        lim = float(max_size) if max_size else 0.05 * diag
+        filled = skipped = 0
+        for loop, tris in self._boundary_loops():
+            pts = self.P[loop]
+            if np.linalg.norm(pts.max(0) - pts.min(0)) > lim:
+                skipped += 1
+                continue
+            c = len(self.P)
+            self.P = np.vstack([self.P, pts.mean(0)])
+            # the hole's edges run with the neighbouring triangles: the fill runs against them
+            new = np.array([(loop[(i + 1) % len(loop)], loop[i], c) for i in range(len(loop))], np.int64)
+            r = self._new_patch(name) if name else int(np.bincount(self.R[tris]).argmax())
+            self.T = np.vstack([self.T, new])
+            self.R = np.r_[self.R, np.full(len(new), r)]
+            filled += 1
+        return 'fill holes up to %g wide: %d filled, %d larger ones left' % (lim, filled, skipped)
+
+    # plane cut
+    def op_cut_plane(self, axis='x', position=0.0, keep='+', cap=True, name='symmetry', type='symmetryPlane',
+                     origin=None, normal=None):
+        """Keep the part on one side of a plane; close the cut with a cap patch."""
+        if normal is None:
+            n = np.zeros(3)
+            n['xyz'.index(axis)] = 1.0
+            o = n * float(position)
+        else:
+            n, o = np.asarray(normal, float), np.asarray(origin if origin is not None else (0, 0, 0), float)
+            n /= np.linalg.norm(n)
+        if keep in ('-', 'below', 'negative'):
+            n = -n
+        d = (self.P - o) @ n
+        eps = 1e-9 * (float(np.linalg.norm(self.P.max(0) - self.P.min(0))) or 1.0)
+        side = np.where(d > eps, 1, np.where(d < -eps, -1, 0))
+        if not (side < 0).any():
+            return 'cut: nothing lies on the removed side'
+        if not (side > 0).any():
+            raise OpError('the cut would remove the whole surface')
+        P = [p for p in self.P]
+        cutpt = {}
+
+        def cross(a, b):
+            k = (a, b) if a < b else (b, a)
+            if k not in cutpt:
+                t = d[a] / (d[a] - d[b])
+                cutpt[k] = len(P)
+                P.append(self.P[a] + t * (self.P[b] - self.P[a]))
+            return cutpt[k]
+        T, R, segs = [], [], []
+        for t, r in zip(self.T, self.R):
+            s = side[t]
+            if (s >= 0).all():
+                T.append(t)
+                R.append(r)
+                on = [int(v) for v, sv in zip(t, s) if sv == 0]
+                if len(on) == 2 and (s > 0).any():
+                    segs.append(on)
+                continue
+            if (s <= 0).all():
+                continue
+            poly, ends = [], []
+            for i in range(3):
+                a, b = int(t[i]), int(t[(i + 1) % 3])
+                if side[a] >= 0:
+                    poly.append(a)
+                    if side[a] == 0:
+                        ends.append(a)
+                if side[a] * side[b] < 0:
+                    c = cross(a, b)
+                    poly.append(c)
+                    ends.append(c)
+            for i in range(1, len(poly) - 1):
+                T.append((poly[0], poly[i], poly[i + 1]))
+                R.append(r)
+            if len(ends) == 2:
+                segs.append(ends)
+        self.P, self.T, self.R = np.array(P), np.array(T, np.int64), np.array(R, np.int64)
+        ncap = 0
+        if cap and segs:
+            import vtk
+            ids = sorted({v for s in segs for v in s})
+            local = {v: i for i, v in enumerate(ids)}
+            pts = vtk.vtkPoints()
+            for v in ids:
+                pts.InsertNextPoint(*self.P[v])
+            lines = vtk.vtkCellArray()
+            for a, b in segs:
+                lines.InsertNextCell(2)
+                lines.InsertCellPoint(local[a])
+                lines.InsertCellPoint(local[b])
+            pd = vtk.vtkPolyData()
+            pd.SetPoints(pts)
+            pd.SetLines(lines)
+            tri = vtk.vtkContourTriangulator()
+            tri.SetInputData(pd)
+            tri.Update()
+            out = tri.GetOutput()
+            new = []
+            for i in range(out.GetNumberOfCells()):
+                c = out.GetCell(i)
+                if c.GetNumberOfPoints() == 3:
+                    new.append([ids[c.GetPointId(k)] for k in range(3)])
+            if new:
+                new = np.array(new, np.int64)
+                # the cap faces away from the kept part
+                nn = np.cross(self.P[new[:, 1]] - self.P[new[:, 0]], self.P[new[:, 2]] - self.P[new[:, 0]])
+                flip = (nn @ n) > 0
+                new[flip] = new[flip][:, [0, 2, 1]]
+                r = self._new_patch(name, type)
+                self.T = np.vstack([self.T, new])
+                self.R = np.r_[self.R, np.full(len(new), r)]
+                ncap = len(new)
+        self._drop_empty_patches()
+        self._drop_unused_points()
+        return 'cut at plane, kept the %s side%s' % (keep, ', cap %s (%d triangles)' % (name, ncap) if ncap else
+                                                    (', no cap could be made' if cap else ''))
+
+    # ------------------------------------------------------------ output ----
+    def feature_edges(self, angle):
+        """Edges sharper than angle or between two patches, as point pairs."""
+        e, inv, count = self._edges()
+        m = len(self.T)
+        tri = np.repeat(np.arange(m), 3)
+        order = np.argsort(inv, kind='stable')
+        inv_s, tri_s, e_s = inv[order], tri[order], e[order]
+        two = count[inv_s] == 2
+        first = np.r_[True, inv_s[1:] != inv_s[:-1]]
+        a, b, ed = tri_s[two & first], tri_s[two & ~first], e_s[two & first]
+        n = self.normals()
+        ln = np.linalg.norm(n, axis=1) + 1e-300
+        cosang = np.einsum('ij,ij->i', n[a], n[b]) / (ln[a] * ln[b])
+        sharp = (cosang < math.cos(math.radians(angle))) | (self.R[a] != self.R[b])
+        return ed[sharp]
+
+    def write(self, path, feature_angle=None):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix.lower() == '.stl':
+            with open(path, 'w') as f:
+                nrm = self.normals()
+                nrm /= (np.linalg.norm(nrm, axis=1)[:, None] + 1e-300)
+                for i, p in enumerate(self.patches):
+                    f.write('solid %s\n' % p['name'])
+                    for t in np.flatnonzero(self.R == i):
+                        f.write(' facet normal %.9g %.9g %.9g\n  outer loop\n' % tuple(nrm[t]))
+                        for v in self.T[t]:
+                            f.write('   vertex %.12g %.12g %.12g\n' % tuple(self.P[v]))
+                        f.write('  endloop\n endfacet\n')
+                    f.write('endsolid %s\n' % p['name'])
+            return str(path)
+        if path.suffix.lower() != '.fms':
+            raise OpError('write .fms or .stl')
+        edges = self.feature_edges(float(feature_angle)) if feature_angle else np.zeros((0, 2), np.int64)
+        with open(path, 'w') as f:
+            f.write('%d\n(\n' % len(self.patches))
+            for p in self.patches:
+                f.write('\n%s\n%s\n' % (p['name'], p['type']))
+            f.write(')\n\n\n%d\n(\n' % len(self.P))
+            np.savetxt(f, self.P, fmt='(%.12g %.12g %.12g)')
+            f.write(')\n\n\n%d\n(\n' % len(self.T))
+            np.savetxt(f, np.c_[self.T, self.R], fmt='((%d %d %d) %d)')
+            f.write(')\n\n\n%d\n(\n' % len(edges))
+            if len(edges):
+                np.savetxt(f, edges, fmt='(%d %d)')
+            f.write(')\n\n0()\n0()\n0()\n')
+        return str(path)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 4 and sys.argv[1] == '--boolean':
+        _boolean_child(sys.argv[2], sys.argv[3])
+    else:
+        print(json.dumps(Model.load(sys.argv[1]).state(), indent=1))

@@ -1,0 +1,45 @@
+#!/bin/bash
+# Build cfMesh v2 into ./build: build/lib (libmeshLibrary), build/bin (cartesianMesh, meshRepair,
+# meshQualityFields, meshDebug). Sources are copied to build/src first, so the source
+# tree stays clean. OpenFOAM's bashrc resets FOAM_USER_*, so it is sourced first.
+#
+#   ./build.sh            incremental build
+#   ./build.sh clean      remove build/ and rebuild from scratch
+#   BUILD_DIR=/path ./build.sh   build somewhere else (e.g. while a run uses build/)
+#   OPENFOAM_VERSION=14 ./build.sh   build against OpenFOAM 14 into build-of14/
+#                         (default: 13 if /opt/openfoam13 is installed, else the newest /opt/openfoam<N>)
+#   OPENFOAM_BASHRC=/path/etc/bashrc ./build.sh   any other OpenFOAM installation
+# The build records the OpenFOAM it was made with (<build>/openfoam_bashrc); the run
+# scripts use that one, so a build is never run in another version's environment.
+set -e
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+cd "$ROOT"
+OFV=${OPENFOAM_VERSION:-}
+if [ -z "$OFV" ] && [ -z "${OPENFOAM_BASHRC:-}" ]; then
+    # no version asked for: 13 where it is installed (as before), else the newest one in /opt
+    if [ -f /opt/openfoam13/etc/bashrc ]; then OFV=13
+    else OFV=$(ls -d /opt/openfoam[0-9]* 2>/dev/null | sed 's|/opt/openfoam||' | sort -n | tail -1); fi
+fi
+OFV=${OFV:-13}
+BASHRC=${OPENFOAM_BASHRC:-/opt/openfoam$OFV/etc/bashrc}
+[ -f "$BASHRC" ] || { echo "OpenFOAM environment not found: $BASHRC"; exit 1; }
+if [ "$OFV" = 13 ]; then DEF=$ROOT/build; else DEF=$ROOT/build-of$OFV; fi
+B=${BUILD_DIR:-$DEF}
+[ "${1:-}" = clean ] && rm -rf "$B"
+source "$BASHRC" >/dev/null 2>&1 || true
+export FOAM_USER_LIBBIN="$B/lib" FOAM_USER_APPBIN="$B/bin"
+export WM_NCOMPPROCS=${WM_NCOMPPROCS:-$(nproc)}
+mkdir -p "$B/lib" "$B/bin" "$B/src"
+echo "$BASHRC" > "$B/openfoam_bashrc"
+rsync -a --delete --exclude lnInclude --exclude 'Make/linux64*' source/ "$B/src/"
+# drop objects whose source was deleted
+find "$B/src" -path '*/Make/linux64*' -name '*.o' | while read -r o; do
+    base=${o%%/Make/*}; rel=${o#*/Make/linux64*/}; [ -f "$base/${rel%.o}.C" ] || rm -f "$o"
+done
+cd "$B/src"
+wmakeLnInclude -u meshLibrary >/dev/null
+wmake libso meshLibrary > "$B/build.log" 2>&1 || { grep ' error' "$B/build.log" | head -20; exit 1; }
+for exe in cartesianMesh cartesian2DMesh meshQualityFields meshDebug meshRepair; do
+    wmake "executables/$exe" >> "$B/build.log" 2>&1 || { grep ' error' "$B/build.log" | head -20; exit 1; }
+done
+echo "built in $B: $(ls "$B/bin" | tr '\n' ' ')"

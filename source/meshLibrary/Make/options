@@ -1,0 +1,44 @@
+ifeq (Gcc,$(findstring Gcc,$(WM_COMPILER)))
+    OMP_FLAGS = -DUSE_OMP -fopenmp
+else
+    OMP_FLAGS =
+endif
+
+ifeq (OpenFOAM,$(findstring OpenFOAM,$(WM_PROJECT)))
+    ifeq (Int,$(findstring Int,$(WM_LABEL_OPTION)))
+	CFMESH_MACROS = -DNoSizeType
+        LIBS =
+    else
+        CFMESH_MACROS =
+        LIBS =
+    endif
+endif
+
+ifeq ($(WM_PROJECT), foam)
+    VER := $(shell expr `echo $(WM_PROJECT_VERSION)` \>= 3.2)
+    ifeq ($(VER), 1)
+        CFMESH_MACROS = -DExtendSpecific
+        LIBS = -lmeshTools 
+    else
+        CFMESH_MACROS =
+    endif
+endif
+
+EXE_INC = \
+    -DCFMESH_OF_VERSION=$(WM_PROJECT_VERSION) \
+    -std=c++17 \
+    $(OMP_FLAGS) $(CFMESH_MACROS) \
+    -I$(LIB_SRC)/triSurface/lnInclude \
+    \
+    -I$(LIB_SRC)/meshTools/lnInclude
+
+LIB_LIBS = $(LIBS) -lstdc++fs
+
+LIB_LIBS += -fopenmp
+
+# Separate Foundation aspect/closure gate for private coordinate transactions.
+EXE_INC += -I$(LIB_SRC)/meshCheck/lnInclude
+LIB_LIBS += -lmeshCheck
+
+# extra compiler flags for a build (e.g. CFMESH_EXTRA_FLAGS=-g for line numbers when profiling)
+EXE_INC += $(CFMESH_EXTRA_FLAGS)

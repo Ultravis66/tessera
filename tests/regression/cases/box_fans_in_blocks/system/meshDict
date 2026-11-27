@@ -1,0 +1,11 @@
+FoamFile { version 2.0; format ascii; class dictionary; object meshDict; }
+surfaceFile "constant/geometry.fms";
+maxCellSize 0.05;
+localRefinement { body { cellSize 0.0125; refinementThickness 0.05; } }
+cutCell { enabled true; }
+boundaryLayers
+{
+    knifeEdgeFansOblique yes;
+    boundaryLayerArchitecture offsetLayers;
+    patchBoundaryLayers { body { nLayers 6; thicknessRatio 1.3; maxFirstLayerThickness 0.004; } }
+}

@@ -1,0 +1,154 @@
+"""Pre-processor tab: one working surface held in memory, edited through the
+operations of tools/preprocess/surface.py, with undo, and exported as a geometry
+file or a new case. Nothing is written until the user exports.
+
+The tab works on STATE. Every function takes an optional session (new_session()) instead:
+the assistant's pre-processing tools (tools/mesher_mcp/server.py, prep_inspect and
+prep_apply) go through the same functions on a session of their own, so they never
+replace the surface the user has open in the tab."""
+import base64
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools' / 'preprocess'))
+from surface import Model, OpError  # noqa: E402
+
+GEOMETRY_TYPES = ('.stl', '.fms', '.ftr', '.obj', '.vtk')
+UNDO_LEVELS = 15
+
+
+def new_session():
+    return {'model': None, 'history': [], 'undo': []}
+
+
+STATE = new_session()
+
+
+class PrepError(Exception):
+    pass
+
+
+def _b64(a, dtype):
+    return base64.b64encode(np.ascontiguousarray(a, dtype=dtype).tobytes()).decode()
+
+
+def _model(st=None):
+    st = STATE if st is None else st
+    if st['model'] is None:
+        raise PrepError('open a geometry file first')
+    return st['model']
+
+
+def state(st=None):
+    st = STATE if st is None else st
+    m = st['model']
+    if m is None:
+        return {'loaded': False, 'history': [], 'canUndo': False}
+    s = m.state()
+    s.update(loaded=True, history=list(st['history']), canUndo=bool(st['undo']))
+    return s
+
+
+def open_file(path, st=None):
+    st = STATE if st is None else st
+    path = Path(path).expanduser().resolve()
+    if not path.is_file():
+        raise PrepError('no such file: %s' % path)
+    if path.suffix.lower() not in GEOMETRY_TYPES:
+        raise PrepError('geometry must be one of %s' % ', '.join(GEOMETRY_TYPES))
+    try:
+        m = Model.load(path)
+    except Exception as e:
+        raise PrepError('could not read %s: %s' % (path.name, e))
+    if not len(m.T):
+        raise PrepError('%s holds no triangles' % path.name)
+    st.update(model=m, history=['open %s' % path.name], undo=[])
+    return state(st)
+
+
+def geometry():
+    """Every patch as its own surface, in the format the viewer builds from.
+    Triangles keep the model's order within the patch, so a picked triangle's
+    index in the viewer is its index within the patch."""
+    m = _model()
+    out = []
+    for i, p in enumerate(m.patches):
+        tri = m.T[m.R == i]
+        used, inv = np.unique(tri, return_inverse=True)
+        local = inv.reshape(-1, 3)
+        pts = m.P[used]
+        e = np.sort(np.vstack([local[:, [0, 1]], local[:, [1, 2]], local[:, [2, 0]]]), 1)
+        e = np.unique(e, axis=0) if len(e) else e
+        out.append({'name': p['name'], 'type': p['type'],
+                    'positions': _b64(pts, np.float32), 'triangles': _b64(local, np.uint32),
+                    'edgePositions': _b64(pts, np.float32), 'edges': _b64(e, np.uint32),
+                    'nTriangles': int(len(tri)), 'nFaces': int(len(tri))})
+    lo, hi = m.P.min(0), m.P.max(0)
+    return {'patches': out, 'bounds': [lo.tolist(), hi.tolist()]}
+
+
+def apply(op, args, st=None):
+    st = STATE if st is None else st
+    m = _model(st)
+    before = m.copy()
+    try:
+        text = m.apply(op, **(args or {}))
+    except OpError as e:
+        st['model'] = before
+        raise PrepError(str(e))
+    except Exception as e:
+        st['model'] = before
+        raise PrepError('%s failed: %s' % (op, e))
+    st['undo'].append((before, len(st['history'])))
+    del st['undo'][:-UNDO_LEVELS]
+    st['history'].append(text)
+    s = state(st)
+    s['done'] = text
+    return s
+
+
+def undo(st=None):
+    st = STATE if st is None else st
+    if not st['undo']:
+        raise PrepError('nothing to undo')
+    model, n = st['undo'].pop()
+    st['model'] = model
+    del st['history'][n:]
+    return state(st)
+
+
+def export_target(body, work_root):
+    """The file export() writes: <work root>/.preprocess/<name>.<format>."""
+    name = re.sub(r'[^A-Za-z0-9_.-]', '_', (body.get('name') or '').strip())
+    if not name or name.startswith('.'):
+        raise PrepError('give it a name (letters, digits, _ - .)')
+    fmt = body.get('format') or 'fms'
+    if fmt not in ('fms', 'stl'):
+        raise PrepError('format is fms or stl')
+    return name, Path(work_root) / '.preprocess' / ('%s.%s' % (name, fmt))
+
+
+def export(body, work_root, new_case, st=None):
+    """Write the surface to <work root>/.preprocess/<name>.fms (or .stl) and, when
+    asked, make a new case from it with the patch types set here."""
+    st = STATE if st is None else st
+    m = _model(st)
+    name, f = export_target(body, work_root)
+    c = m.checks()
+    angle = body.get('featureAngle')
+    m.write(f, feature_angle=float(angle) if angle else None)
+    out = {'file': str(f), 'checks': c}
+    if body.get('newCase'):
+        r = new_case({'name': name, 'path': str(f), 'template': body.get('template') or 'blank'})
+        out['case'] = r['case']
+        md = Path(r['case']) / 'system' / 'meshDict'
+        text = md.read_text()
+        for p in m.patches:
+            text = re.sub(r'(?m)^(\s*%s\s*\{\s*newName\s+%s;\s*type\s+)\w+(;\s*\})' % (re.escape(p['name']), re.escape(p['name'])),
+                          r'\g<1>%s\g<2>' % p['type'], text)
+        md.write_text(text)
+    st['history'].append('export %s' % f.name + (' and case %s' % name if body.get('newCase') else ''))
+    return out

@@ -1,0 +1,25 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Rotating-frame null test: uniform axial flow    
+    \\  /    A nd           |                                        
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      MRFProperties;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+rotatingFrame
+{
+    cellZone        all;
+    origin          (0.0 0.0 0.0);
+    axis            (0.0 0.0 1.0);
+    omega           1800;
+}
+
+// ************************************************************************* //

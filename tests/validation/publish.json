@@ -1,0 +1,4 @@
+{
+ "_about": "Variants packaged for publication besides the default (the best passing variant of each mesher path), read by tools/validation/package.py --select. {\"case\": [...]} replaces the choice for that case; {\"case\": {\"add\": [...], \"drop\": [...]}} changes it.",
+ "nozzle_subsonic": {"add": ["h010_bl"], "_why": "the case notes single out the no-slip (viscous) runs, shown without a verdict"}
+}

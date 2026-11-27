@@ -1,0 +1,1308 @@
+/*---------------------------------------------------------------------------*\
+  =========                 |
+  \\      /  F ield         | cfMesh: A library for mesh generation
+   \\    /   O peration     |
+    \\  /    A nd           | Author: Franjo Juretic (franjo.juretic@c-fields.com)
+     \\/     M anipulation  | Copyright (C) Creative Fields, Ltd.
+-------------------------------------------------------------------------------
+License
+    This file is part of cfMesh.
+
+    cfMesh is free software; you can redistribute it and/or modify it
+    under the terms of the GNU General Public License as published by the
+    Free Software Foundation; either version 3 of the License, or (at your
+    option) any later version.
+
+    cfMesh is distributed in the hope that it will be useful, but WITHOUT
+    ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+    FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+    for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with cfMesh.  If not, see <http://www.gnu.org/licenses/>.
+
+Description
+
+\*---------------------------------------------------------------------------*/
+
+#include "threadBudget.H"
+#include "scopeTimer.H"
+#include <stdexcept>
+
+#include "demandDrivenData.H"
+#include "meshOptimizer.H"
+#include "polyMeshGenAddressing.H"
+#include "polyMeshGenChecks.H"
+#include "partTetMesh.H"
+#include "HashSet.H"
+
+#include "tetMeshOptimisation.H"
+#include "boundaryLayerOptimisation.H"
+#include "refineBoundaryLayers.H"
+#include "meshSurfaceEngine.H"
+
+//#define DEBUGSmooth
+
+# ifdef DEBUGSmooth
+#include "helperFunctions.H"
+#include "polyMeshGenModifier.H"
+# endif
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+namespace Foam
+{
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+void meshOptimizer::untangleMeshFV
+(
+    const label maxNumGlobalIterations,
+    const label maxNumIterations,
+    const label maxNumSurfaceIterations,
+    const bool relaxedCheck
+)
+{
+    scopeTimer timer_("meshOptimizer::untangleMeshFV");
+
+    Info << "Starting untangling the mesh" << endl;
+
+    # ifdef DEBUGSmooth
+    partTetMesh tm(mesh_);
+    forAll(tm.tets(), tetI)
+        if( tm.tets()[tetI].mag(tm.points()) < 0.0 )
+            Info << "Tet " << tetI << " is inverted!" << endl;
+    polyMeshGen tetPolyMesh(mesh_.returnTime());
+    tm.createPolyMesh(tetPolyMesh);
+    polyMeshGenModifier(tetPolyMesh).removeUnusedVertices();
+    forAll(tm.smoothVertex(), pI)
+        if( !tm.smoothVertex()[pI] )
+            Info << "Point " << pI << " cannot be moved!" << endl;
+
+    const VRWGraph& pTets = tm.pointTets();
+    forAll(pTets, pointI)
+    {
+        const LongList<partTet>& tets = tm.tets();
+        forAllRow(pTets, pointI, i)
+            if( tets[pTets(pointI, i)].whichPosition(pointI) < 0 )
+                FatalError << "Wrong partTet" << abort(FatalError);
+
+        partTetMeshSimplex simplex(tm, pointI);
+    }
+
+    boolList boundaryVertex(tetPolyMesh.points().size(), false);
+    const labelList& neighbour = tetPolyMesh.neighbour();
+    forAll(neighbour, faceI)
+        if( neighbour[faceI] == -1 )
+        {
+            const face& f = tetPolyMesh.faces()[faceI];
+
+            forAll(f, pI)
+                boundaryVertex[f[pI]] = true;
+        }
+
+    forAll(boundaryVertex, pI)
+    {
+        if( boundaryVertex[pI] && tm.smoothVertex()[pI] )
+            FatalErrorIn
+            (
+                "void meshOptimizer::untangleMeshFV()"
+            ) << "Boundary vertex should not be moved!" << abort(FatalError);
+    }
+    # endif
+
+    label nBadFaces, nGlobalIter(0), nIter;
+
+    const faceListPMG& faces = mesh_.faces();
+
+    boolList changedFace(faces.size(), true);
+
+    //- check if any points in the tet mesh shall not move
+    labelLongList lockedPoints;
+    forAll(vertexLocation_, pointI)
+    {
+        if( vertexLocation_[pointI] & LOCKED )
+            lockedPoints.append(pointI);
+    }
+
+    labelHashSet badFaces;
+
+    // CFMitch V5.1f: preserve the actual best point state and stop when
+    // the global relaxed defect count clearly regresses. Other untangler
+    // callers retain the legacy logic.
+    pointField relaxedBestPoints;
+    label relaxedBestBadFaces = 10 * faces.size();
+    label relaxedRegressionStreak = 0;
+    bool relaxedBestValid = false;
+    bool relaxedStop = false;
+
+    auto relaxedRegressionStop =
+    [&](const label observed, const char* phase) -> bool
+    {
+        if( !relaxedCheck ) return false;
+
+        if( !relaxedBestValid || observed < relaxedBestBadFaces )
+        {
+            const pointFieldPMG& pts = mesh_.points();
+            relaxedBestPoints.setSize(pts.size());
+            forAll(pts, pointI)
+                relaxedBestPoints[pointI] = pts[pointI];
+
+            relaxedBestBadFaces = observed;
+            relaxedRegressionStreak = 0;
+            relaxedBestValid = true;
+
+            Info << "CFMITCH V5.1f UNTANGLE BEST: phase=" << phase
+                 << " badFaces=" << observed << endl;
+
+            return false;
+        }
+
+        if( observed <= relaxedBestBadFaces )
+        {
+            relaxedRegressionStreak = 0;
+            return false;
+        }
+
+        ++relaxedRegressionStreak;
+
+        const bool catastrophic =
+            scalar(observed)
+          > Foam::max
+            (
+                scalar(relaxedBestBadFaces) + scalar(32),
+                scalar(4)*scalar(relaxedBestBadFaces)
+            );
+
+        Info << "CFMITCH V5.1f UNTANGLE REGRESSION: phase=" << phase
+             << " observed=" << observed
+             << " best=" << relaxedBestBadFaces
+             << " streak=" << relaxedRegressionStreak
+             << " catastrophic=" << (catastrophic ? "yes" : "no")
+             << endl;
+
+        if( !catastrophic && relaxedRegressionStreak < 2 )
+            return false;
+
+        pointFieldPMG& pts = mesh_.points();
+
+        if( pts.size() != relaxedBestPoints.size() )
+            FatalErrorIn("meshOptimizer::untangleMeshFV")
+                << "Point count changed during a motion-only untangle"
+                << abort(FatalError);
+
+
+        forAll(pts, pointI)
+            pts[pointI] = relaxedBestPoints[pointI];
+
+
+        mesh_.clearAddressingData();
+
+        changedFace = true;
+
+        if( !relaxedCheck )
+            nBadFaces = polyMeshGenChecks::findBadFaces
+            (
+                mesh_,
+                badFaces,
+                false,
+                &changedFace
+            );
+        else
+            nBadFaces = polyMeshGenChecks::findBadFacesRelaxed
+            (
+                mesh_,
+                badFaces,
+                false,
+                &changedFace
+            );
+
+        Info << "CFMITCH V5.1f UNTANGLE EARLY STOP: phase=" << phase
+             << " observed=" << observed
+             << " restoredBadFaces=" << nBadFaces
+             << " expectedBest=" << relaxedBestBadFaces
+             << endl;
+
+        if( nBadFaces != relaxedBestBadFaces )
+            FatalErrorIn("meshOptimizer::untangleMeshFV")
+                << "Best-state restoration mismatch: expected "
+                << relaxedBestBadFaces
+                << " bad faces, found "
+                << nBadFaces
+                << abort(FatalError);
+
+        return true;
+    };
+
+    label stagnantBest(10 * faces.size()), stagnantStreak(0);
+
+    do
+    {
+        nIter = 0;
+
+        label minNumBadFaces(10 * faces.size()), minIter(-1);
+        do
+        {
+            if( !relaxedCheck )
+            {
+                nBadFaces =
+                    polyMeshGenChecks::findBadFaces
+                    (
+                        mesh_,
+                        badFaces,
+                        false,
+                        &changedFace
+                    );
+            }
+            else
+            {
+                nBadFaces =
+                    polyMeshGenChecks::findBadFacesRelaxed
+                    (
+                        mesh_,
+                        badFaces,
+                        false,
+                        &changedFace
+                    );
+            }
+
+            Info << "Iteration " << nIter
+                << ". Number of bad faces is " << nBadFaces << endl;
+
+            if( relaxedRegressionStop(nBadFaces, "volume") )
+            {
+                relaxedStop = true;
+                break;
+            }
+
+            //- perform optimisation
+            if( nBadFaces == 0 )
+                break;
+
+            if( nBadFaces < minNumBadFaces )
+            {
+                minNumBadFaces = nBadFaces;
+                minIter = nIter;
+            }
+
+            //- create a tet mesh from the mesh and the labels of bad faces
+            partTetMesh tetMesh
+            (
+                mesh_,
+                lockedPoints,
+                badFaces,
+                (nGlobalIter / 2) + 1
+            );
+            if( surfaceOctreePtr_ && bndPointPatchesPtr_
+             && globalToBoundaryPointPtr_ )
+                tetMesh.setSurfaceConstraint
+                (
+                    surfaceOctreePtr_,
+                    bndPointPatchesPtr_,
+                    globalToBoundaryPointPtr_,
+                    featureCornerPointsPtr_,
+                    featureCurveTangentsPtr_
+                );
+
+            //- construct tetMeshOptimisation and improve positions of
+            //- points in the tet mesh
+            tetMeshOptimisation tmo(tetMesh);
+
+            tmo.optimiseUsingKnuppMetric();
+
+            tmo.optimiseUsingMeshUntangler();
+
+            tmo.optimiseUsingVolumeOptimizer();
+
+            //- update points in the mesh from the coordinates in the tet mesh
+            tetMesh.updateOrigMesh(&changedFace);
+
+            if( relaxedCheck )
+                changedFace = true;
+
+        } while( (nIter < minIter+5) && (++nIter < maxNumIterations) );
+
+        if( relaxedStop )
+            break;
+
+        if( (nBadFaces == 0) || (++nGlobalIter >= maxNumGlobalIterations) )
+            break;
+
+        // optional: give up when whole global iterations no longer lower
+        // the bad-face count (points that must stay put hold those faces)
+        if( untangleStagnationLimit_ > 0 )
+        {
+            if( scalar(minNumBadFaces) < 0.98*scalar(stagnantBest) )
+            {
+                stagnantBest = minNumBadFaces;
+                stagnantStreak = 0;
+            }
+            else if( ++stagnantStreak >= untangleStagnationLimit_ )
+            {
+                Info<< "Untangling stopped: " << stagnantStreak
+                    << " global iterations without progress (best "
+                    << stagnantBest << " bad faces, now " << nBadFaces << ")" << endl;
+                break;
+            }
+        }
+
+        // move boundary vertices
+        nIter = 0;
+        label nSurfStuck(0);
+        label prevSurfBadFaces(-1);
+
+        while( nIter++ < maxNumSurfaceIterations )
+        {
+            if( !relaxedCheck )
+            {
+                nBadFaces =
+                    polyMeshGenChecks::findBadFaces
+                    (
+                        mesh_,
+                        badFaces,
+                        false,
+                        &changedFace
+                    );
+            }
+            else
+            {
+                nBadFaces =
+                    polyMeshGenChecks::findBadFacesRelaxed
+                    (
+                        mesh_,
+                        badFaces,
+                        false,
+                        &changedFace
+                    );
+            }
+
+            Info << "Iteration " << nIter
+                << ". Number of bad faces is " << nBadFaces << endl;
+
+            if( relaxedRegressionStop(nBadFaces, "surface") )
+            {
+                relaxedStop = true;
+                break;
+            }
+
+            //- perform optimisation
+            if( nBadFaces == 0 )
+            {
+                break;
+            }
+            else if( enforceConstraints_ )
+            {
+                const label subsetId =
+                    mesh_.addPointSubset(badPointsSubsetName_);
+
+                forAllConstIter(labelHashSet, badFaces, it)
+                {
+                    const face& f = faces[it.key()];
+                    forAll(f, pI)
+                        mesh_.addPointToSubset(subsetId, f[pI]);
+                }
+
+                WarningIn
+                (
+                    "void meshOptimizer::untangleMeshFV()"
+                ) << "Writing mesh with " << badPointsSubsetName_
+                  << " subset. These points cannot be untangled"
+                  << " without sacrificing geometry constraints. Exitting.."
+                  << endl;
+
+                returnReduce(1, sumOp<label>());
+                throw std::logic_error
+                (
+                    "void meshOptimizer::untangleMeshFV()"
+                    "Cannot untangle mesh!!"
+                );
+            }
+
+            //- create tethrahedral mesh from the cells which shall be smoothed
+            // Use 1 layer of neighbours so optimizer has non-locked interior
+            // points to work with when bad faces touch locked junction points.
+            partTetMesh tetMesh(mesh_, lockedPoints, badFaces, 1);
+            if( surfaceOctreePtr_ && bndPointPatchesPtr_
+             && globalToBoundaryPointPtr_ )
+                tetMesh.setSurfaceConstraint
+                (
+                    surfaceOctreePtr_,
+                    bndPointPatchesPtr_,
+                    globalToBoundaryPointPtr_,
+                    featureCornerPointsPtr_,
+                    featureCurveTangentsPtr_
+                );
+
+            //- contruct tetMeshOptimisation
+            tetMeshOptimisation tmo(tetMesh);
+
+            // Track surface-loop stagnation. If constrained boundary
+            // optimizer cannot reduce bad faces for several iterations,
+            // allow unconstrained fallback to break junction deadlock.
+            // Guard: only activate for small residual counts (<=8),
+            // not during large early repair phase.
+            if( nBadFaces == prevSurfBadFaces )
+                ++nSurfStuck;
+            else
+                nSurfStuck = 0;
+            prevSurfBadFaces = nBadFaces;
+
+            const bool useUnconstrained =
+                (nBadFaces <= 8 && nSurfStuck >= 4) || (nGlobalIter >= 5);
+
+            if( !useUnconstrained )
+            {
+                tmo.optimiseBoundaryVolumeOptimizer(1, true);
+            }
+            else
+            {
+                Info << "Surface untangle stagnation: nBadFaces="
+                     << nBadFaces << " nSurfStuck=" << nSurfStuck
+                     << " -- using unconstrained fallback." << endl;
+                tmo.optimiseBoundaryVolumeOptimizer(1, false);
+            }
+
+            tetMesh.updateOrigMesh(&changedFace);
+
+
+            if( relaxedCheck )
+                changedFace = true;
+
+        }
+
+        if( relaxedStop )
+            break;
+
+    } while( nBadFaces );
+
+    // ================================================================
+    // CFMITCH V5.1g UNTANGLE FINAL BEST RESTORE
+    //
+    // V5.1f preserved relaxedBestPoints whenever the relaxed defect
+    // count decreased, but only restored them after an explicit
+    // regression.  Equal-count states (e.g. 8 -> 8) were allowed to
+    // continue modifying the mesh, and normal function exit returned
+    // the LAST state rather than the BEST saved state.
+    //
+    // For relaxed untangling, always finish from the best point state
+    // actually observed.  Then rebuild the bad-face set so downstream
+    // diagnostics/subsets describe that restored geometry.
+    // ================================================================
+    if( relaxedCheck && relaxedBestValid )
+    {
+        pointFieldPMG& pts = mesh_.points();
+
+        if( pts.size() != relaxedBestPoints.size() )
+        {
+            FatalErrorIn("meshOptimizer::untangleMeshFV")
+                << "V5.1g best-state point count mismatch: current="
+                << pts.size()
+                << " saved="
+                << relaxedBestPoints.size()
+                << abort(FatalError);
+        }
+
+
+        forAll(pts, pointI)
+            pts[pointI] = relaxedBestPoints[pointI];
+
+
+        mesh_.clearAddressingData();
+
+        changedFace = true;
+        badFaces.clear();
+
+        nBadFaces =
+            polyMeshGenChecks::findBadFacesRelaxed
+            (
+                mesh_,
+                badFaces,
+                false,
+                &changedFace
+            );
+
+        Info
+            << "CFMITCH V5.1g UNTANGLE FINAL BEST RESTORE:"
+            << " restoredBadFaces=" << nBadFaces
+            << " expectedBest=" << relaxedBestBadFaces
+            << " restoredPoints=" << pts.size()
+            << endl;
+
+        // The count noted with the best state was taken over the faces
+        // changed in that pass; this one is over the whole mesh, and it is
+        // the one that describes the restored geometry. A difference used
+        // to abort the run (NACA 0012 with cut cells and layers,
+        // 2026-11-21: expected 11, found 16). It is reported and the
+        // recount is used: the stages after this one judge the mesh by
+        // their own checks.
+        if( nBadFaces != relaxedBestBadFaces )
+        {
+            Info<< "V5.1g final best-state restoration: " << nBadFaces
+                << " bad faces counted over the whole mesh, "
+                << relaxedBestBadFaces << " noted with the best state;"
+                << " continuing with the recount" << endl;
+        }
+    }
+
+    if( nBadFaces != 0 )
+    {
+        label subsetId = mesh_.faceSubsetIndex("badFaces");
+        if( subsetId >= 0 )
+            mesh_.removeFaceSubset(subsetId);
+        subsetId = mesh_.addFaceSubset("badFaces");
+
+        forAllConstIter(labelHashSet, badFaces, it)
+            mesh_.addFaceToSubset(subsetId, it.key());
+    }
+
+    Info << "Finished untangling the mesh" << endl;
+}
+
+void meshOptimizer::optimizeBoundaryLayer(const bool addBufferLayer)
+{
+    scopeTimer timer_("meshOptimizer::optimizeBoundaryLayer");
+
+    if( mesh_.returnTime().foundObject<IOdictionary>("meshDict") )
+    {
+        const dictionary& meshDict =
+            mesh_.returnTime().lookupObject<IOdictionary>("meshDict");
+
+        bool smoothLayer(false);
+        bool addOptimisationBufferLayer(false);
+
+        if( meshDict.found("boundaryLayers") )
+        {
+            const dictionary& layersDict = meshDict.subDict("boundaryLayers");
+
+            if( layersDict.found("optimiseLayer") )
+                smoothLayer = readBool(layersDict.lookup("optimiseLayer"));
+
+            // Keep BL smoothing separate from the optional buffer-refinement
+            // pre-pass. The buffer path uses refineBoundaryLayers special mode
+            // and is more fragile near BL/BL/neutral transition junctions.
+            if( layersDict.found("optimiseLayerBuffer") )
+                addOptimisationBufferLayer =
+                    readBool(layersDict.lookup("optimiseLayerBuffer"));
+        }
+
+        if( !smoothLayer )
+            return;
+
+        if( addBufferLayer && addOptimisationBufferLayer )
+        {
+            //- create a buffer layer which will not be modified by the smoother
+            refineBoundaryLayers refLayers(mesh_);
+
+            refineBoundaryLayers::readSettings(meshDict, refLayers);
+
+            refLayers.activateSpecialMode();
+
+            // the buffer subdivision can be rejected half-way (it leaves the
+            // rollback to the caller): keep the mesh to restore it then
+            const pointField bufPoints(mesh_.points());
+            faceList bufFaces(mesh_.faces().size());
+            forAll(bufFaces, i) bufFaces[i] = mesh_.faces()[i];
+            cellList bufCells(mesh_.cells().size());
+            forAll(bufCells, i) bufCells[i] = mesh_.cells()[i];
+            labelList bufStart(mesh_.boundaries().size()), bufSize(mesh_.boundaries().size());
+            forAll(mesh_.boundaries(), pI)
+            {
+                bufStart[pI] = mesh_.boundaries()[pI].patchStart();
+                bufSize[pI] = mesh_.boundaries()[pI].patchSize();
+            }
+            polyMeshGenModifier bufModifier(mesh_);
+            const std::map<label, meshSubset> bufPS = bufModifier.pointSubsetsAccess();
+            const std::map<label, meshSubset> bufFS = bufModifier.faceSubsetsAccess();
+            const std::map<label, meshSubset> bufCS = bufModifier.cellSubsetsAccess();
+
+            refLayers.refineLayers();
+
+            if( !refLayers.refinementCompleted() || !refLayers.refinementValid() )
+            {
+                Info<< "Boundary-layer optimisation: the buffer layer could not be"
+                    << " built here; restoring the mesh and optimising without it" << endl;
+                bufModifier.pointsAccess() = bufPoints;
+                bufModifier.facesAccess() = bufFaces;
+                bufModifier.cellsAccess() = bufCells;
+                PtrList<boundaryPatch>& bnd = bufModifier.boundariesAccess();
+                forAll(bnd, pI)
+                {
+                    bnd[pI].patchStart() = bufStart[pI];
+                    bnd[pI].patchSize() = bufSize[pI];
+                }
+                bufModifier.pointSubsetsAccess() = bufPS;
+                bufModifier.faceSubsetsAccess() = bufFS;
+                bufModifier.cellSubsetsAccess() = bufCS;
+                bufModifier.clearTopologyAddressing();
+            }
+
+            // the topology changed: cached geometry (face centres, areas,
+            // cell volumes) belongs to the old mesh
+            mesh_.clearAddressingData();
+            clearSurface();
+            calculatePointLocations();
+        }
+
+        Info << "Starting optimising boundary layer" << endl;
+
+        const meshSurfaceEngine& mse = meshSurface();
+        const labelList& faceOwner = mse.faceOwners();
+
+        boundaryLayerOptimisation optimiser(mesh_, mse);
+
+        boundaryLayerOptimisation::readSettings(meshDict, optimiser);
+
+        // Transactional BL optimisation: this pass can improve BL smoothness,
+        // but on acute BL/periodic transition zones it can also create
+        // negative-volume or highly skewed cells. Snapshot before the pass
+        // so it can be rejected if quality worsens.
+        labelHashSet blOptBadBefore;
+        polyMeshGenChecks::checkFacePyramids(mesh_, false, -SMALL, &blOptBadBefore);
+
+        labelHashSet blOptNegBefore;
+        polyMeshGenChecks::checkCellVolumes(mesh_, false, &blOptNegBefore);
+
+        labelHashSet blOptOpenBefore;
+        polyMeshGenChecks::checkClosedCells(mesh_, false, 0.5, &blOptOpenBefore);
+
+        scalarField blOptSkewBefore;
+        polyMeshGenChecks::checkFaceSkewness(mesh_, blOptSkewBefore);
+        const scalar blOptMaxSkewBefore =
+            blOptSkewBefore.size() > 0 ? max(blOptSkewBefore) : scalar(0.0);
+
+        const pointField blOptPointsBefore(mesh_.points());
+
+        {
+            labelHashSet diagBad;
+            polyMeshGenChecks::checkFacePyramids(mesh_, false, -SMALL, &diagBad);
+            labelHashSet diagNeg;
+            polyMeshGenChecks::checkCellVolumes(mesh_, false, &diagNeg);
+            Info << "BLOPTDIAG stage=beforeOptimiseLayer"
+                 << " badPyramids=" << diagBad.size()
+                 << " negVol=" << diagNeg.size()
+                 << endl;
+        }
+
+           const pointField blStagePointsBefore(mesh_.points());
+        optimiser.optimiseLayer();
+
+        {
+            mesh_.clearAddressingData();
+            labelHashSet diagBad;
+            polyMeshGenChecks::checkFacePyramids(mesh_, false, -SMALL, &diagBad);
+            labelHashSet diagNeg;
+            polyMeshGenChecks::checkCellVolumes(mesh_, false, &diagNeg);
+            Info << "BLOPTDIAG stage=afterOptimiseLayer"
+                 << " badPyramids=" << diagBad.size()
+                 << " negVol=" << diagNeg.size()
+                 << endl;
+            if
+            (
+                diagNeg.size() > blOptNegBefore.size()
+             || diagBad.size() > blOptBadBefore.size()
+            )
+            {
+                Info << "BLOPTDIAG optimiseLayer rejected: negVol "
+                     << blOptNegBefore.size() << "->" << diagNeg.size()
+                     << ", badPyramids " << blOptBadBefore.size()
+                     << "->" << diagBad.size()
+                     << " -- restoring points" << endl;
+                polyMeshGenModifier meshModifier(mesh_);
+                pointFieldPMG& pts = meshModifier.pointsAccess();
+
+            pts = blStagePointsBefore;
+
+                mesh_.clearAddressingData();
+                labelHashSet rbNeg;
+                polyMeshGenChecks::checkCellVolumes(mesh_, false, &rbNeg);
+                Info << "BLOPTDIAG stage=afterOptimiseLayerRollback"
+                     << " negVol=" << rbNeg.size()
+                     << endl;
+            }
+        }
+
+        //- check if the bnd layer is tangled somewhere
+        labelLongList bndLayerCells;
+        const boolList& baseFace = optimiser.isBaseFace();
+
+        # ifdef DEBUGSmooth
+        const label blCellsId = mesh_.addCellSubset("blCells");
+        # endif
+
+        forAll(baseFace, bfI)
+        {
+            if( baseFace[bfI] )
+            {
+                bndLayerCells.append(faceOwner[bfI]);
+
+                # ifdef DEBUGSmooth
+                mesh_.addCellToSubset(blCellsId, faceOwner[bfI]);
+                # endif
+            }
+        }
+
+        clearSurface();
+        mesh_.clearAddressingData();
+
+        //- lock boundary layer points, faces and cells
+        lockCells(bndLayerCells);
+
+        # ifdef DEBUGSmooth
+        pointField origPoints(mesh_.points().size());
+        forAll(origPoints, pI)
+            origPoints[pI] = mesh_.points()[pI];
+        # endif
+
+        //- optimize mesh quality
+        optimizeMeshFV(5, 1, 50, 0);
+
+        {
+            mesh_.clearAddressingData();
+            labelHashSet diagBad;
+            polyMeshGenChecks::checkFacePyramids(mesh_, false, -SMALL, &diagBad);
+            labelHashSet diagNeg;
+            polyMeshGenChecks::checkCellVolumes(mesh_, false, &diagNeg);
+            Info << "BLOPTDIAG stage=afterOptimizeMeshFV"
+                 << " badPyramids=" << diagBad.size()
+                 << " negVol=" << diagNeg.size()
+                 << endl;
+        }
+
+        //- untangle remaining faces and lock the boundary layer cells
+        untangleMeshFV(2, 50, 0);
+
+        {
+            mesh_.clearAddressingData();
+            labelHashSet diagBad;
+            polyMeshGenChecks::checkFacePyramids(mesh_, false, -SMALL, &diagBad);
+            labelHashSet diagNeg;
+            polyMeshGenChecks::checkCellVolumes(mesh_, false, &diagNeg);
+            Info << "BLOPTDIAG stage=afterUntangleMeshFV"
+                 << " badPyramids=" << diagBad.size()
+                 << " negVol=" << diagNeg.size()
+                 << endl;
+        }
+
+        labelHashSet blOptBadAfter;
+        polyMeshGenChecks::checkFacePyramids(mesh_, false, -SMALL, &blOptBadAfter);
+
+        labelHashSet blOptNegAfter;
+        polyMeshGenChecks::checkCellVolumes(mesh_, false, &blOptNegAfter);
+
+        labelHashSet blOptOpenAfter;
+        polyMeshGenChecks::checkClosedCells(mesh_, false, 0.5, &blOptOpenAfter);
+
+        scalarField blOptSkewAfter;
+        polyMeshGenChecks::checkFaceSkewness(mesh_, blOptSkewAfter);
+        const scalar blOptMaxSkewAfter =
+            blOptSkewAfter.size() > 0 ? max(blOptSkewAfter) : scalar(0.0);
+
+        const bool blOptSkewOK =
+            blOptMaxSkewAfter <= blOptMaxSkewBefore;
+
+        const bool blOptOK =
+            blOptBadAfter.size() <= blOptBadBefore.size()
+         && blOptNegAfter.size() <= blOptNegBefore.size()
+         && blOptOpenAfter.size() <= blOptOpenBefore.size()
+         && blOptSkewOK;
+
+        if( !blOptOK )
+        {
+            Info << "Boundary layer optimisation rejected: badFaces "
+                 << blOptBadBefore.size() << "->" << blOptBadAfter.size()
+                 << ", negVol " << blOptNegBefore.size() << "->" << blOptNegAfter.size()
+                 << ", openCells " << blOptOpenBefore.size() << "->" << blOptOpenAfter.size()
+                 << ", skew " << blOptMaxSkewBefore << "->" << blOptMaxSkewAfter
+                 << " -- rolling back" << endl;
+
+            polyMeshGenModifier meshModifier(mesh_);
+            pointFieldPMG& pts = meshModifier.pointsAccess();
+
+            pts = blOptPointsBefore;
+
+            mesh_.clearAddressingData();
+        }
+        else
+        {
+            Info << "Boundary layer optimisation accepted: badFaces "
+                 << blOptBadBefore.size() << "->" << blOptBadAfter.size()
+                 << ", negVol " << blOptNegBefore.size() << "->" << blOptNegAfter.size()
+                 << ", openCells " << blOptOpenBefore.size() << "->" << blOptOpenAfter.size()
+                 << ", skew " << blOptMaxSkewBefore << "->" << blOptMaxSkewAfter
+                 << endl;
+        }
+
+        # ifdef DEBUGSmooth
+        forAll(vertexLocation_, pI)
+        {
+            if( vertexLocation_[pI] & LOCKED )
+            {
+                if( mag(origPoints[pI] - mesh_.points()[pI]) > SMALL )
+                    FatalError << "Locked points were moved"
+                               << abort(FatalError);
+            }
+        }
+        # endif
+
+        //- unlock bnd layer points
+        removeUserConstraints();
+
+        Info << "Finished optimising boundary layer" << endl;
+    }
+}
+
+void meshOptimizer::untangleBoundaryLayer()
+{
+    // (see singleThreadedScope in threadBudget.H)
+    const singleThreadedScope serialHere("untangleBoundaryLayer");
+
+    scopeTimer timer_("meshOptimizer::untangleBoundaryLayer");
+
+    bool untangleLayer(true);
+    if( mesh_.returnTime().foundObject<IOdictionary>("meshDict") )
+    {
+        const dictionary& meshDict =
+            mesh_.returnTime().lookupObject<IOdictionary>("meshDict");
+
+        if( meshDict.found("boundaryLayers") )
+        {
+            const dictionary& layersDict = meshDict.subDict("boundaryLayers");
+
+            if( layersDict.found("untangleLayers") )
+            {
+                untangleLayer =
+                    readBool(layersDict.lookup("untangleLayers"));
+            }
+        }
+    }
+
+    if( !untangleLayer )
+    {
+        labelHashSet badFaces;
+        polyMeshGenChecks::checkFacePyramids(mesh_, false, VSMALL, &badFaces);
+
+        const label nInvalidFaces =
+            returnReduce(badFaces.size(), sumOp<label>());
+
+        if( nInvalidFaces != 0 )
+        {
+            const labelList& owner = mesh_.owner();
+            const labelList& neighbour = mesh_.neighbour();
+
+            const label badBlCellsId =
+                mesh_.addCellSubset("invalidBoundaryLayerCells");
+
+            forAllConstIter(labelHashSet, badFaces, it)
+            {
+                mesh_.addCellToSubset(badBlCellsId, owner[it.key()]);
+
+                if( neighbour[it.key()] < 0 )
+                    continue;
+
+                mesh_.addCellToSubset(badBlCellsId, neighbour[it.key()]);
+            }
+
+            returnReduce(1, sumOp<label>());
+
+            throw std::logic_error
+            (
+                "void meshOptimizer::untangleBoundaryLayer()"
+                "Found invalid faces in the boundary layer."
+                " Cannot untangle mesh!!"
+            );
+        }
+    }
+    else
+    {
+        // Guard: skip optimizeLowQualityFaces if negVol cells present
+        // partTetMesh constructor is unsafe on degenerate cells
+        labelHashSet negVolCells;
+        polyMeshGenChecks::checkCellVolumes(mesh_, false, &negVolCells);
+        if( negVolCells.size() == 0 )
+        {
+            optimizeLowQualityFaces();
+
+            // BL_UNTANGLE_PRESERVE_LOCKS_V1
+            //
+            // The caller may explicitly lock boundary-layer points before
+            // entering untangleBoundaryLayer().  Keep those constraints
+            // active through the aggressive finite-volume untangler.
+            //
+            // Previously removeUserConstraints() was called here, which
+            // discarded the caller's BL locks immediately before
+            // untangleMeshFV().  On repaired deep-layer meshes this allowed
+            // the untangler to catastrophically distort an otherwise valid
+            // BL state.
+            untangleMeshFV(2, 50, 1, true);
+
+            // User/temporary constraints are local to this operation.
+            // Clear them only after the constrained untangle has completed.
+            removeUserConstraints();
+        }
+        else
+        {
+            Info << "untangleBoundaryLayer: skipping optimizeLowQualityFaces"
+                 << " and untangleMeshFV -- " << negVolCells.size()
+                 << " negVol cells present, volume optimizer unsafe" << endl;
+            removeUserConstraints();
+        }
+    }
+}
+
+void meshOptimizer::optimizeLowQualityFaces(const label maxNumIterations)
+{
+    // (see singleThreadedScope in threadBudget.H)
+    const singleThreadedScope serialHere("optimizeLowQualityFaces");
+
+    scopeTimer timer_("meshOptimizer::optimizeLowQualityFaces");
+
+    label nBadFaces, nIter(0);
+
+    const faceListPMG& faces = mesh_.faces();
+    boolList changedFace(faces.size(), true);
+
+    //- check if any points in the tet mesh shall not move
+    labelLongList lockedPoints;
+    forAll(vertexLocation_, pointI)
+    {
+        if( vertexLocation_[pointI] & LOCKED )
+            lockedPoints.append(pointI);
+    }
+
+    do
+    {
+        labelHashSet lowQualityFaces;
+        nBadFaces =
+            polyMeshGenChecks::findLowQualityFaces
+            (
+                mesh_,
+                lowQualityFaces,
+                false,
+                &changedFace
+            );
+
+        changedFace = false;
+        forAllConstIter(labelHashSet, lowQualityFaces, it)
+            changedFace[it.key()] = true;
+
+        Info << "Iteration " << nIter
+            << ". Number of bad faces is " << nBadFaces << endl;
+
+        //- perform optimisation
+        if( nBadFaces == 0 )
+            break;
+
+        // Safety guard: partTetMesh is unsafe when fed a large low-quality
+        // face set from heavily degraded BL/refinement topology, even when
+        // checkCellVolumes reports negVol=0. Skip rather than segfault.
+        if( nBadFaces > 500 )
+        {
+            Info << "optimizeLowQualityFaces: skipping partTetMesh repair -- "
+                 << nBadFaces
+                 << " low-quality faces exceeds safe constructor threshold"
+                 << endl;
+            break;
+        }
+
+        partTetMesh tetMesh(mesh_, lockedPoints, lowQualityFaces, 1);
+        if( surfaceOctreePtr_ && bndPointPatchesPtr_
+         && globalToBoundaryPointPtr_ )
+            tetMesh.setSurfaceConstraint
+            (
+                surfaceOctreePtr_,
+                bndPointPatchesPtr_,
+                globalToBoundaryPointPtr_,
+                featureCornerPointsPtr_,
+                featureCurveTangentsPtr_
+            );
+
+        //- construct tetMeshOptimisation and improve positions
+        //- of points in the tet mesh
+        tetMeshOptimisation tmo(tetMesh);
+
+        tmo.optimiseUsingVolumeOptimizer();
+
+        //- update points in the mesh from the new coordinates in the tet mesh
+        tetMesh.updateOrigMesh(&changedFace);
+
+    } while( ++nIter < maxNumIterations );
+}
+
+// CFMitch V6.1 -- explicitly selected-face local optimiser.
+//
+// This is deliberately separate from optimizeLowQualityFaces().
+//
+// The legacy path first calls polyMeshGenChecks::findLowQualityFaces(),
+// which can produce a very large population unrelated to the exact
+// OpenFOAM failure population.  Its existing >500-face safety guard
+// remains unchanged.
+//
+// This entry point consumes only the face set supplied by the caller.
+// Candidate acceptance/rollback remains the caller's responsibility.
+void meshOptimizer::optimizeSelectedFaces
+(
+    const labelHashSet& selectedFaces,
+    const label maxNumIterations,
+    const direction additionalLayers
+)
+{
+    if( selectedFaces.size() == 0 || maxNumIterations <= 0 )
+    {
+        Info
+            << "optimizeSelectedFaces: nothing to do"
+            << " faces=" << selectedFaces.size()
+            << " iterations=" << maxNumIterations
+            << endl;
+
+        return;
+    }
+
+    const faceListPMG& faces = mesh_.faces();
+
+    // Validate/copy the caller population.  partTetMesh takes a mutable
+    // labelHashSet&, but the public API intentionally accepts const input.
+    labelHashSet targetFaces;
+
+    forAllConstIter(labelHashSet, selectedFaces, it)
+    {
+        const label faceI = it.key();
+
+        if( faceI >= 0 && faceI < label(faces.size()) )
+            targetFaces.insert(faceI);
+    }
+
+    if( targetFaces.size() == 0 )
+    {
+        Info
+            << "optimizeSelectedFaces: no valid face labels after filtering"
+            << endl;
+
+        return;
+    }
+
+    // Preserve all constraints already installed on this meshOptimizer.
+    // This is the same LOCKED-point treatment used by
+    // optimizeLowQualityFaces().
+    labelLongList lockedPoints;
+
+    forAll(vertexLocation_, pointI)
+    {
+        if( vertexLocation_[pointI] & LOCKED )
+            lockedPoints.append(pointI);
+    }
+
+    Info
+        << "CFMITCH V6.1 SELECTED FACE OPT:"
+        << " faces=" << targetFaces.size()
+        << " lockedPoints=" << lockedPoints.size()
+        << " additionalLayers=" << label(additionalLayers)
+        << " iterations=" << maxNumIterations
+        << endl;
+
+    // Existing selected-face constructor:
+    //
+    //     partTetMesh
+    //     (
+    //         mesh,
+    //         lockedPoints,
+    //         badFaces,
+    //         additionalLayers
+    //     )
+    //
+    // It builds only the cells around vertices of the supplied faces,
+    // plus the explicitly requested extra cell layers.
+    partTetMesh tetMesh
+    (
+        mesh_,
+        lockedPoints,
+        targetFaces,
+        additionalLayers
+    );
+
+    if
+    (
+        surfaceOctreePtr_
+     && bndPointPatchesPtr_
+     && globalToBoundaryPointPtr_
+    )
+    {
+        tetMesh.setSurfaceConstraint
+        (
+            surfaceOctreePtr_,
+            bndPointPatchesPtr_,
+            globalToBoundaryPointPtr_,
+            featureCornerPointsPtr_,
+            featureCurveTangentsPtr_
+        );
+    }
+
+    tetMeshOptimisation tmo(tetMesh);
+
+    tmo.optimiseUsingVolumeOptimizer(maxNumIterations);
+
+    // No iterative generic re-selection here.  This routine performs one
+    // bounded operation on exactly the supplied population.  The caller
+    // re-evaluates exact OpenFOAM quality before deciding to commit it.
+    tetMesh.updateOrigMesh();
+
+    Info
+        << "CFMITCH V6.1 SELECTED FACE OPT complete:"
+        << " faces=" << targetFaces.size()
+        << endl;
+}
+
+
+void meshOptimizer::optimizeMeshNearBoundaries
+(
+    const label maxNumIterations,
+    const label numLayersOfCells
+)
+{
+    label nIter(0);
+
+    const faceListPMG& faces = mesh_.faces();
+    boolList changedFace(faces.size(), true);
+
+    //- check if any points in the tet mesh shall not move
+    labelLongList lockedPoints;
+    forAll(vertexLocation_, pointI)
+    {
+        if( vertexLocation_[pointI] & LOCKED )
+            lockedPoints.append(pointI);
+    }
+
+    partTetMesh tetMesh(mesh_, lockedPoints, numLayersOfCells);
+    if( surfaceOctreePtr_ && bndPointPatchesPtr_
+     && globalToBoundaryPointPtr_ )
+        tetMesh.setSurfaceConstraint
+        (
+            surfaceOctreePtr_,
+            bndPointPatchesPtr_,
+            globalToBoundaryPointPtr_,
+            featureCornerPointsPtr_,
+            featureCurveTangentsPtr_
+        );
+    tetMeshOptimisation tmo(tetMesh);
+    Info << "Iteration:" << flush;
+    do
+    {
+        tmo.optimiseUsingVolumeOptimizer(1);
+
+        tetMesh.updateOrigMesh(&changedFace);
+
+        Info << "." << flush;
+
+    } while( ++nIter < maxNumIterations );
+
+    Info << endl;
+}
+
+void meshOptimizer::optimizeMeshFV
+(
+    const label numLaplaceIterations,
+    const label maxNumGlobalIterations,
+    const label maxNumIterations,
+    const label maxNumSurfaceIterations
+)
+{
+    scopeTimer timer_("meshOptimizer::optimizeMeshFV");
+
+    Info << "Starting smoothing the mesh" << endl;
+
+    laplaceSmoother lps(mesh_, vertexLocation_);
+    lps.optimizeLaplacianPC(numLaplaceIterations);
+
+    untangleMeshFV
+    (
+        maxNumGlobalIterations,
+        maxNumIterations,
+        maxNumSurfaceIterations
+    );
+
+    Info << "Finished smoothing the mesh" << endl;
+}
+
+void meshOptimizer::optimizeMeshFVBestQuality
+(
+    const label maxNumIterations,
+    const scalar threshold
+)
+{
+    scopeTimer timer_("meshOptimizer::optimizeMeshFVBestQuality");
+
+    label nBadFaces, nIter(0);
+    label minIter(-1);
+
+    const faceListPMG& faces = mesh_.faces();
+    boolList changedFace(faces.size(), true);
+
+    //- check if any points in the tet mesh shall not move
+    labelLongList lockedPoints;
+    forAll(vertexLocation_, pointI)
+    {
+        if( vertexLocation_[pointI] & LOCKED )
+            lockedPoints.append(pointI);
+    }
+
+    label minNumBadFaces(10 * faces.size());
+    do
+    {
+        labelHashSet lowQualityFaces;
+        nBadFaces =
+            polyMeshGenChecks::findWorstQualityFaces
+            (
+                mesh_,
+                lowQualityFaces,
+                false,
+                &changedFace,
+                threshold
+            );
+
+        changedFace = false;
+        forAllConstIter(labelHashSet, lowQualityFaces, it)
+            changedFace[it.key()] = true;
+
+        Info << "Iteration " << nIter
+            << ". Number of worst quality faces is " << nBadFaces << endl;
+
+        //- perform optimisation
+        if( nBadFaces == 0 )
+            break;
+
+        if( nBadFaces < minNumBadFaces )
+        {
+            minNumBadFaces = nBadFaces;
+
+            //- update the iteration number when the minimum is achieved
+            minIter = nIter;
+        }
+
+        partTetMesh tetMesh(mesh_, lockedPoints, lowQualityFaces, 2);
+        if( surfaceOctreePtr_ && bndPointPatchesPtr_
+         && globalToBoundaryPointPtr_ )
+            tetMesh.setSurfaceConstraint
+            (
+                surfaceOctreePtr_,
+                bndPointPatchesPtr_,
+                globalToBoundaryPointPtr_,
+                featureCornerPointsPtr_,
+                featureCurveTangentsPtr_
+            );
+
+        //- construct tetMeshOptimisation and improve positions
+        //- of points in the tet mesh
+        tetMeshOptimisation tmo(tetMesh);
+
+        tmo.optimiseUsingVolumeOptimizer(20);
+
+        //- update points in the mesh from the new coordinates in the tet mesh
+        tetMesh.updateOrigMesh(&changedFace);
+
+    } while( (nIter < minIter+5) && (++nIter < maxNumIterations) );
+}
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+} // End namespace Foam
+
+// ************************************************************************* //

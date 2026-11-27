@@ -1,0 +1,130 @@
+# Changelog
+
+## 2.0.0 (first release of Tessera)
+
+The first release of this repository. It continues cfMesh-OpenFOAM13 1.0.0 (a port of cfMesh to
+OpenFOAM Foundation 13) under a new name, with a new history. What changed since that port, by
+part. Items marked *experimental* are new in this release and may change; the guide
+(docs/GUIDE.md) gives the measurements and the limits of everything listed.
+
+### Platform
+
+- Builds against OpenFOAM Foundation 13 and 14 from one source tree (`OPENFOAM_VERSION=14
+  ./build.sh`); each build records the OpenFOAM it was made with and the run scripts use that one.
+- Nothing is built into the OpenFOAM installation or the OpenFOAM user directory; builds, cases
+  and add-on libraries live in the repository folder.
+- Threaded stages and coloured repair batches for large meshes (meshes are not bit-identical
+  across thread counts: the regression meshes are made single-threaded).
+
+### Mesher
+
+- Quality loop, on by default: the mesh is measured with checkMesh's formulas, repaired locally
+  (skewness smoothing, face splits at sharp edges, face-tet repair, folded-column splits) and
+  refined where faces stay above the skewness target; the best pass is kept, a pass that repeats
+  the same mesh ends the loop.
+- Gap fill: a set number of cells across a narrow gap between two patches.
+- Cut cells (`cutCell { enabled true; }`): the cells crossed by the surface are clipped instead of
+  snapped, with a repair stage that removes the faces checkMesh would reject; tiny cut cells are
+  merged; wall parts thinner than a cell are refined by themselves; flat boundaries can be cut
+  exactly by their own plane (on by default); optional cutting against the triangles for thin
+  parts and sharp edges (`cutThinParts`, `recoverSharpEdges`, off by default); small faces on a
+  sliding interface can be united (`uniteSmallFacesOn`).
+- Flat boundaries stay flat with cut cells and offset layers: the grid is shifted off flat
+  boundaries, edges between patches and corners where three surfaces meet are recovered.
+- Cell size per patch, with a minimum for automatic refinement.
+- The mesher warns, in its log and in the GUI's run panel, about parts missing from the mesh,
+  regions removed, layer faces without a column and cells too coarse for the layers.
+- The 2D mesher (`cartesian2DMesh`) is a choice in the GUI (*experimental*); it continues layers
+  onto a patch in the same plane.
+- No diagnostic files are written into the case folder; per-item diagnostics only with
+  `verboseLog true`. Research switches that no case used were removed with their code.
+
+### Boundary layers
+
+- Methods: `legacyEnhanced`, `constraintPlanner` (layers end properly where walls meet and at
+  periodic planes, with `patchRoles` naming blade, hub, shroud, periodic and inlet/outlet patches),
+  `offsetLayers` (layers of the asked first cell, ratio and number between the cut and the wall)
+  and `legacy` (the layer code of the original cfMesh, unchanged).
+- Layer refinement that rolls back instead of aborting; a layer preview before the run and a
+  layer report (share of wall with layers, first cell, ratio, jump to the cell above) after it.
+- Offset layers: gap-limited columns, fans round sharp edges along the grid, layers thinned
+  towards sharp convex edges, the wall follows sharp concave corners.
+
+### GUI
+
+- A local web app (localhost only, no requests to outside sites) with a 3D view: open or create
+  cases from a geometry file, browse folders of cases, a settings editor generated from the
+  settings schema with help for every setting, refinement shapes edited in 3D, runs with a live
+  log, a Stop button and an out-of-memory stop, failed-check inspection.
+- Pre-processor tab: name faces and patches by picking, rename and merge patches, units, far
+  field, repair, plane cut, bodies (split, copies along a line or round an axis, unite, subtract,
+  intersect), another geometry file.
+- Solver and Results tabs (below); meshing part by part (Parts...).
+- Browser self-tests of the tabs (`tests/gui/run_selftest.py`).
+
+### Solver setup and runs
+
+- An OpenFOAM case from the mesh in physical units: flow types incompressible, compressible,
+  with energy, supersonic (density-based) and two fluids with a free surface; turbulence models;
+  a boundary type per patch; numerics chosen from the mesh quality (non-orthogonal correctors,
+  gradient scheme and limiter); monitors of forces, pressures, temperatures and mass flow.
+- Runs with live residuals, forces and mass balance, serial or parallel; a steady run ends when
+  its monitored values are steady; optional larger pseudo-time step after the start.
+- Rotating frame (with the energy term OpenFOAM's frame leaves out and a wall that stands still
+  in the frame); sliding mesh from two meshed cases (constant speed, rocking to and fro, or turned
+  by the flow); conjugate heat transfer with a solid wall built face to face on the fluid's walls.
+- Motion: prescribed motion of a body given by its walls, any distance, with meshes made anew
+  along the way; a rigid body moved by the flow with up to six degrees of freedom, mass properties
+  from the shape and a density, global or body-fixed axes, springs and dampers, and a new mesh made
+  by itself before the stretched mesh gives out.
+- *Experimental:* two fluids with a free surface (VOF) on OpenFOAM's incompressibleVoF, with fill
+  level and placed regions of either fluid, contact angle, the volume of fluid 1 and the
+  interface Courant number in the run monitor, and the free surface in the Results tab.
+- Results: coloured surfaces, plane cuts, iso-surfaces (Q and lambda-2 vortices), streamlines,
+  vector arrows, line plots, surface reports, saved times played through and recorded as a video.
+
+### Solver add-ons (compiled OpenFOAM libraries, `tools/solver/openfoam`)
+
+- `rotatingFrameWork` and `MRFstationaryWall` for the pressure-based solver in a rotating frame.
+- `shockFluidMRF`: OpenFOAM's density-based solver with a rotating frame, a total-conditions inlet
+  and a two-stage time step.
+- *Experimental:* `densityFluid`, a density-based solver with upwind face fluxes (AUSM+-up, HLLC,
+  Roe with an entropy fix and a cure for the carbuncle) beside the central one, and implicit steps
+  with a smooth (Venkatakrishnan) reconstruction and an automatic Courant number between a lowest
+  and a highest value.
+- Corrected rigid-body movers for OpenFOAM 14 and 13 (`placedSixDoFRigidBodyMotion`), a
+  rigid-body solver whose free directions turn with the body (`bodyFixedNewmark`) and the mesh
+  velocity on the walls of a body with a prescribed motion (`prescribedBodyVelocity`).
+
+### Assistant
+
+- An optional chat in the GUI that works through the same tools as the GUI (also an MCP server
+  for Claude Code or Codex): read-only by default; with write access, after you agree, it makes
+  cases, applies pre-processor operations, changes and writes solver setups and starts or stops
+  runs. Nothing about it is saved.
+
+### Tools
+
+- Mesh export for Fluent, STAR-CCM+ / pro-STAR, VTK, EnSight and SU2, with an SU2 checker.
+- Reports on a finished mesh: layer coverage by wall area, surface fidelity, planarity of flat
+  boundaries, checkMesh problems by region, wall stand-off.
+- `tip_gap.py`: a tip clearance for a periodic turbomachinery passage.
+
+### Tests and validation
+
+- Regression suite with golden mesh hashes per OpenFOAM version (22 cases, including the eight
+  cfMesh tutorials), which also guards each mesh's volume and patch areas.
+- Edge-case suite: 28 generated geometries on six mesher paths, judged by checkMesh and by volume
+  and wetted area.
+- Settings schema check, settings measurements, solver setup matrix, and file-level and solver
+  tests for sliding mesh, conjugate heat transfer, motion, parts, the density-based solver and VOF.
+- Validation cases with references (`tests/validation/cases`) and a runner; results are published
+  separately. The guide lists what passes and what does not.
+
+### Known limitations
+
+See the README's "Known limitations" and the guide. In short: snapped layers cannot be sized for
+the flow; a cut-cell rotor without layers under a sliding mesh is not recommended; AUSM+-up with
+first-order states has a small jump at sonic points in expansions; VOF is transient only and
+leaves out the cases listed in the guide; OpenFOAM 13 and 14 have no overset meshes; Rotor 37 has
+not been compared with flow data.

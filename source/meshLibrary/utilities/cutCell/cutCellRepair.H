@@ -1,0 +1,1999 @@
+/*---------------------------------------------------------------------------*\
+    The local repair of a cut mesh (repairCutMesh): every face checkMesh would reject is
+    removed by merging cells, moving free points, combining faces, splitting off a
+    pyramid or, last, absorbing a small wall cell. Used after the cut, after the layer
+    columns and by the final repair.
+
+    Included by cutCellMesher.C at namespace scope.
+\*---------------------------------------------------------------------------*/
+
+struct repairStats
+{
+    label merges = 0, groupMerges = 0, chainMerges = 0, mergedCells = 0, moves = 0, dropped = 0, absorbed = 0, isolated = 0, combined = 0, splits = 0;
+    label rounds = 0;
+    label badInternal = 0, badSkew = 0, badOrtho = 0, badPyr = 0, badWall = 0, failCheckMesh = 0;
+    scalar maxSkew = 0, maxOrtho = 0;
+    scalar maxAbsorbedSize = 0;                         // cube root of the volume
+    scalar maxAspect = 0;
+    label badAspect = 0;
+    std::vector<std::pair<point, scalar>> absorbedAt;
+};
+
+//- renumber cells (newId -1: removed, equal ids: merged); faces inside a
+//- merged cell disappear, faces of removed cells become boundary of the
+//- other side. Cells left without internal faces are removed as well.
+label remapCells
+(
+    std::vector<poly>& nf, std::vector<label>& nfOwn, std::vector<label>& nfNei,
+    std::vector<char>& nfBoundary, label& nCells, std::vector<label> newId, label n,
+    std::vector<label>* nfPatch = nullptr,              // patch of boundary faces
+    const std::vector<label>* cellPatch = nullptr,      // patch for faces of removed cells
+    std::vector<scalar>* cellRef = nullptr,             // a value per cell, renumbered with the cells (largest of merged cells)
+    std::vector<label>* faceTag = nullptr,              // a tag per face, kept with the face
+    std::vector<label>* cellTag = nullptr               // a tag per cell (-1 on cells merged away: the cell that stays keeps its own)
+)
+{
+    label nIsolated = 0;
+    for( label pass = 0; pass < 10; ++pass )
+    {
+        if( cellTag )
+        {
+            std::vector<label> t2(n, -1);
+            for( size_t c = 0; c < cellTag->size() && c < newId.size(); ++c )
+                if( newId[c] >= 0 ) t2[newId[c]] = max(t2[newId[c]], (*cellTag)[c]);
+            cellTag->swap(t2);
+        }
+        std::vector<label> g2;
+        if( cellRef )
+        {
+            std::vector<scalar> r2(n, 0);
+            for( size_t c = 0; c < cellRef->size() && c < newId.size(); ++c )
+                if( newId[c] >= 0 ) r2[newId[c]] = max(r2[newId[c]], (*cellRef)[c]);
+            cellRef->swap(r2);
+        }
+        std::vector<poly> nf2; std::vector<label> o2, n2, p2; std::vector<char> b2;
+        for( size_t f = 0; f < nf.size(); ++f )
+        {
+            const label a = newId[nfOwn[f]];
+            const label b = nfBoundary[f] ? label(-1) : newId[nfNei[f]];
+            if( a < 0 && b < 0 ) continue;
+            if( a >= 0 && b >= 0 && a == b ) continue;
+            poly& pf = nf[f];                    // moved, not copied (nf is replaced below)
+            label patch = nfPatch ? (*nfPatch)[f] : label(-1);
+            if( a >= 0 && b >= 0 )
+            {
+                if( a < b ) { o2.push_back(a); n2.push_back(b); }
+                else { std::reverse(pf.begin(), pf.end()); o2.push_back(b); n2.push_back(a); }
+                b2.push_back(0);
+            }
+            else
+            {
+                if( !nfBoundary[f] && cellPatch )        // the removed side's patch
+                    patch = (*cellPatch)[a < 0 ? nfOwn[f] : nfNei[f]];
+                if( a >= 0 ) { o2.push_back(a); n2.push_back(-1); b2.push_back(1); }
+                else { std::reverse(pf.begin(), pf.end()); o2.push_back(b); n2.push_back(-1); b2.push_back(1); }
+            }
+            nf2.push_back(std::move(pf));
+            p2.push_back(patch);
+            if( faceTag ) g2.push_back((*faceTag)[f]);
+        }
+        nf.swap(nf2); nfOwn.swap(o2); nfNei.swap(n2); nfBoundary.swap(b2);
+        if( nfPatch ) nfPatch->swap(p2);
+        if( faceTag ) faceTag->swap(g2);
+        cellPatch = nullptr;
+        nCells = n;
+        // cells without an internal face
+        std::vector<char> hasInternal(nCells, 0);
+        for( size_t f = 0; f < nf.size(); ++f )
+            if( !nfBoundary[f] ) hasInternal[nfOwn[f]] = hasInternal[nfNei[f]] = 1;
+        label nLone = 0;
+        newId.assign(nCells, -1);
+        n = 0;
+        for( label c = 0; c < nCells; ++c )
+        {
+            if( hasInternal[c] || nCells == 1 ) newId[c] = n++;
+            else ++nLone;
+        }
+        if( !nLone ) break;
+        nIsolated += nLone;
+    }
+    return nIsolated;
+}
+
+//- local repair of faces that would fail checkMesh. Every bad face (and
+//- every cell whose centre lies outside one of its faces) is handled by the
+//- first change that brings its neighbourhood within the targets, tried in
+//- this order:
+//-   1. merge the two cells across the face, or one of them with another
+//-      neighbour, or both with a third cell (agglomeration);
+//-   2. move a free grid point of the cells (never a point on the surface);
+//-   3. absorb a small wall cell into the wall (remove it: its other faces
+//-      become wall), only while the wall stays a closed 2-manifold.
+//- Failing that, the change that improves the neighbourhood most is taken.
+//- Every candidate is scored with checkMesh's own skewness, non-orthogonality
+//- and face-pyramid formulas, so nothing is accepted that makes things worse.
+void repairCutMesh
+(
+    std::vector<point>& P,
+    std::vector<poly>& nf, std::vector<label>& nfOwn, std::vector<label>& nfNei,
+    std::vector<char>& nfBoundary, label& nCells,
+    const std::vector<scalar>& maxMove,
+    const cutCellMesher::repairSettings& rs,
+    repairStats& st,
+    std::vector<label>* nfPatch = nullptr,
+    const std::vector<vector>* slideNormal = nullptr,  // boundary points: move in this plane
+    const std::vector<char>* wallPatch = nullptr,      // by patch: cells may be absorbed into it
+    std::vector<scalar>* cellRef = nullptr,            // by cell: the volume of the grid cell it was cut from
+    // for repairCutMeshLocal, which runs this on a part of the mesh:
+    std::vector<label>* faceTag = nullptr,             // by face: its label in the whole mesh (-1 on faces made here)
+    std::vector<label>* cellTag = nullptr,             // by cell: its label at the start (-1 on cells made here)
+    const std::vector<char>* frozenByTag = nullptr,    // by starting label: a cell that is only there as a neighbour
+    std::vector<label>* probeBad = nullptr,            // if given: only find the cells of what is above the targets
+    const int mode = 0                                 // 1: without the closing statistics, 2: only those
+)
+{
+    const scalar INVALID = 1e6;
+    auto frozenCell = [&](const label c) -> bool
+    {
+        return frozenByTag && cellTag && (*cellTag)[c] >= 0 && (*frozenByTag)[(*cellTag)[c]];
+    };
+    // a point never ends up farther than maxMove from where it started,
+    // however many rounds move it
+    const std::vector<point> P0(P);
+    // a boundary face a cell may be absorbed into. With patch types known
+    // (wallPatch: 2 wall, 1 plain patch, 0 constrained): never a symmetry,
+    // cyclic, wedge or empty patch, which must keep its shape; a wall is
+    // preferred over a plain patch (inlet, outlet) for the faces left behind
+    auto absorbRank = [&](const label f) -> int
+    {
+        if( !wallPatch || !nfPatch || (*nfPatch)[f] < 0 ) return 2;
+        return (*wallPatch)[(*nfPatch)[f]];
+    };
+    auto absorbable = [&](const label f) -> bool { return absorbRank(f) > 0; };
+    std::vector<vector> fA;
+    std::vector<point> fC;
+    std::vector<point> CC;
+    std::vector<scalar> VV;
+    std::vector<std::vector<std::pair<label, bool>>> cf;
+
+    // checkMesh's skewness and non-orthogonality (primitiveMeshTools) as a
+    // score: 1 at the target, INVALID for a wrong pyramid or orientation
+    auto internalScoreG = [&](const point& c, const poly& pts, const vector& S, const point& Ca,
+                              const point& Cb, scalar* skewOut = nullptr, scalar* angleOut = nullptr) -> scalar
+    {
+        if( mag(S) < VSMALL || (S & (c - Ca)) <= 0 || (S & (c - Cb)) >= 0 ) return INVALID;
+        const vector d = Cb - Ca;
+        const scalar dS = d & S;
+        if( dS <= 0 ) return INVALID;
+        const scalar cosA = dS/max(mag(d)*mag(S), VSMALL);
+        const scalar angle = std::acos(min(scalar(1), cosA))*180/M_PI;
+        const vector Cpf = c - Ca;
+        const vector sv = Cpf - ((S & Cpf)/dS)*d;
+        const vector svHat = sv/(mag(sv) + VSMALL);
+        scalar fd = 0.2*mag(d) + VSMALL;
+        for( const label v : pts ) fd = max(fd, mag(svHat & (P[v] - c)));
+        const scalar skew = mag(sv)/fd;
+        if( skewOut ) *skewOut = skew;
+        if( angleOut ) *angleOut = angle;
+        return max(skew/rs.maxSkew, angle/rs.maxNonOrtho);
+    };
+    auto internalScore = [&](const label f, const vector& S, const point& Ca, const point& Cb,
+                             scalar* skewOut = nullptr, scalar* angleOut = nullptr) -> scalar
+    {
+        return internalScoreG(fC[f], nf[f], S, Ca, Cb, skewOut, angleOut);
+    };
+    auto boundaryScoreG = [&](const point& c, const poly& pts, const vector& S, const point& Ca,
+                              scalar* skewOut = nullptr) -> scalar
+    {
+        const vector Cpf = c - Ca;
+        if( mag(S) < VSMALL || (S & Cpf) <= 0 ) return INVALID;
+        const vector n = S/mag(S);
+        const vector d = n*(n & Cpf);
+        const vector sv = Cpf - d;
+        const vector svHat = sv/(mag(sv) + VSMALL);
+        scalar fd = 0.4*mag(d) + VSMALL;
+        for( const label v : pts ) fd = max(fd, mag(svHat & (P[v] - c)));
+        if( skewOut ) *skewOut = mag(sv)/fd;
+        return mag(sv)/fd/rs.maxSkew;
+    };
+    auto boundaryScore = [&](const label f, const vector& S, const point& Ca, scalar* skewOut = nullptr) -> scalar
+    {
+        return boundaryScoreG(fC[f], nf[f], S, Ca, skewOut);
+    };
+    // cell centre and volume (OpenFOAM's pyramid decomposition)
+    auto cellGeom = [&](const std::vector<std::pair<label, bool>>& faces, point& C, scalar& V)
+    {
+        point est = Zero;
+        for( const auto& x : faces ) est += fC[x.first];
+        est /= scalar(max(size_t(1), faces.size()));
+        V = 0; vector sumVC = Zero;
+        for( const auto& x : faces )
+        {
+            const vector a = x.second ? fA[x.first] : -fA[x.first];
+            const scalar v = (a & (fC[x.first] - est))/3.0;
+            V += v; sumVC += v*(0.75*fC[x.first] + 0.25*est);
+        }
+        C = mag(V) > VSMALL ? sumVC/V : est;
+    };
+    // checkMesh's aspect ratio (meshCheck::cellClosedness, 3D): the larger
+    // of the area components' ratio and the hydraulic ratio; it fails above 1000
+    auto cellAspect = [&](const std::vector<std::pair<label, bool>>& faces, const scalar V) -> scalar
+    {
+        vector sm = Zero;
+        for( const auto& x : faces ) sm += cmptMag(fA[x.first]);
+        const scalar mn = min(sm.x(), min(sm.y(), sm.z())), mxc = max(sm.x(), max(sm.y(), sm.z()));
+        const scalar v = max(scalar(1e-300), V);
+        return max(mxc/(mn + 1e-150), (sm.x() + sm.y() + sm.z())/6.0/std::pow(v, 2.0/3.0));
+    };
+    auto aspectScore = [&](const std::vector<std::pair<label, bool>>& faces, const scalar V)
+    {
+        return cellAspect(faces, V)/rs.maxAspect;
+    };
+    auto faceScore = [&](const label f) -> scalar
+    {
+        return nfBoundary[f]
+            ? boundaryScore(f, fA[f], CC[nfOwn[f]])
+            : internalScore(f, fA[f], CC[nfOwn[f]], CC[nfNei[f]]);
+    };
+    auto other = [&](const label f, const label c) { return nfOwn[f] == c ? nfNei[f] : nfOwn[f]; };
+    // how much too small a cell is: above 1 when its volume is under
+    // minVolumeFraction of the grid cell it was cut from (0 when that is
+    // off or not known). Against its own grid cell, not its neighbours: a
+    // regular cell next to a refinement-level change is an eighth of its
+    // neighbour, and a boundary-layer cell is thin on purpose.
+    auto smallScore = [&](const label c) -> scalar
+    {
+        if( rs.minVolumeFraction <= 0 || !cellRef || VV[c] <= 0 || c >= label(cellRef->size()) ) return 0;
+        return rs.minVolumeFraction*(*cellRef)[c]/VV[c];
+    };
+    auto cellScore = [&](const label c) -> scalar
+    {
+        // (checkMesh rejects a cell with fewer than four faces)
+        if( VV[c] <= 0 || cf[c].size() < 4 ) return INVALID;
+        scalar s = max(aspectScore(cf[c], VV[c]), min(smallScore(c), 0.5*INVALID));
+        for( const auto& x : cf[c] ) s = max(s, faceScore(x.first));
+        return s;
+    };
+
+    std::vector<std::string> unresolved;
+    // after rs.rounds rounds, carry on only while faces that fail checkMesh
+    // remain (small skewness gains must not use up the rounds)
+    const label hardRounds = 4*rs.rounds;
+    // addressing and geometry are rebuilt only after a round that changed
+    // the topology (a round of point moves keeps them up to date itself)
+    bool rebuild = true;
+    std::vector<std::vector<label>> pFaces;
+    for( label round = 0; round < hardRounds && mode != 2; ++round )
+    {
+        unresolved.clear();
+        const label nF = nf.size();
+        if( rebuild )
+        {
+            // (inner lists are cleared, not reallocated; geometry in parallel)
+            cf.resize(nCells);
+            for( label c = 0; c < nCells; ++c ) cf[c].clear();
+            for( label f = 0; f < nF; ++f )
+            {
+                cf[nfOwn[f]].push_back({f, true});
+                if( !nfBoundary[f] ) cf[nfNei[f]].push_back({f, false});
+            }
+            fA.resize(nF); fC.resize(nF);
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static)
+            # endif
+            for( label f = 0; f < nF; ++f ) polyGeometry(nf[f], P, fA[f], fC[f]);
+            CC.resize(nCells); VV.resize(nCells);
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static)
+            # endif
+            for( label c = 0; c < nCells; ++c ) cellGeom(cf[c], CC[c], VV[c]);
+            pFaces.resize(P.size());
+            for( size_t v = 0; v < P.size(); ++v ) pFaces[v].clear();
+            for( label f = 0; f < nF; ++f ) for( const label v : nf[f] ) pFaces[v].push_back(f);
+        }
+
+        std::vector<std::pair<scalar, label>> bad;
+        # ifdef USE_OMP
+        # pragma omp parallel num_threads(threadBudget::requested())
+        # endif
+        {
+            std::vector<std::pair<scalar, label>> mine;
+            # ifdef USE_OMP
+            # pragma omp for schedule(static) nowait
+            # endif
+            for( label f = 0; f < nF; ++f )
+            {
+                if( frozenByTag && frozenCell(nfOwn[f]) && (nfBoundary[f] || frozenCell(nfNei[f])) ) continue;
+                const scalar s = faceScore(f);
+                if( s > 1 ) mine.push_back({s, f});
+            }
+            # ifdef USE_OMP
+            # pragma omp for schedule(static) nowait
+            # endif
+            for( label c = 0; c < nCells; ++c )
+            {
+                if( frozenByTag && frozenCell(c) ) continue;
+                // (a cell of fewer than four faces is no cell, whatever its volume: checkMesh calls it illegal)
+                if( VV[c] <= 0 || cf[c].size() < 4 ) mine.push_back({2*INVALID, -1 - c});
+                else
+                {
+                    const scalar a = max(aspectScore(cf[c], VV[c]), min(smallScore(c), 0.5*INVALID));
+                    if( a > 1 ) mine.push_back({a, -1 - c});
+                }
+            }
+            # ifdef USE_OMP
+            # pragma omp critical(cutCellRepairBad)
+            # endif
+            bad.insert(bad.end(), mine.begin(), mine.end());
+        }
+        // (sorted below by score, then label: the same order at any thread count)
+        if( probeBad && !bad.empty() )
+        {
+            for( const auto& b : bad )
+            {
+                if( b.second < 0 ) { probeBad->push_back(-1 - b.second); continue; }
+                probeBad->push_back(nfOwn[b.second]);
+                if( !nfBoundary[b.second] ) probeBad->push_back(nfNei[b.second]);
+            }
+            std::sort(probeBad->begin(), probeBad->end());
+            probeBad->erase(std::unique(probeBad->begin(), probeBad->end()), probeBad->end());
+            return;
+        }
+        if( bad.empty() && !(round == 0 && nfPatch && !rs.uniteSmallOn.empty()) ) break;     // (the small boundary faces are united in the first round whatever the scores)
+        if( round >= rs.rounds )
+        {
+            label nFail = 0;
+            for( const auto& b : bad )
+            {
+                if( b.first >= INVALID ) { ++nFail; continue; }
+                if( b.second < 0 ) { if( b.first*rs.maxAspect > 1000 ) ++nFail; continue; }
+                const label f = b.second;
+                scalar skew = 0, angle = 0;
+                if( nfBoundary[f] ) boundaryScore(f, fA[f], CC[nfOwn[f]], &skew);
+                else internalScore(f, fA[f], CC[nfOwn[f]], CC[nfNei[f]], &skew, &angle);
+                if( skew > 4 || angle >= 90 ) ++nFail;
+            }
+            if( !nFail ) break;
+        }
+        st.rounds = round + 1;
+        std::sort(bad.rbegin(), bad.rend());
+        // (a round over millions of cells can take a while: never go silent)
+        if( round % 10 == 9 || nCells > 2000000 )
+            Info<< "Repair: round " << round + 1 << ", " << label(bad.size())
+                << " faces or cells above the targets" << endl;
+
+        // boundary edge use (only where the wall must stay a closed 2-manifold)
+        std::unordered_map<unsigned long long, label> bEdgeUse;
+        if( rs.keepManifold )
+            for( label f = 0; f < nF; ++f )
+                if( nfBoundary[f] )
+                    for( size_t i = 0; i < nf[f].size(); ++i )
+                        ++bEdgeUse[edgeKey(nf[f][i], nf[f][(i + 1) % nf[f].size()])];
+        std::vector<char> faceDead(nF, 0);
+
+        std::vector<label> into(nCells);
+        std::iota(into.begin(), into.end(), 0);
+        std::vector<char> touched(nCells, 0), dropCell(nCells, 0);
+        // patch for the faces a removed cell leaves behind: that of its
+        // largest wall face
+        std::vector<label> cellPatch(nfPatch ? nCells : 0, -1);
+        auto removeCell = [&](const label c)
+        {
+            dropCell[c] = 1;
+            if( !nfPatch ) return;
+            scalar best = -1; int bestRank = 0;
+            for( const auto& y : cf[c] )
+            {
+                if( !nfBoundary[y.first] ) continue;
+                const int rank = absorbRank(y.first);
+                const scalar a = mag(fA[y.first]);
+                if( rank > bestRank || (rank == bestRank && rank > 0 && a > best) )
+                { best = a; bestRank = rank; cellPatch[c] = (*nfPatch)[y.first]; }
+            }
+        };
+        // removing cell x keeps every wall edge at two wall faces
+        auto wallStaysClosed = [&](const label x) -> bool
+        {
+            if( !rs.keepManifold ) return true;
+            std::unordered_map<unsigned long long, label> delta;
+            for( const auto& y : cf[x] )
+            {
+                const poly& pf = nf[y.first];
+                const label dv = nfBoundary[y.first] ? -1 : 1;
+                for( size_t i = 0; i < pf.size(); ++i ) delta[edgeKey(pf[i], pf[(i + 1) % pf.size()])] += dv;
+            }
+            for( const auto& kv : delta )
+            {
+                const auto it = bEdgeUse.find(kv.first);
+                const label n = (it == bEdgeUse.end() ? 0 : it->second) + kv.second;
+                if( n != 0 && n != 2 ) return false;
+            }
+            return true;
+        };
+        auto noteRemoved = [&](const label x)
+        {
+            if( !rs.keepManifold ) return;
+            for( const auto& y : cf[x] )
+            {
+                const poly& pf = nf[y.first];
+                const label dv = nfBoundary[y.first] ? -1 : 1;
+                for( size_t i = 0; i < pf.size(); ++i ) bEdgeUse[edgeKey(pf[i], pf[(i + 1) % pf.size()])] += dv;
+            }
+        };
+        label changes = 0;
+        auto touch = [&](const label c)
+        {
+            touched[c] = 1;
+            for( const auto& x : cf[c] ) if( !nfBoundary[x.first] ) touched[other(x.first, c)] = 1;
+        };
+
+        // a region's score: number of inverted faces, then the worst other
+        // face (1 at the targets). Candidates are compared on the same faces
+        // before and after, so a change that removes one of two inverted
+        // faces counts as progress.
+        struct rscore
+        {
+            label nInv = 0; scalar mx = 0;
+            void add(const scalar sc, const scalar inv) { if( sc >= inv ) ++nInv; else mx = max(mx, sc); }
+            bool pass() const { return nInv == 0 && mx <= 1; }
+            scalar value(const scalar inv) const { return nInv*inv + mx; }
+        };
+        auto better = [](const rscore& a, const rscore& b)
+        {
+            return a.nInv < b.nInv || (a.nInv == b.nInv && a.mx < 0.995*b.mx);
+        };
+        rscore NOTALLOWED; NOTALLOWED.nInv = labelMax/2;
+        auto scoreFaces = [&](const std::vector<label>& cells)
+        {
+            rscore r;
+            std::vector<label> fs;
+            for( const label c : cells ) for( const auto& x : cf[c] ) fs.push_back(x.first);
+            std::sort(fs.begin(), fs.end());
+            fs.erase(std::unique(fs.begin(), fs.end()), fs.end());
+            for( const label f : fs ) r.add(faceScore(f), INVALID);
+            for( const label c : cells )
+            {
+                if( VV[c] <= 0 || cf[c].size() < 4 ) ++r.nInv;
+                else r.add(max(aspectScore(cf[c], VV[c]), min(smallScore(c), 0.5*INVALID)), INVALID);
+            }
+            return r;
+        };
+
+        // merged cell set S. The merged cell's faces towards one neighbour
+        // (or on one patch) that share an edge and lie in nearly one plane
+        // are combined into one face: several thin strips become one face
+        // with a lower skewness. ops (when given) receives the combinations
+        // to apply with the merge.
+        struct comboOp { label keep; std::vector<label> dead; poly loop; };
+        const scalar combineCos = std::cos(8.0*M_PI/180.0);
+        auto evalMerge = [&](const std::vector<label>& S, rscore& before,
+                             std::vector<comboOp>* ops = nullptr) -> rscore
+        {
+            before = scoreFaces(S);
+            auto inS = [&](const label c) { return std::find(S.begin(), S.end(), c) != S.end(); };
+            // outer faces, oriented out of the merged cell
+            struct vface { vector A; point c; poly pts; label nb; };   // nb: neighbour cell, -1 boundary
+            std::vector<std::pair<label, bool>> F;
+            for( const label c : S )
+                for( const auto& x : cf[c] )
+                    if( nfBoundary[x.first] || !inS(other(x.first, c)) ) F.push_back(x);
+            const label nFo = F.size();
+            // groups of faces with the same neighbour / patch
+            std::vector<label> comp(nFo, -1);
+            std::vector<vface> V;
+            std::map<long, std::vector<label>> byKey;
+            for( label i = 0; i < nFo; ++i )
+            {
+                const label f = F[i].first;
+                const long key = nfBoundary[f] ? -2 - long(nfPatch ? (*nfPatch)[f] : 0)
+                                               : long(F[i].second ? nfNei[f] : nfOwn[f]);
+                byKey[key].push_back(i);
+            }
+            auto outward = [&](const label i) -> vector { return F[i].second ? fA[F[i].first] : vector(-fA[F[i].first]); };
+            std::map<label, label> facesLostBy;     // neighbour cell: faces it loses to combinations in this merge
+            for( const auto& kv : byKey )
+            {
+                const std::vector<label>& g = kv.second;
+                if( g.size() < 2 ) continue;
+                // grow regions of edge-connected faces within combineCos of the seed's normal
+                std::unordered_map<unsigned long long, std::vector<label>> edgeFaces;
+                for( const label i : g )
+                {
+                    const poly& pf = nf[F[i].first];
+                    for( size_t k = 0; k < pf.size(); ++k ) edgeFaces[edgeKey(pf[k], pf[(k + 1) % pf.size()])].push_back(i);
+                }
+                for( const label seed : g )
+                {
+                    if( comp[seed] >= 0 ) continue;
+                    const vector n0 = outward(seed)/max(mag(outward(seed)), VSMALL);
+                    std::vector<label> region{seed}, stack{seed};
+                    comp[seed] = seed;
+                    while( !stack.empty() )
+                    {
+                        const label i = stack.back(); stack.pop_back();
+                        const poly& pf = nf[F[i].first];
+                        for( size_t k = 0; k < pf.size(); ++k )
+                            for( const label j : edgeFaces[edgeKey(pf[k], pf[(k + 1) % pf.size()])] )
+                            {
+                                if( comp[j] >= 0 ) continue;
+                                const vector aj = outward(j);
+                                if( (aj & n0) < combineCos*mag(aj) ) continue;
+                                comp[j] = seed; region.push_back(j); stack.push_back(j);
+                            }
+                    }
+                    if( region.size() < 2 ) { comp[seed] = -1; continue; }
+                    // outline of the region (directed edges out of S; shared edges cancel)
+                    std::map<std::pair<label, label>, char> E;
+                    for( const label i : region )
+                    {
+                        poly pf = nf[F[i].first];
+                        if( !F[i].second ) std::reverse(pf.begin(), pf.end());
+                        for( size_t k = 0; k < pf.size(); ++k ) E[{pf[k], pf[(k + 1) % pf.size()]}] = 1;
+                    }
+                    std::map<label, label> next;
+                    bool ok = true;
+                    for( const auto& e : E )
+                    {
+                        if( E.count({e.first.second, e.first.first}) ) continue;
+                        if( next.count(e.first.first) ) { ok = false; break; }
+                        next[e.first.first] = e.first.second;
+                    }
+                    poly loop;
+                    if( ok && next.size() >= 3 )
+                    {
+                        label v = next.begin()->first;
+                        for( size_t k = 0; k <= next.size(); ++k )
+                        {
+                            loop.push_back(v);
+                            const auto it = next.find(v);
+                            if( it == next.end() ) { ok = false; break; }
+                            v = it->second;
+                            if( v == loop[0] ) break;
+                        }
+                        if( ok && (loop.size() != next.size() || v != loop[0]) ) ok = false;
+                    }
+                    else ok = false;
+                    // points that leave the outline may only be used by the
+                    // region's faces and by faces inside the merged cell
+                    if( ok )
+                        for( const label i : region )
+                        {
+                            for( const label w : nf[F[i].first] )
+                            {
+                                if( next.count(w) ) continue;
+                                for( const label q : pFaces[w] )
+                                {
+                                    bool mine = !nfBoundary[q] && inS(nfOwn[q]) && inS(nfNei[q]);
+                                    for( const label r : region ) if( F[r].first == q ) mine = true;
+                                    if( !mine || faceDead[q] ) { ok = false; break; }
+                                }
+                                if( !ok ) break;
+                            }
+                            if( !ok ) break;
+                        }
+                    // the cell on the other side keeps at least four faces
+                    // (the side triangles of a flat pyramid split, combined
+                    // pair by pair, left it with three: illegal for checkMesh)
+                    if( ok && !nfBoundary[F[seed].first] )
+                    {
+                        const label other = label(kv.first);
+                        label live = 0;
+                        for( const auto& y : cf[other] ) if( !faceDead[y.first] ) ++live;
+                        label& lost = facesLostBy[other];
+                        if( live - lost - label(region.size() - 1) < 4 ) ok = false;
+                        else lost += label(region.size() - 1);
+                    }
+                    // before layer columns are built, boundary faces are
+                    // not combined into a face with a corner that turns
+                    // back by more than 30 degrees. (Two cells of different
+                    // size merged at the layers' outer edge gave an
+                    // L-shaped face there; no column of layer cells stands
+                    // on such a face, and the wall was left at the layers'
+                    // outer edge: 1.7 % of a ramp's layered wall.) Left
+                    // apart, they are two faces of the merged cell on the
+                    // same patch. (Refusing every face that is not convex
+                    // put pits back on a sphere: 0.2 -> 3 % of its wall.)
+                    if( ok && rs.convexBoundaryCombines && nfBoundary[F[seed].first] )
+                    {
+                        vector a; point c;
+                        polyGeometry(loop, P, a, c);
+                        const vector nHat = a/max(mag(a), VSMALL);
+                        for( size_t k = 0; k < loop.size() && ok; ++k )
+                        {
+                            const vector e0 = P[loop[(k + 1) % loop.size()]] - P[loop[k]];
+                            const vector e1 = P[loop[(k + 2) % loop.size()]] - P[loop[(k + 1) % loop.size()]];
+                            if( ((e0 ^ e1) & nHat) < -0.5*mag(e0)*mag(e1) ) ok = false;
+                        }
+                    }
+                    if( !ok ) { for( const label i : region ) comp[i] = -1; continue; }
+                    vface vf;
+                    vf.pts = loop;
+                    polyGeometry(loop, P, vf.A, vf.c);
+                    vf.nb = nfBoundary[F[seed].first] ? label(-1) : label(kv.first);
+                    V.push_back(vf);
+                    if( ops )
+                    {
+                        comboOp op;
+                        op.keep = F[seed].first;
+                        for( const label i : region ) if( i != seed ) op.dead.push_back(F[i].first);
+                        op.loop = loop;
+                        if( !F[seed].second ) std::reverse(op.loop.begin(), op.loop.end());
+                        ops->push_back(op);
+                    }
+                }
+            }
+            for( label i = 0; i < nFo; ++i )
+            {
+                if( comp[i] >= 0 ) continue;
+                const label f = F[i].first;
+                V.push_back({outward(i), fC[f], nf[f], nfBoundary[f] ? label(-1) : (F[i].second ? nfNei[f] : nfOwn[f])});
+            }
+            // centre and volume of the merged cell from its (combined) faces
+            point est = Zero;
+            for( const vface& x : V ) est += x.c;
+            est /= scalar(max(size_t(1), V.size()));
+            scalar vol = 0; vector sumVC = Zero; vector sm = Zero;
+            for( const vface& x : V )
+            {
+                const scalar v = (x.A & (x.c - est))/3.0;
+                vol += v; sumVC += v*(0.75*x.c + 0.25*est);
+                sm += cmptMag(x.A);
+            }
+            const point C = mag(vol) > VSMALL ? point(sumVC/vol) : est;
+            rscore r;
+            // a cell needs four faces (combining can leave fewer)
+            if( vol <= 0 || V.size() < 4 ) ++r.nInv;
+            else
+            {
+                const scalar mn = min(sm.x(), min(sm.y(), sm.z())), mxc = max(sm.x(), max(sm.y(), sm.z()));
+                r.add(max(mxc/(mn + 1e-150), (sm.x() + sm.y() + sm.z())/6.0/std::pow(vol, 2.0/3.0))/rs.maxAspect, INVALID);
+                // the merged cell against the largest grid cell in it
+                if( rs.minVolumeFraction > 0 && cellRef )
+                {
+                    scalar vRef = 0;
+                    for( const label c : S ) if( c < label(cellRef->size()) ) vRef = max(vRef, (*cellRef)[c]);
+                    r.add(min(rs.minVolumeFraction*vRef/vol, 0.5*INVALID), INVALID);
+                }
+            }
+            for( const vface& x : V )
+            {
+                if( x.nb < 0 ) r.add(boundaryScoreG(x.c, x.pts, x.A, C), INVALID);
+                else r.add(internalScoreG(x.c, x.pts, x.A, C, CC[x.nb]), INVALID);
+            }
+            return r;
+        };
+        auto largestNeighbourVol = [&](const label c) -> scalar
+        {
+            scalar v = 0;
+            for( const auto& x : cf[c] ) if( !nfBoundary[x.first] ) v = max(v, VV[other(x.first, c)]);
+            return v;
+        };
+        // depth of the pit that absorbing cell x would leave on a layered
+        // wall, measured along the wall normal and added to that of a pit
+        // x already stands in; limit: the depth from which it counts as a
+        // layer column (0: x is on no layered wall)
+        std::vector<scalar> pitDepth;                // per point: depth of the pit it lies in
+        auto pitDepthOf = [&](const label x, scalar& limit) -> scalar
+        {
+            vector nw(vector::zero);
+            scalar base = 0;
+            limit = 0;
+            for( const auto& y : cf[x] )
+            {
+                if( !nfBoundary[y.first] ) continue;
+                nw += fA[y.first];
+                const label pI = (*nfPatch)[y.first];
+                if( pI >= 0 && pI < label(rs.columnDepth.size()) ) limit = max(limit, rs.columnDepth[pI]);
+                for( const label v : nf[y.first] )
+                    if( v < label(pitDepth.size()) ) base = max(base, pitDepth[v]);
+            }
+            const scalar m = mag(nw);
+            if( limit <= 0 || m <= VSMALL ) { limit = 0; return 0; }
+            // no deeper than twice the width of the wall it stands on
+            limit = min(limit, 2*std::sqrt(m));
+            nw /= m;
+            scalar lo = GREAT, hi = -GREAT;
+            for( const auto& y : cf[x] )
+                for( const label v : nf[y.first] )
+                {
+                    const scalar d = nw & P[v];
+                    lo = min(lo, d); hi = max(hi, d);
+                }
+            return base + hi - lo;
+        };
+        // absorbing cell x into the wall
+        auto evalAbsorb = [&](const label x, const scalar fraction, rscore& before) -> rscore
+        {
+            before = scoreFaces({x});
+            bool onWall = false;
+            for( const auto& y : cf[x] ) if( nfBoundary[y.first] && absorbable(y.first) ) onWall = true;
+            if( !onWall ) return NOTALLOWED;
+            // size compared with the cells up to two layers away (a small
+            // wall cell may touch only thinner layer cells)
+            scalar ref = largestNeighbourVol(x);
+            for( const auto& y : cf[x] )
+                if( !nfBoundary[y.first] ) ref = max(ref, largestNeighbourVol(other(y.first, x)));
+            if( VV[x] > 0 && VV[x] >= fraction*ref ) return NOTALLOWED;
+            if( !wallStaysClosed(x) ) return NOTALLOWED;
+            // A whole boundary-layer column is not absorbed: a cell that
+            // stands on a layered wall and is about as tall as that wall's
+            // layers. Its pit would be as deep as the layers, with sides
+            // standing on end as wall. (Sphere with 10 offset layers: the
+            // final repair absorbed 80 column cells and left 26 % of the
+            // sphere's faces as pit walls, its area 37 % too large, on a
+            // mesh that passed.) Shape alone does not tell a column from a
+            // sliver: a limit on height against volume, with or without an
+            // exemption for cells small beside their neighbours, left skew
+            // faces in Rotor37's tip gap and the layered mesh failed.
+            // A column that is badly broken (more than 1.5 times a target,
+            // or invalid) may still go: in Rotor37's tip gap some are, and
+            // nothing else removes them. The sphere's were absorbed at 1.0
+            // to 1.2 times the target, where other repairs do as well.
+            // The depth counted is that of the whole pit: a column taken
+            // piece by piece (first the lowest layer cells, merged up the
+            // stack by an earlier repair, then the cell above them) is a
+            // column all the same, and a pit much deeper than it is wide
+            // has its sides standing on end as wall whatever the layers'
+            // thickness. (Sphere, 10 layers 8 cells thick: 39 such absorbs
+            // left 2.9 % of the sphere's area as pit walls.)
+            if( !rs.columnDepth.empty() && nfPatch && before.value(INVALID) <= 1.5 )
+            {
+                scalar limit = 0;
+                const scalar depth = pitDepthOf(x, limit);
+                if( limit > 0 && depth >= limit ) return NOTALLOWED;
+            }
+            // A cell with a sharp edge of the surface between its wall faces
+            // is kept as well: absorbed, it takes the edge with it and
+            // leaves a pit with grid faces for walls.
+            // (unless it fails checkMesh as it is: skewness above 4,
+            // non-orthogonality of 90 or more, inverted)
+            bool sharpKept = rs.keepSharpEdges && before.value(INVALID) <= 1.5;
+            if( sharpKept )
+            {
+                if( VV[x] <= 0 ) sharpKept = false;
+                for( const auto& y : cf[x] )
+                {
+                    if( !sharpKept ) break;
+                    const label f = y.first;
+                    scalar skew = 0, angle = 0;
+                    const scalar sc = nfBoundary[f]
+                        ? boundaryScore(f, fA[f], CC[nfOwn[f]], &skew)
+                        : internalScore(f, fA[f], CC[nfOwn[f]], CC[nfNei[f]], &skew, &angle);
+                    if( sc >= INVALID || skew > 4 || angle >= 90 ) sharpKept = false;
+                }
+            }
+            if( sharpKept )
+            {
+                std::vector<vector> wn;
+                for( const auto& y : cf[x] )
+                    if( nfBoundary[y.first] && mag(fA[y.first]) > VSMALL ) wn.push_back(fA[y.first]/mag(fA[y.first]));
+                for( size_t i = 0; i < wn.size(); ++i )
+                    for( size_t j = i + 1; j < wn.size(); ++j )
+                        if( (wn[i] & wn[j]) < 0.866 ) return NOTALLOWED;
+            }
+            rscore r;
+            for( const auto& y : cf[x] )
+            {
+                const label f = y.first;
+                if( nfBoundary[f] ) continue;
+                const label o = other(f, x);
+                // the face becomes wall of o, pointing out of o
+                r.add(boundaryScore(f, nfOwn[f] == o ? fA[f] : vector(-fA[f]), CC[o]), INVALID);
+            }
+            return r;
+        };
+        // point p moved to x (everything restored afterwards)
+        label movePoint = -1;                  // the point of the cached values below
+        std::vector<label> moveCells;
+        rscore moveBefore;
+        auto evalMove = [&](const label p, const point& x, rscore& before) -> rscore
+        {
+            const point old = P[p];
+            if( p != movePoint )
+            {
+                // the cells around p and their score now: the same for
+                // every position tried for this point
+                moveCells.clear();
+                for( const label f : pFaces[p] )
+                {
+                    moveCells.push_back(nfOwn[f]);
+                    if( !nfBoundary[f] ) moveCells.push_back(nfNei[f]);
+                }
+                std::sort(moveCells.begin(), moveCells.end());
+                moveCells.erase(std::unique(moveCells.begin(), moveCells.end()), moveCells.end());
+                moveBefore = scoreFaces(moveCells);
+                movePoint = p;
+            }
+            const std::vector<label>& cs = moveCells;
+            before = moveBefore;
+            std::vector<vector> sA; std::vector<point> sC, sCC; std::vector<scalar> sV;
+            for( const label f : pFaces[p] ) { sA.push_back(fA[f]); sC.push_back(fC[f]); }
+            for( const label c : cs ) { sCC.push_back(CC[c]); sV.push_back(VV[c]); }
+            P[p] = x;
+            for( const label f : pFaces[p] ) polyGeometry(nf[f], P, fA[f], fC[f]);
+            for( const label c : cs ) cellGeom(cf[c], CC[c], VV[c]);
+            const rscore r = scoreFaces(cs);
+            P[p] = old;
+            for( size_t i = 0; i < pFaces[p].size(); ++i ) { fA[pFaces[p][i]] = sA[i]; fC[pFaces[p][i]] = sC[i]; }
+            for( size_t i = 0; i < cs.size(); ++i ) { CC[cs[i]] = sCC[i]; VV[cs[i]] = sV[i]; }
+            return r;
+        };
+        auto applyMove = [&](const label p, const point& x)
+        {
+            movePoint = -1;
+            P[p] = x;
+            std::vector<label> cs;
+            for( const label f : pFaces[p] )
+            {
+                polyGeometry(nf[f], P, fA[f], fC[f]);
+                cs.push_back(nfOwn[f]);
+                if( !nfBoundary[f] ) cs.push_back(nfNei[f]);
+            }
+            for( const label c : cs ) cellGeom(cf[c], CC[c], VV[c]);
+            for( const label c : cs ) touch(c);
+        };
+
+        // two faces of the same cell(s) and patch sharing edges, nearly in
+        // one plane, as one face (as OpenFOAM's combinePatchFaces): the
+        // points stay where they are, but a larger face has a lower skewness
+        auto mergedLoop = [&](const label f, const label g, poly& out) -> bool
+        {
+            std::map<std::pair<label, label>, char> E;
+            for( const label h : {f, g} )
+                for( size_t i = 0; i < nf[h].size(); ++i ) E[{nf[h][i], nf[h][(i + 1) % nf[h].size()]}] = 1;
+            label nShared = 0;
+            std::map<label, label> next;
+            for( const auto& kv : E )
+            {
+                if( E.count({kv.first.second, kv.first.first}) ) { ++nShared; continue; }
+                if( next.count(kv.first.first) ) return false;
+                next[kv.first.first] = kv.first.second;
+            }
+            if( !nShared || next.size() < 3 ) return false;
+            out.clear();
+            label v = next.begin()->first;
+            for( size_t k = 0; k <= next.size(); ++k )
+            {
+                out.push_back(v);
+                const auto it = next.find(v);
+                if( it == next.end() ) return false;
+                v = it->second;
+                if( v == out[0] ) break;
+            }
+            if( out.size() != next.size() || v != out[0] ) return false;
+            // points dropped from the face must not be used by other faces
+            for( const label h : {f, g} )
+                for( const label w : nf[h] )
+                    if( !next.count(w) )
+                        for( const label q : pFaces[w] ) if( q != f && q != g ) return false;
+            return true;
+        };
+        auto combinable = [&](const label f, const label g) -> bool
+        {
+            if( g == f || faceDead[g] || faceDead[f] ) return false;
+            if( nfBoundary[f] != nfBoundary[g] || nfOwn[f] != nfOwn[g] ) return false;
+            // a cell keeps at least four faces. Counted over the faces still
+            // alive: the list of a cell's faces is not rebuilt after every
+            // change, and two combinations on one cell in a row (the side
+            // triangles of a flat pyramid split, pair by pair) left a cell
+            // of three faces, which checkMesh calls illegal.
+            auto liveFaces = [&](const label c) -> label
+            {
+                label n = 0;
+                for( const auto& y : cf[c] ) if( !faceDead[y.first] ) ++n;
+                return n;
+            };
+            if( liveFaces(nfOwn[f]) <= 4 || (!nfBoundary[f] && liveFaces(nfNei[f]) <= 4) ) return false;
+            if( nfBoundary[f] ) { if( nfPatch && (*nfPatch)[f] != (*nfPatch)[g] ) return false; }
+            else if( nfNei[f] != nfNei[g] ) return false;
+            const scalar af = mag(fA[f]), ag = mag(fA[g]);
+            if( af < VSMALL || ag < VSMALL ) return false;
+            // nearly one plane (the same 8 degrees as the faces of merged
+            // cells; the two share an edge, checked by mergedLoop)
+            return (fA[f] & fA[g]) >= combineCos*af*ag;
+        };
+        auto evalCombine = [&](const label f, const label g, const poly& loop, rscore& before) -> rscore
+        {
+            std::vector<label> cells{nfOwn[f]};
+            if( !nfBoundary[f] ) cells.push_back(nfNei[f]);
+            before = scoreFaces(cells);
+            rscore r;
+            std::vector<label> fs;
+            for( const label c : cells ) for( const auto& x : cf[c] ) if( x.first != f && x.first != g ) fs.push_back(x.first);
+            std::sort(fs.begin(), fs.end());
+            fs.erase(std::unique(fs.begin(), fs.end()), fs.end());
+            for( const label h : fs ) r.add(faceScore(h), INVALID);
+            const poly old = nf[f]; const vector oA = fA[f]; const point oC = fC[f];
+            nf[f] = loop;
+            polyGeometry(nf[f], P, fA[f], fC[f]);
+            r.add(faceScore(f), INVALID);
+            nf[f] = old; fA[f] = oA; fC[f] = oC;
+            return r;
+        };
+
+        // pyramid split: a wall face f whose cell centre lies far to its
+        // side (a small face on a large cell, e.g. the chamfer a cut leaves
+        // where two patches meet) gets a cell of its own: the pyramid from f
+        // to an apex on the line towards the old cell centre. The new cell's
+        // centre sits right behind f; the apex lies towards the old centre,
+        // so both cells see every new face from the right side.
+        auto evalSplit = [&](const label f, const point& X, rscore& before) -> rscore
+        {
+            const label c = nfOwn[f];
+            before = scoreFaces({c});
+            const poly& L = nf[f];
+            const label k = L.size();
+            // side triangles, area vectors out of the pyramid. The wall
+            // face runs a -> b seen from outside, so the triangle over that
+            // edge seen from outside the pyramid runs b -> a -> apex. The
+            // direction comes from that order alone: a geometric test per
+            // triangle turned one triangle of a twisted wall face the wrong
+            // way and left two open cells (propeller, 2026-11-21). A
+            // triangle that does not face away from the middle of the
+            // pyramid means the pyramid folds over this apex: refused.
+            // (Scoring such a pyramid on its true directions accepted
+            // splits that the next pass merged back, 60 of them on the
+            // propeller with automatic refinement, and left bad faces.)
+            std::vector<vector> tA(k); std::vector<point> tC(k); std::vector<poly> tP(k);
+            const point inside = 0.5*(fC[f] + X);
+            for( label i = 0; i < k; ++i )
+            {
+                tP[i] = poly{L[i], L[(i + 1) % k], label(-1)};
+                const point& a = P[L[i]]; const point& b = P[L[(i + 1) % k]];
+                tA[i] = -0.5*((b - a) ^ (X - a));
+                tC[i] = (a + b + X)/3.0;
+                if( (tA[i] & (tC[i] - inside)) < 0 )
+                {
+                    // never the better of two bad states: a single count
+                    // here looked better than the bad face being repaired
+                    rscore r; r.nInv = 1000000; return r;
+                }
+            }
+            // pyramid: base f and the triangles
+            point est = fC[f];
+            for( label i = 0; i < k; ++i ) est += tC[i];
+            est /= scalar(k + 1);
+            scalar v3 = fA[f] & (fC[f] - est); vector sVC = v3*(0.75*fC[f] + 0.25*est);
+            vector sm = cmptMag(fA[f]);
+            for( label i = 0; i < k; ++i )
+            {
+                const scalar v = tA[i] & (tC[i] - est);
+                v3 += v; sVC += v*(0.75*tC[i] + 0.25*est); sm += cmptMag(tA[i]);
+            }
+            rscore r;
+            if( v3 <= VSMALL ) { ++r.nInv; return r; }
+            const point Cp = sVC/v3;
+            const scalar Vp = v3/3.0;
+            // A pyramid on a tiny wall face is a tiny cell: on Rotor37 such
+            // cells came out at 1e-7 of their neighbour's volume (3.8e-18 m3),
+            // which passes checkMesh and wrecks a time-marched solve. Under a
+            // hundredth of the cell it is taken from, the split is refused.
+            if( Vp < 0.01*VV[c] ) { r.nInv = 1000000; return r; }
+            auto aspect = [&](const vector& a, const scalar V)
+            {
+                const scalar mn = min(a.x(), min(a.y(), a.z())), mxc = max(a.x(), max(a.y(), a.z()));
+                return max(mxc/(mn + 1e-150), (a.x() + a.y() + a.z())/6.0/std::pow(max(V, scalar(1e-300)), 2.0/3.0))/rs.maxAspect;
+            };
+            r.add(aspect(sm, Vp), INVALID);
+            // the old cell without f, with the triangles (seen from its side)
+            point est2 = Zero; label n2 = 0;
+            for( const auto& x : cf[c] ) if( x.first != f ) { est2 += fC[x.first]; ++n2; }
+            for( label i = 0; i < k; ++i ) { est2 += tC[i]; ++n2; }
+            est2 /= scalar(max(n2, label(1)));
+            scalar w3 = 0; vector sWC = Zero; vector sm2 = Zero;
+            for( const auto& x : cf[c] )
+            {
+                if( x.first == f ) continue;
+                const vector a = x.second ? fA[x.first] : vector(-fA[x.first]);
+                const scalar v = a & (fC[x.first] - est2);
+                w3 += v; sWC += v*(0.75*fC[x.first] + 0.25*est2); sm2 += cmptMag(a);
+            }
+            for( label i = 0; i < k; ++i )
+            {
+                const scalar v = (-tA[i]) & (tC[i] - est2);
+                w3 += v; sWC += v*(0.75*tC[i] + 0.25*est2); sm2 += cmptMag(tA[i]);
+            }
+            if( w3 <= VSMALL ) { ++r.nInv; return r; }
+            const point Cc = sWC/w3;
+            r.add(aspect(sm2, w3/3.0), INVALID);
+            // faces: f seen from the pyramid, the triangles between the two
+            // cells, the old cell's other faces seen from its new centre
+            r.add(boundaryScoreG(fC[f], L, fA[f], Cp), INVALID);
+            for( label i = 0; i < k; ++i )
+            {
+                // the apex is not in P yet: its extent along the skewness
+                // direction is added by hand
+                const vector S = -tA[i];                 // from the old cell into the pyramid
+                const point& cT = tC[i];
+                if( (S & (cT - Cc)) <= 0 || (S & (cT - Cp)) >= 0 ) { ++r.nInv; continue; }
+                const vector d = Cp - Cc;
+                const scalar dS = d & S;
+                if( dS <= 0 ) { ++r.nInv; continue; }
+                const scalar angle = std::acos(min(scalar(1), dS/max(mag(d)*mag(S), VSMALL)))*180/M_PI;
+                const vector Cpf = cT - Cc;
+                const vector sv = Cpf - ((S & Cpf)/dS)*d;
+                const vector svHat = sv/(mag(sv) + VSMALL);
+                scalar fd = 0.2*mag(d) + VSMALL;
+                fd = max(fd, mag(svHat & (P[L[i]] - cT)));
+                fd = max(fd, mag(svHat & (P[L[(i + 1) % k]] - cT)));
+                fd = max(fd, mag(svHat & (X - cT)));
+                r.add(max(mag(sv)/fd/rs.maxSkew, angle/rs.maxNonOrtho), INVALID);
+            }
+            for( const auto& x : cf[c] )
+            {
+                const label g = x.first;
+                if( g == f ) continue;
+                if( nfBoundary[g] ) r.add(boundaryScoreG(fC[g], nf[g], fA[g], Cc), INVALID);
+                else if( x.second ) r.add(internalScoreG(fC[g], nf[g], fA[g], Cc, CC[nfNei[g]]), INVALID);
+                else r.add(internalScoreG(fC[g], nf[g], fA[g], CC[nfOwn[g]], Cc), INVALID);
+            }
+            return r;
+        };
+        struct splitOp { label face; point apex; };
+        std::vector<splitOp> splits;
+
+        if( round == 0 && nfPatch && !rs.uniteSmallOn.empty() )
+        {
+            // The small boundary faces of a cell on the chosen patches first:
+            // each is united with the largest face of the same cell and patch
+            // that shares an edge with it and lies in nearly its plane, as
+            // long as the cell scores no worse for it.
+            label nUnitedAll = 0, nSmallAll = 0;
+            const scalar uniteCos = std::cos(rs.uniteSmallAngleDeg*M_PI/180.0);
+            // (again while something is united: a face that shared no edge with a larger one may do so then)
+            for( label sweep = 0; sweep < 4; ++sweep )
+            {
+            std::vector<std::pair<scalar, label>> smallFaces;
+            for( label f = 0; f < label(nf.size()); ++f )
+            {
+                if( faceDead[f] || !nfBoundary[f] ) continue;
+                const label pI = (*nfPatch)[f];
+                if( pI < 0 || pI >= label(rs.uniteSmallOn.size()) || !rs.uniteSmallOn[pI] ) continue;
+                scalar total = 0;
+                for( const auto& y : cf[nfOwn[f]] )
+                    if( !faceDead[y.first] && nfBoundary[y.first] && (*nfPatch)[y.first] == pI ) total += mag(fA[y.first]);
+                if( mag(fA[f]) < rs.uniteSmallFraction*total ) smallFaces.push_back(std::make_pair(mag(fA[f]), f));
+            }
+            std::sort(smallFaces.begin(), smallFaces.end());
+            label nUnited = 0, whyAlone = 0, whyAngle = 0, whyFew = 0, whyLoop = 0, whyWorse = 0;
+            for( const auto& sf : smallFaces )
+            {
+                const label f = sf.second;
+                if( faceDead[f] ) continue;
+                std::vector<std::pair<scalar, label>> cands;
+                // (as combinable(), with this step's own angle: where the points at a rim were put onto
+                // the true edge the pieces of a cell's boundary are tilted against each other by up to
+                // 20 degrees, and it is the outline of the united face that lies on the surface)
+                label nLive = 0;
+                for( const auto& y : cf[nfOwn[f]] ) if( !faceDead[y.first] ) ++nLive;
+                for( const auto& y : cf[nfOwn[f]] )
+                {
+                    const label g = y.first;
+                    if( g == f || faceDead[g] || !nfBoundary[g] || (*nfPatch)[g] != (*nfPatch)[f] || nLive <= 4 ) continue;
+                    const scalar af = mag(fA[f]), ag = mag(fA[g]);
+                    if( af < VSMALL || ag < VSMALL || (fA[f] & fA[g]) < uniteCos*af*ag ) continue;
+                    cands.push_back(std::make_pair(ag, g));
+                }
+                std::sort(cands.rbegin(), cands.rend());
+                if( cands.empty() )
+                {
+                    // why: no other face of the cell on the patch, or none in nearly its plane
+                    label nOther = 0; scalar bestCos = -1;
+                    for( const auto& y : cf[nfOwn[f]] )
+                        if( y.first != f && !faceDead[y.first] && nfBoundary[y.first] && (*nfPatch)[y.first] == (*nfPatch)[f] )
+                        {
+                            ++nOther;
+                            bestCos = max(bestCos, (fA[f] & fA[y.first])/max(mag(fA[f])*mag(fA[y.first]), VSMALL));
+                        }
+                    if( !nOther ) ++whyAlone; else if( bestCos < uniteCos ) ++whyAngle; else ++whyFew;
+                }
+                bool sawLoop = false, sawWorse = false, done = false;
+                for( const auto& cg : cands )
+                {
+                    const label g = cg.second;
+                    poly loop;
+                    if( !mergedLoop(g, f, loop) ) { sawLoop = true; continue; }
+                    rscore before;
+                    const rscore after = evalCombine(g, f, loop, before);
+                    if( better(before, after) ) { sawWorse = true; continue; }
+                    done = true;
+                    nf[g] = loop;
+                    polyGeometry(nf[g], P, fA[g], fC[g]);
+                    faceDead[f] = 1;
+                    touch(nfOwn[g]);
+                    ++st.combined;
+                    ++changes;              // or the round ends before the absorbed faces are dropped
+                    ++nUnited;
+                    break;
+                }
+                if( !done && !cands.empty() ) ++(sawWorse ? whyWorse : whyLoop);
+            }
+            if( sweep == 0 ) nSmallAll = smallFaces.size();
+            nUnitedAll += nUnited;
+            if( nUnited && sweep < 3 ) continue;
+            Info<< "Repair: " << nUnitedAll << " of " << nSmallAll
+                << " small boundary faces on the patches named in uniteSmallFacesOn united with a larger face of their cell"
+                << " (not united: " << whyAngle << " with no face of the cell in nearly their plane, " << whyLoop
+                << " that share no edge with one, " << whyWorse << " where the cell would score worse, " << whyFew
+                << " on a cell of four faces, " << whyAlone << " alone)" << endl;
+            break;
+            }
+        }
+
+        if( rs.uniteFacePieces )
+        {
+            // The pieces of one face first. For every internal face above
+            // target: unite it with the pieces beside it (same two cells,
+            // nearly one plane, a shared edge), one after the other, as long
+            // as the two cells' faces score no worse for it. The cells keep
+            // their shape; they are left alone for the rest of this round
+            // and judged afresh in the next.
+            label dbgPlane = 0, dbgLoop = 0, dbgWorse = 0, dbgDone = 0, dbgNone = 0;
+            for( const auto& b : bad )
+            {
+                if( b.second < 0 ) continue;
+                const label f = b.second;
+                if( faceDead[f] || nfBoundary[f] ) continue;
+                bool anyDone = false, sawPlane = false, sawLoop = false, sawWorse = false;
+                bool again = true;
+                while( again )
+                {
+                    again = false;
+                    std::vector<label> gs;
+                    for( const label v : nf[f] ) for( const label g : pFaces[v] ) gs.push_back(g);
+                    std::sort(gs.begin(), gs.end());
+                    gs.erase(std::unique(gs.begin(), gs.end()), gs.end());
+                    for( const label g : gs )
+                    {
+                        if( !combinable(f, g) )
+                        {
+                            if( g != f && !faceDead[g] && !nfBoundary[g] && nfOwn[g] == nfOwn[f] && nfNei[g] == nfNei[f] ) sawPlane = true;
+                            continue;
+                        }
+                        poly loop;
+                        if( !mergedLoop(f, g, loop) ) { sawLoop = true; continue; }
+                        rscore before;
+                        const rscore after = evalCombine(f, g, loop, before);
+                        if( better(before, after) ) { sawWorse = true; continue; }
+                        anyDone = true;
+                        nf[f] = loop;
+                        polyGeometry(nf[f], P, fA[f], fC[f]);
+                        faceDead[g] = 1;
+                        touch(nfOwn[f]);
+                        touch(nfNei[f]);
+                        ++st.combined;
+                        ++changes;              // or the round ends before the absorbed pieces are dropped
+                        again = true;
+                        break;
+                    }
+                }
+                if( anyDone ) ++dbgDone;
+                else if( sawWorse ) ++dbgWorse;
+                else if( sawLoop ) ++dbgLoop;
+                else if( sawPlane ) ++dbgPlane;
+                else ++dbgNone;
+            }
+            if( std::getenv("CFMESH_UNITE_DEBUG") )
+                Info<< "Unite pieces, round " << round << ": faces above target united with a piece " << dbgDone
+                    << "; not united: scores worse " << dbgWorse << ", loops do not join or a dropped point is used elsewhere " << dbgLoop
+                    << ", pieces not in one plane " << dbgPlane << ", no other piece " << dbgNone << endl;
+        }
+
+        for( const auto& b : bad )
+        {
+            std::vector<label> I;
+            if( b.second < 0 ) I.push_back(-1 - b.second);
+            else
+            {
+                const label f = b.second;
+                I.push_back(nfOwn[f]);
+                if( !nfBoundary[f] ) I.push_back(nfNei[f]);
+            }
+            bool skip = false;
+            for( const label c : I ) if( touched[c] ) skip = true;
+            if( skip ) continue;
+            // the neighbourhood's current score
+            scalar before = 0;
+            for( const label c : I ) before = max(before, cellScore(c));
+            if( before <= 1 ) continue;            // fixed by an earlier change
+
+            // candidates: kind 0 merge, 1 move, 2 absorb
+            struct cand { rscore before, after; int kind; std::vector<label> cells; label pt; point to; label g = -1; poly loop; std::vector<comboOp> ops; };
+            // kind 5 (to = apex): see evalSplit
+            std::vector<cand> cands;
+            // kind 3: combine the bad face with a coplanar neighbour face
+            if( b.second >= 0 && !faceDead[b.second] )
+            {
+                const label f = b.second;
+                std::vector<label> gs;
+                for( const label v : nf[f] ) for( const label g : pFaces[v] ) gs.push_back(g);
+                std::sort(gs.begin(), gs.end());
+                gs.erase(std::unique(gs.begin(), gs.end()), gs.end());
+                for( const label g : gs )
+                {
+                    if( !combinable(f, g) ) continue;
+                    cand c; c.kind = 3; c.pt = -1; c.to = Zero; c.g = g;
+                    if( !mergedLoop(f, g, c.loop) ) continue;
+                    c.after = evalCombine(f, g, c.loop, c.before);
+                    cands.push_back(c);
+                }
+            }
+            auto addMerge = [&](const std::vector<label>& S, const int kind = 0)
+            {
+                cand c; c.kind = kind; c.cells = S; c.pt = -1; c.to = Zero;
+                c.after = evalMerge(S, c.before, &c.ops);
+                cands.push_back(c);
+            };
+            if( I.size() == 2 ) addMerge(I);
+            std::vector<label> nbrs;
+            for( const label c : I )
+                for( const auto& x : cf[c] )
+                {
+                    if( nfBoundary[x.first] ) continue;
+                    const label o = other(x.first, c);
+                    if( std::find(I.begin(), I.end(), o) != I.end() || touched[o] ) continue;
+                    addMerge({c, o});
+                    if( rs.groupMerges ) nbrs.push_back(o);
+                }
+            if( rs.groupMerges )
+            {
+                std::sort(nbrs.begin(), nbrs.end());
+                nbrs.erase(std::unique(nbrs.begin(), nbrs.end()), nbrs.end());
+                if( I.size() == 2 )
+                    for( const label o : nbrs ) addMerge({I[0], I[1], o});
+                else
+                    for( size_t i = 0; i < nbrs.size(); ++i )
+                        for( size_t j = i + 1; j < nbrs.size(); ++j )
+                            addMerge({I[0], nbrs[i], nbrs[j]});
+                // agglomeration: with all neighbours across bad faces, and
+                // with every face neighbour
+                std::vector<label> star(I);
+                for( const label c : I )
+                    for( const auto& x : cf[c] )
+                        if( !nfBoundary[x.first] && faceScore(x.first) > 1 )
+                        {
+                            const label o = other(x.first, c);
+                            if( !touched[o] && std::find(star.begin(), star.end(), o) == star.end() ) star.push_back(o);
+                        }
+                if( star.size() > 3 && star.size() <= 8 ) addMerge(star);
+                std::vector<label> all(I);
+                bool ok = true;
+                for( const label c : I )
+                    for( const auto& x : cf[c] )
+                        if( !nfBoundary[x.first] )
+                        {
+                            const label o = other(x.first, c);
+                            if( touched[o] ) ok = false;
+                            if( std::find(all.begin(), all.end(), o) == all.end() ) all.push_back(o);
+                        }
+                if( ok && all.size() > star.size() && all.size() <= 12 ) addMerge(all);
+            }
+            if( rs.moves )
+            {
+                std::vector<label> pts;
+                for( const label c : I ) for( const auto& x : cf[c] ) for( const label v : nf[x.first] ) if( v < label(maxMove.size()) && maxMove[v] > 0 ) pts.push_back(v);
+                std::sort(pts.begin(), pts.end());
+                pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+                for( const label p : pts )
+                {
+                    // the point's cells must not have been changed this round
+                    bool free = true;
+                    for( const label f : pFaces[p] )
+                        if( touched[nfOwn[f]] || (!nfBoundary[f] && touched[nfNei[f]]) ) free = false;
+                    if( !free ) continue;
+                    point lap = Zero; label nn = 0;
+                    for( const label f : pFaces[p] )
+                    {
+                        const poly& pf = nf[f];
+                        for( size_t i = 0; i < pf.size(); ++i )
+                            if( pf[i] == p ) { lap += P[pf[(i + 1) % pf.size()]] + P[pf[(i + pf.size() - 1) % pf.size()]]; nn += 2; }
+                    }
+                    lap /= scalar(max(nn, label(1)));
+                    const scalar mm = maxMove[p];
+                    std::vector<vector> moves;
+                    for( const scalar sc : {0.25, 0.5, 1.0} ) moves.push_back(sc*(lap - P[p]));
+                    for( label k = 0; k < 3; ++k )
+                        for( const scalar sc : {-0.05, 0.05, -0.1, 0.1, -0.25, 0.25, -0.5, 0.5, -1.0, 1.0} ) { vector m = Zero; m[k] = sc*mm; moves.push_back(m); }
+                    const bool slide = slideNormal && mag((*slideNormal)[p]) > 0.5;
+                    if( slide )
+                    {
+                        // boundary point on a flat patch: also along the
+                        // plane's own axes
+                        const vector& n = (*slideNormal)[p];
+                        vector t1 = n ^ vector(1, 0, 0);
+                        if( mag(t1) < 0.5 ) t1 = n ^ vector(0, 1, 0);
+                        t1 /= mag(t1);
+                        const vector t2 = n ^ t1;
+                        for( const scalar sc : {-0.5, 0.5, -1.0, 1.0} ) { moves.push_back(sc*mm*t1); moves.push_back(sc*mm*t2); }
+                    }
+                    for( vector m : moves )
+                    {
+                        if( slide ) m -= ((*slideNormal)[p] & m)*(*slideNormal)[p];
+                        // within maxMove of the starting position
+                        const vector off = P[p] + m - P0[p];
+                        if( mag(off) > mm ) m = P0[p] + off*(mm/mag(off)) - P[p];
+                        if( mag(m) < 1e-6*mm ) continue;
+                        cand c; c.kind = 1; c.pt = p; c.to = P[p] + m;
+                        c.after = evalMove(p, c.to, c.before);
+                        cands.push_back(c);
+                    }
+                }
+            }
+            // a cell that fails checkMesh (inverted, skewness above 4,
+            // non-orthogonality 90 or more) may be absorbed even when it is
+            // as large as its neighbours
+            auto failsCheckMesh = [&](const label c)
+            {
+                if( VV[c] <= 0 || cellAspect(cf[c], VV[c]) > 1000 ) return true;
+                for( const auto& y : cf[c] )
+                {
+                    const label f = y.first;
+                    scalar skew = 0, angle = 0;
+                    const scalar sc = nfBoundary[f]
+                        ? boundaryScore(f, fA[f], CC[nfOwn[f]], &skew)
+                        : internalScore(f, fA[f], CC[nfOwn[f]], CC[nfNei[f]], &skew, &angle);
+                    if( sc >= INVALID || skew > 4 || angle >= 90 ) return true;
+                }
+                return false;
+            };
+            for( const label c : I )
+            {
+                // a cell that is only small (its faces and shape pass) is
+                // merged or left alone, never absorbed: absorbing moves the
+                // wall in by the size of the cell (pipe test, 2026-11-21:
+                // worst wall point 0.001 -> 0.057 off the cylinder)
+                if( rs.minVolumeFraction > 0 && cellRef && VV[c] > 0 && cf[c].size() >= 4 )
+                {
+                    scalar sNoSmall = aspectScore(cf[c], VV[c]);
+                    for( const auto& y : cf[c] ) sNoSmall = max(sNoSmall, faceScore(y.first));
+                    if( sNoSmall <= 1 ) continue;
+                }
+                cand x; x.kind = 2; x.cells = {c}; x.pt = -1; x.to = Zero;
+                x.after = evalAbsorb(c, failsCheckMesh(c) ? rs.absorbInvalidFraction : rs.absorbFraction, x.before);
+                cands.push_back(x);
+            }
+            // kind 4, chain merge: when nothing local passes, merge along the
+            // largest faces (up a boundary-layer stack) until the merged
+            // cell passes. Thin wall strips on flat layer cells are skewed by
+            // their angle alone; only a thicker cell with the strips combined
+            // into one face cures them.
+            {
+                bool anyPass = false;
+                for( const cand& x : cands ) if( x.kind != 2 && x.after.pass() ) anyPass = true;
+                if( !anyPass && rs.groupMerges )
+                {
+                    std::vector<label> S(I);
+                    for( label step = 0; step < 24; ++step )
+                    {
+                        std::map<label, scalar> shared;
+                        bool blocked = false;
+                        for( const label c : S )
+                            for( const auto& x : cf[c] )
+                            {
+                                if( nfBoundary[x.first] ) continue;
+                                const label o = other(x.first, c);
+                                if( std::find(S.begin(), S.end(), o) != S.end() ) continue;
+                                if( touched[o] ) { blocked = true; continue; }
+                                shared[o] += mag(fA[x.first]);
+                            }
+                        label bestO = -1; scalar bestA = 0;
+                        for( const auto& kv : shared ) if( kv.second > bestA ) { bestA = kv.second; bestO = kv.first; }
+                        if( bestO < 0 ) break;
+                        S.push_back(bestO);
+                        if( S.size() < 3 ) continue;            // pairs were tried above
+                        cand c; c.kind = 4; c.cells = S; c.pt = -1; c.to = Zero;
+                        c.after = evalMerge(S, c.before, &c.ops);
+                        if( c.after.pass() ) { cands.push_back(c); anyPass = true; break; }
+                        (void)blocked;
+                    }
+                }
+                // the same along the wall: a small wall face on a large cell
+                // (its centre far to the side) grows by merging the cells
+                // whose wall faces continue it on the same patch, in nearly
+                // the same plane, until the combined face is large enough
+                if( !anyPass && rs.groupMerges && b.second >= 0 && nfBoundary[b.second] )
+                {
+                    const label f0 = b.second;
+                    const vector n0 = fA[f0]/max(mag(fA[f0]), VSMALL);
+                    std::vector<label> S(I), R{f0};
+                    for( label step = 0; step < 24; ++step )
+                    {
+                        label bestG = -1; scalar bestA = 0;
+                        for( const label r : R )
+                            for( const label v : nf[r] )
+                                for( const label g : pFaces[v] )
+                                {
+                                    if( !nfBoundary[g] || faceDead[g] ) continue;
+                                    if( nfPatch && (*nfPatch)[g] != (*nfPatch)[f0] ) continue;
+                                    const label o = nfOwn[g];
+                                    if( touched[o] || std::find(S.begin(), S.end(), o) != S.end() ) continue;
+                                    const scalar ag = mag(fA[g]);
+                                    if( ag <= bestA || (fA[g] & n0) < combineCos*ag ) continue;
+                                    // shares an edge with r, and its cell a face with the merged cell
+                                    label nCommon = 0;
+                                    for( const label w : nf[g] ) if( std::find(nf[r].begin(), nf[r].end(), w) != nf[r].end() ) ++nCommon;
+                                    if( nCommon < 2 ) continue;
+                                    bool faceNeighbour = false;
+                                    for( const auto& x : cf[o] )
+                                        if( !nfBoundary[x.first] && std::find(S.begin(), S.end(), other(x.first, o)) != S.end() )
+                                            faceNeighbour = true;
+                                    if( !faceNeighbour ) continue;
+                                    bestA = ag; bestG = g;
+                                }
+                        if( bestG < 0 ) break;
+                        S.push_back(nfOwn[bestG]);
+                        R.push_back(bestG);
+                        cand c; c.kind = 4; c.cells = S; c.pt = -1; c.to = Zero;
+                        c.after = evalMerge(S, c.before, &c.ops);
+                        if( c.after.pass() ) { cands.push_back(c); break; }
+                    }
+                }
+            }
+            // kind 5, pyramid split of the cell behind a bad wall face
+            if( rs.groupMerges && b.second >= 0 && nfBoundary[b.second] && !faceDead[b.second] )
+            {
+                bool anyPass = false;
+                for( const cand& x : cands ) if( x.kind != 2 && x.after.pass() ) anyPass = true;
+                if( !anyPass )
+                {
+                    // apex straight behind the face (a flat pyramid keeps
+                    // the old centre on the right side of every triangle),
+                    // optionally leaning towards the old centre; the best
+                    // of a few heights is offered
+                    const label f = b.second;
+                    const scalar size = std::sqrt(mag(fA[f]));
+                    const vector inward = -fA[f]/max(mag(fA[f]), VSMALL);
+                    const vector toCentre = CC[nfOwn[f]] - fC[f];
+                    cand bestC; bool have = false;
+                    for( const scalar lean : {0.0, 0.1, 0.25} )
+                        for( const scalar h : {0.5, 0.35, 0.25, 0.15, 0.08, 0.04} )
+                        {
+                            cand c; c.kind = 5; c.cells = {nfOwn[f]}; c.pt = -1;
+                            c.to = fC[f] + h*size*inward + lean*h*toCentre;
+                            c.after = evalSplit(f, c.to, c.before);
+                            if( !have || c.after.nInv < bestC.after.nInv
+                             || (c.after.nInv == bestC.after.nInv && c.after.mx < bestC.after.mx) )
+                            { bestC = c; have = true; }
+                        }
+                    if( have ) cands.push_back(bestC);
+                }
+            }
+            // a change that brings its region within the targets (combining
+            // faces, merges, moves, chain merges, a pyramid split, then
+            // absorbing), else the largest improvement
+            const cand* best = nullptr;
+            for( const int kind : {3, 0, 1, 4, 5, 2} )
+                for( const cand& x : cands )
+                    if( !best )
+                    if( x.kind == kind && x.after.pass() ) best = &x;
+            if( !best )
+            {
+                scalar bestGain = 0;
+                for( const cand& x : cands )
+                {
+                    if( !better(x.after, x.before) ) continue;
+                    const scalar gain = x.before.value(INVALID) - x.after.value(INVALID);
+                    if( !best || gain > bestGain ) { best = &x; bestGain = gain; }
+                }
+            }
+            if( !best && unresolved.size() < 12 )
+            {
+                scalar bk[6] = {GREAT, GREAT, GREAT, GREAT, GREAT, GREAT};
+                for( const cand& x : cands ) bk[x.kind] = min(bk[x.kind], x.after.value(INVALID) - x.before.value(INVALID));
+                OStringStream os;
+                os  << (b.second < 0 ? "cell" : (nfBoundary[b.second] ? "wall face" : "face"))
+                    << " score " << before << ", cells";
+                for( const label c : I )
+                {
+                    label nb = 0, nw = 0;
+                    for( const auto& y : cf[c] ) (nfBoundary[y.first] ? nw : nb)++;
+                    os  << " [vol " << VV[c] << " (" << VV[c]/max(largestNeighbourVol(c), VSMALL)
+                        << " of largest neighbour), " << nb << " internal + " << nw << " wall faces, centre "
+                        << CC[c] << "]";
+                }
+                os  << "; best change (after - before) merge " << bk[0] << ", move " << bk[1] << ", absorb " << bk[2]
+                    << ", combine faces " << bk[3] << ", chain merge " << bk[4] << ", pyramid split " << bk[5];
+                unresolved.push_back(os.str());
+            }
+            if( !best )
+            {
+                // last resort for an inverted tiny cell: drop it
+                for( const label c : I )
+                    if( cellScore(c) >= INVALID && (VV[c] <= 0 || VV[c] < rs.dropFraction*largestNeighbourVol(c)) )
+                    {
+                        bool onWall = false;
+                        for( const auto& y : cf[c] ) if( nfBoundary[y.first] && absorbable(y.first) ) onWall = true;
+                        if( !onWall || !wallStaysClosed(c) ) continue;
+                        removeCell(c); noteRemoved(c); touch(c); ++st.dropped; ++changes;
+                        break;
+                    }
+                continue;
+            }
+            if( best->kind == 0 || best->kind == 4 )
+            {
+                for( const label c : best->cells ) { into[c] = best->cells[0]; touch(c); }
+                for( const comboOp& op : best->ops )
+                {
+                    nf[op.keep] = op.loop;
+                    polyGeometry(nf[op.keep], P, fA[op.keep], fC[op.keep]);
+                    for( const label g : op.dead ) faceDead[g] = 1;
+                    ++st.combined;
+                }
+                ++(best->kind == 4 ? st.chainMerges : best->cells.size() == 2 ? st.merges : st.groupMerges);
+                st.mergedCells += best->cells.size() - 1;
+            }
+            else if( best->kind == 1 ) { applyMove(best->pt, best->to); ++st.moves; }
+            else if( best->kind == 5 )
+            {
+                splits.push_back({b.second, best->to});      // applied after the round
+                touch(nfOwn[b.second]);
+                ++st.splits;
+            }
+            else if( best->kind == 3 )
+            {
+                const label f = b.second;
+                nf[f] = best->loop;
+                polyGeometry(nf[f], P, fA[f], fC[f]);
+                faceDead[best->g] = 1;
+                touch(nfOwn[f]);
+                if( !nfBoundary[f] ) touch(nfNei[f]);
+                ++st.combined;
+            }
+            else
+            {
+                const label c = best->cells[0];
+                if( !rs.columnDepth.empty() && nfPatch )
+                {
+                    scalar limit = 0;
+                    const scalar depth = pitDepthOf(c, limit);
+                    if( limit > 0 )
+                    {
+                        pitDepth.resize(P.size(), 0);
+                        for( const auto& y : cf[c] )
+                            for( const label v : nf[y.first] ) pitDepth[v] = max(pitDepth[v], depth);
+                    }
+                }
+                if( std::getenv("CFMESH_ABSORB_DEBUG") )
+                {
+                    label nb = 0, nw = 0; scalar aw = 0, at = 0, worstSkew = 0, worstAngle = 0; label nInv = 0;
+                    for( const auto& y : cf[c] )
+                    {
+                        const label f = y.first;
+                        (nfBoundary[f] ? nw : nb)++;
+                        at += mag(fA[f]); if( nfBoundary[f] ) aw += mag(fA[f]);
+                        scalar skew = 0, angle = 0;
+                        const scalar sc = nfBoundary[f]
+                            ? boundaryScore(f, fA[f], CC[nfOwn[f]], &skew)
+                            : internalScore(f, fA[f], CC[nfOwn[f]], CC[nfNei[f]], &skew, &angle);
+                        if( sc >= INVALID ) ++nInv;
+                        worstSkew = max(worstSkew, skew); worstAngle = max(worstAngle, angle);
+                    }
+                    scalar bk[6] = {GREAT, GREAT, GREAT, GREAT, GREAT, GREAT};
+                    for( const cand& x : cands ) bk[x.kind] = min(bk[x.kind], x.after.value(INVALID));
+                    Info<< "ABSORB round " << round << " cell at " << CC[c] << " vol " << VV[c] << " size " << std::cbrt(max(VV[c], scalar(0)))
+                        << " of largest neighbour " << VV[c]/max(largestNeighbourVol(c), VSMALL)
+                        << "; faces " << nb << " internal + " << nw << " wall, wall share of area " << aw/max(at, VSMALL)
+                        << "; invalid faces " << nInv << ", worst skew " << worstSkew << ", worst angle " << worstAngle
+                        << "; score before " << best->before.value(INVALID) << "; best after: merge " << bk[0] << " move " << bk[1]
+                        << " absorb " << bk[2] << " combine " << bk[3] << " chain " << bk[4] << " split " << bk[5] << endl;
+                }
+                removeCell(c); touch(c); ++st.absorbed;
+                const scalar size = std::cbrt(max(VV[c], scalar(0)));
+                st.maxAbsorbedSize = max(st.maxAbsorbedSize, size);
+                if( st.absorbed <= 40 )
+                    st.absorbedAt.push_back(std::make_pair(CC[c], size));
+                noteRemoved(c);
+            }
+            ++changes;
+        }
+        if( !changes ) break;
+        rebuild = false;
+        // pyramid splits: a new point, a new cell and its side triangles
+        // (owner: the old cell, the lower label; outward from it)
+        for( const splitOp& op : splits )
+        {
+            rebuild = true;
+            const label f = op.face, c = nfOwn[f];
+            const label X = P.size();
+            P.push_back(op.apex);
+            const label cNew = nCells++;
+            into.push_back(cNew); dropCell.push_back(0);
+            if( cellRef ) cellRef->push_back(0);        // made on purpose: never "too small"
+            if( cellTag ) cellTag->push_back(-1);
+            if( nfPatch ) cellPatch.push_back(-1);
+            const poly L = nf[f];
+            for( size_t i = 0; i < L.size(); ++i )
+            {
+                // stored pointing from the old cell into the pyramid: the
+                // wall face's own order a -> b, then the apex (see evalSplit)
+                poly tri{L[i], L[(i + 1) % L.size()], X};
+                nf.push_back(tri); nfOwn.push_back(c); nfNei.push_back(cNew); nfBoundary.push_back(0);
+                if( nfPatch ) nfPatch->push_back(-1);
+                if( faceTag ) faceTag->push_back(-1);
+                faceDead.push_back(0);
+            }
+            nfOwn[f] = cNew;
+        }
+        // combined faces: drop the absorbed ones
+        if( std::find(faceDead.begin(), faceDead.end(), 1) != faceDead.end() )
+        {
+            rebuild = true;
+            label k = 0;
+            for( label f = 0; f < label(nf.size()); ++f )
+            {
+                if( faceDead[f] ) continue;
+                if( k != f )
+                {
+                    nf[k].swap(nf[f]); nfOwn[k] = nfOwn[f]; nfNei[k] = nfNei[f]; nfBoundary[k] = nfBoundary[f];
+                    if( nfPatch ) (*nfPatch)[k] = (*nfPatch)[f];
+                    if( faceTag ) (*faceTag)[k] = (*faceTag)[f];
+                }
+                ++k;
+            }
+            nf.resize(k); nfOwn.resize(k); nfNei.resize(k); nfBoundary.resize(k);
+            if( nfPatch ) nfPatch->resize(k);
+            if( faceTag ) faceTag->resize(k);
+        }
+        // apply merges and removals
+        bool topo = false;
+        for( label c = 0; c < nCells; ++c ) if( into[c] != c || dropCell[c] ) topo = true;
+        if( topo )
+        {
+            rebuild = true;
+            std::vector<label> newId(nCells, -1);
+            label n = 0;
+            for( label c = 0; c < nCells; ++c ) if( into[c] == c && !dropCell[c] ) newId[c] = n++;
+            for( label c = 0; c < nCells; ++c ) if( into[c] != c ) newId[c] = newId[into[c]];
+            if( cellTag )
+                for( label c = 0; c < nCells; ++c ) if( into[c] != c || dropCell[c] ) (*cellTag)[c] = -1;
+            st.isolated += remapCells(nf, nfOwn, nfNei, nfBoundary, nCells, newId, n, nfPatch, nfPatch ? &cellPatch : nullptr, cellRef, faceTag, cellTag);
+        }
+    }
+
+    for( const std::string& u : unresolved ) Info<< "Repair: unresolved " << u.c_str() << endl;
+    if( mode == 1 ) return;
+
+    // what is left
+    {
+        const label nF = nf.size();
+        cf.assign(nCells, {});
+        for( label f = 0; f < nF; ++f )
+        {
+            cf[nfOwn[f]].push_back({f, true});
+            if( !nfBoundary[f] ) cf[nfNei[f]].push_back({f, false});
+        }
+        fA.resize(nF); fC.resize(nF);
+        for( label f = 0; f < nF; ++f ) polyGeometry(nf[f], P, fA[f], fC[f]);
+        CC.resize(nCells); VV.resize(nCells);
+        // last check: a cell of fewer than four faces is illegal for
+        // checkMesh whatever its shape. No repair step should leave one;
+        // if one does, say so and where.
+        label nFewFaces = 0;
+        std::vector<point> fewFacesAt;
+        for( label c = 0; c < nCells; ++c )
+        {
+            cellGeom(cf[c], CC[c], VV[c]);
+            const scalar a = cellAspect(cf[c], VV[c]);
+            st.maxAspect = max(st.maxAspect, a);
+            if( a > 1000 ) { ++st.badAspect; ++st.failCheckMesh; }
+            if( cf[c].size() > 0 && cf[c].size() < 4 )
+            {
+                ++nFewFaces; ++st.failCheckMesh;
+                if( fewFacesAt.size() < 10 ) fewFacesAt.push_back(CC[c]);
+            }
+        }
+        // small cells left: under a tenth of the largest neighbour (what an
+        // explicit solver's time step feels), and under the asked fraction
+        {
+            label nTenth = 0, nAsked = 0;
+            scalar worst = GREAT;
+            for( label c = 0; c < nCells; ++c )
+            {
+                if( VV[c] <= 0 ) continue;
+                scalar v = 0;
+                for( const auto& x : cf[c] ) if( !nfBoundary[x.first] ) v = max(v, VV[other(x.first, c)]);
+                if( v <= 0 ) continue;
+                const scalar ratio = VV[c]/v;
+                worst = min(worst, ratio);
+                if( ratio < 0.1 ) ++nTenth;
+                if
+                (
+                    rs.minVolumeFraction > 0 && cellRef && c < label(cellRef->size())
+                 && VV[c] < rs.minVolumeFraction*(*cellRef)[c]
+                ) ++nAsked;
+            }
+            Info<< "Cut cells: small cells: " << nTenth << " under a tenth of their largest neighbour's volume"
+                << " (smallest " << worst << ")";
+            if( rs.minVolumeFraction > 0 && cellRef )
+                Info<< "; " << nAsked << " under the asked " << rs.minVolumeFraction << " of their grid cell";
+            Info<< endl;
+        }
+        if( nFewFaces )
+        {
+            Info<< "Cut cells: WARNING: " << nFewFaces << " cells with fewer than four faces after the repair"
+                << " (checkMesh: illegal cells). At:";
+            for( const point& x : fewFacesAt ) Info<< ' ' << x;
+            Info<< endl;
+        }
+        // and no cell may be open: the area vectors of its faces, each seen
+        // from the cell, must add up to nothing. A face stored the wrong way
+        // round is the only way to break that; no step should, and if one
+        // does it is said here, with the place, and counted as a failure.
+        {
+            label nOpen = 0;
+            std::vector<point> openAt;
+            for( label c = 0; c < nCells; ++c )
+            {
+                vector sum = Zero; scalar sumMag = 0;
+                for( const auto& x : cf[c] )
+                {
+                    sum += x.second ? fA[x.first] : vector(-fA[x.first]);
+                    sumMag += mag(fA[x.first]);
+                }
+                if( sumMag > VSMALL && mag(sum) > 1e-6*sumMag )
+                {
+                    ++nOpen; ++st.failCheckMesh;
+                    if( openAt.size() < 10 ) openAt.push_back(CC[c]);
+                }
+            }
+            if( nOpen )
+            {
+                Info<< "Cut cells: WARNING: " << nOpen << " open cells after the repair"
+                    << " (checkMesh: open cells; the mesh is not usable). At:";
+                for( const point& x : openAt ) Info<< ' ' << x;
+                Info<< endl;
+            }
+        }
+        for( label f = 0; f < nF; ++f )
+        {
+            scalar skew = 0, angle = 0;
+            if( nfBoundary[f] )
+            {
+                const scalar s = boundaryScore(f, fA[f], CC[nfOwn[f]], &skew);
+                if( s >= INVALID ) { ++st.badPyr; ++st.failCheckMesh; continue; }
+                st.maxSkew = max(st.maxSkew, skew);
+                if( s > 1 ) ++st.badWall;
+                if( skew > 4 ) ++st.failCheckMesh;
+            }
+            else
+            {
+                const scalar s = internalScore(f, fA[f], CC[nfOwn[f]], CC[nfNei[f]], &skew, &angle);
+                if( s >= INVALID ) { ++st.badInternal; ++st.badPyr; ++st.failCheckMesh; continue; }
+                st.maxSkew = max(st.maxSkew, skew);
+                st.maxOrtho = max(st.maxOrtho, angle);
+                if( s > 1 ) ++st.badInternal;
+                if( skew > rs.maxSkew ) ++st.badSkew;
+                if( angle > rs.maxNonOrtho ) ++st.badOrtho;
+                if( skew > 4 || angle >= 90 ) ++st.failCheckMesh;
+            }
+        }
+    }
+}
+
+//- repairCutMesh, run on the part of the mesh that needs it.
+//  The repair works in rounds, and every round rebuilt the addressing and the
+//  geometry of the whole mesh and renumbered it: on a sphere of 1.9 million
+//  cells 17 of the 20 seconds, to change 130 cells. Here the cells round the
+//  faces and cells above the targets are taken out (a few rings of cells
+//  that may change, and one more ring that is only there as their
+//  neighbours), repaired as a mesh of their own, and put back. The labels
+//  keep their order both ways, so every choice comes out as it would on the
+//  whole mesh. If a change reaches the outer two rings, that is not certain
+//  any more: the part is taken larger once, and failing that the whole mesh
+//  is repaired as before. CFMESH_REPAIR_WHOLE in the environment switches
+//  this off.
+void repairCutMeshLocal
+(
+    std::vector<point>& P,
+    std::vector<poly>& nf, std::vector<label>& nfOwn, std::vector<label>& nfNei,
+    std::vector<char>& nfBoundary, label& nCells,
+    const std::vector<scalar>& maxMove,
+    const cutCellMesher::repairSettings& rs,
+    repairStats& st,
+    std::vector<label>* nfPatch = nullptr,
+    const std::vector<vector>* slideNormal = nullptr,
+    const std::vector<char>* wallPatch = nullptr,
+    std::vector<scalar>* cellRef = nullptr
+)
+{
+    auto whole = [&]()
+    {
+        repairCutMesh(P, nf, nfOwn, nfNei, nfBoundary, nCells, maxMove, rs, st, nfPatch, slideNormal, wallPatch, cellRef);
+    };
+    const label nC0 = nCells;
+    const label nF0 = nf.size();
+    const label nP0 = P.size();
+    if( nC0 < 100000 || getenv("CFMESH_REPAIR_WHOLE") ) { whole(); return; }
+
+    // the cells of what is above the targets; if there is nothing, that
+    // call has done all there is to do, the closing statistics included
+    std::vector<label> seed;
+    {
+        repairStats probe;
+        repairCutMesh(P, nf, nfOwn, nfNei, nfBoundary, nCells, maxMove, rs, probe, nfPatch, slideNormal, wallPatch, cellRef,
+                      nullptr, nullptr, nullptr, &seed);
+        if( seed.empty() ) { st = probe; return; }
+    }
+    if( label(seed.size()) > nC0/20 ) { whole(); return; }
+
+    for( label attempt = 0; attempt < 2; ++attempt )
+    {
+        scopeTimer attemptTimer_(attempt == 0 ? "cut-cell repair: on a part of the mesh" : "cut-cell repair: on a larger part");
+        // cells that may change: rings 0 .. R (0: the cells above the
+        // targets); ring R + 1 is there as neighbours only
+        const label R = attempt == 0 ? 5 : 12;
+        std::vector<label> ring(nC0, -1);
+        for( const label c : seed ) ring[c] = 0;
+        for( label k = 1; k <= R + 1; ++k )
+        {
+            std::vector<label> add;
+            for( label f = 0; f < nF0; ++f )
+            {
+                if( nfBoundary[f] ) continue;
+                const label a = nfOwn[f], b = nfNei[f];
+                if( ring[a] == k - 1 && ring[b] < 0 ) add.push_back(b);
+                else if( ring[b] == k - 1 && ring[a] < 0 ) add.push_back(a);
+            }
+            for( const label c : add ) if( ring[c] < 0 ) ring[c] = k;
+        }
+        std::vector<label> subCell, subId(nC0, -1);
+        for( label c = 0; c < nC0; ++c ) if( ring[c] >= 0 ) { subId[c] = subCell.size(); subCell.push_back(c); }
+        const label nS = subCell.size();
+        if( nS > nC0/3 ) break;
+
+        // its faces and points, in their order. A face with one cell
+        // outside the part stands in as a boundary face of the other (which
+        // is in the neighbours' ring): it gives that cell its shape.
+        std::vector<label> pId(nP0, -1), subPoint;
+        std::vector<char> inSub(nF0, 0);              // 1: a face of the part, 2: a stand-in
+        for( label f = 0; f < nF0; ++f )
+        {
+            const label a = subId[nfOwn[f]], b = nfBoundary[f] ? label(-1) : subId[nfNei[f]];
+            if( a < 0 && b < 0 ) continue;
+            inSub[f] = (nfBoundary[f] || (a >= 0 && b >= 0)) ? 1 : 2;
+            for( const label v : nf[f] ) pId[v] = 0;
+        }
+        for( label v = 0; v < nP0; ++v ) if( pId[v] == 0 ) { pId[v] = subPoint.size(); subPoint.push_back(v); }
+        const label nSP = subPoint.size();
+        std::vector<point> Ps(nSP);
+        std::vector<scalar> maxMoveS(nSP, 0);
+        std::vector<vector> slideS(slideNormal ? nSP : 0, vector::zero);
+        for( label i = 0; i < nSP; ++i )
+        {
+            const label v = subPoint[i];
+            Ps[i] = P[v];
+            if( v < label(maxMove.size()) ) maxMoveS[i] = maxMove[v];
+            if( slideNormal && v < label(slideNormal->size()) ) slideS[i] = (*slideNormal)[v];
+        }
+        const std::vector<point> Ps0(Ps);
+        std::vector<poly> sf; std::vector<label> sOwn, sNei, sPatch, sTag; std::vector<char> sBnd;
+        for( label f = 0; f < nF0; ++f )
+        {
+            if( !inSub[f] ) continue;
+            poly q(nf[f].size());
+            for( size_t i = 0; i < q.size(); ++i ) q[i] = pId[nf[f][i]];
+            const label a = subId[nfOwn[f]], b = nfBoundary[f] ? label(-1) : subId[nfNei[f]];
+            if( inSub[f] == 1 )
+            {
+                sOwn.push_back(a); sNei.push_back(b); sBnd.push_back(nfBoundary[f]);
+                sPatch.push_back(nfPatch ? (*nfPatch)[f] : label(-1));
+                sTag.push_back(f);
+            }
+            else
+            {
+                if( a < 0 ) std::reverse(q.begin(), q.end());
+                sOwn.push_back(a < 0 ? b : a); sNei.push_back(-1); sBnd.push_back(1);
+                sPatch.push_back(-1);
+                sTag.push_back(-2);
+            }
+            sf.push_back(q);
+        }
+        // as it is now, for the check afterwards
+        const std::vector<poly> sf0(sf);
+        const std::vector<label> sOwn0(sOwn), sNei0(sNei), sTag0(sTag);
+        std::vector<scalar> refS(cellRef ? nS : 0, 0);
+        if( cellRef ) for( label k = 0; k < nS; ++k ) if( subCell[k] < label(cellRef->size()) ) refS[k] = (*cellRef)[subCell[k]];
+        std::vector<label> cTag(nS);
+        std::iota(cTag.begin(), cTag.end(), 0);
+        std::vector<char> frozen(nS, 0);
+        for( label k = 0; k < nS; ++k ) frozen[k] = ring[subCell[k]] == R + 1;
+
+        label nSub = nS;
+        repairStats stS;
+        repairCutMesh(Ps, sf, sOwn, sNei, sBnd, nSub, maxMoveS, rs, stS, nfPatch ? &sPatch : nullptr,
+                      slideNormal ? &slideS : nullptr, wallPatch, cellRef ? &refS : nullptr,
+                      &sTag, &cTag, &frozen, nullptr, 1);
+
+        // nothing may have changed in the outer two rings and the
+        // neighbours' ring: every such cell still there, with its faces as
+        // they were and its points where they were
+        std::vector<label> nowCell(nS, -1);
+        for( label k = 0; k < nSub; ++k ) if( cTag[k] >= 0 ) nowCell[cTag[k]] = k;
+        auto guard = [&](const label s) { return s >= 0 && ring[subCell[s]] >= R - 1; };
+        bool ok = true;
+        for( label k = 0; k < nS && ok; ++k ) if( guard(k) && nowCell[k] < 0 ) ok = false;
+        std::vector<label> nowFace(nF0, -1);
+        for( size_t k = 0; k < sf.size(); ++k ) if( sTag[k] >= 0 ) nowFace[sTag[k]] = k;
+        std::vector<char> guardPoint(nSP, 0);
+        for( size_t j = 0; j < sf0.size() && ok; ++j )
+        {
+            if( !guard(sOwn0[j]) && !guard(sNei0[j]) ) continue;
+            for( const label v : sf0[j] ) guardPoint[v] = 1;
+            if( sTag0[j] < 0 ) continue;                 // a stand-in
+            const label k = nowFace[sTag0[j]];
+            if( k < 0 || sf[k] != sf0[j] || cTag[sOwn[k]] != sOwn0[j]
+             || (sNei0[j] < 0) != (sNei[k] < 0) || (sNei0[j] >= 0 && cTag[sNei[k]] != sNei0[j]) ) ok = false;
+        }
+        for( size_t k = 0; k < sf.size() && ok; ++k )
+            if( sTag[k] == -1 && (guard(cTag[sOwn[k]]) || (sNei[k] >= 0 && guard(cTag[sNei[k]]))) ) ok = false;
+        for( label i = 0; i < nSP && ok; ++i ) if( guardPoint[i] && Ps[i] != Ps0[i] ) ok = false;
+        if( !ok )
+        {
+            Info<< "Repair: a change reached the edge of the part taken out (" << nS << " of " << nC0
+                << " cells, " << R << " rings); " << (attempt == 0 ? "taking a larger part" : "repairing the whole mesh") << endl;
+            continue;
+        }
+
+        // ---- put it back
+        // cells: those that are still there keep their order; new ones follow
+        std::vector<label> newId(nC0, -1);
+        label n = 0;
+        for( label c = 0; c < nC0; ++c )
+            if( subId[c] < 0 || nowCell[subId[c]] >= 0 ) newId[c] = n++;
+        std::vector<label> gid(nSub, -1);               // cell of the part -> cell of the whole mesh
+        for( label k = 0; k < nSub; ++k ) gid[k] = cTag[k] >= 0 ? newId[subCell[cTag[k]]] : n++;
+        if( cellRef )
+        {
+            std::vector<scalar> r2(n, 0);
+            for( label c = 0; c < nC0 && c < label(cellRef->size()); ++c ) if( newId[c] >= 0 ) r2[newId[c]] = (*cellRef)[c];
+            for( label k = 0; k < nSub; ++k ) r2[gid[k]] = refS[k];
+            cellRef->swap(r2);
+        }
+        // points: moved ones, and new ones at the end
+        std::vector<label> gp(Ps.size());
+        for( size_t i = 0; i < Ps.size(); ++i )
+        {
+            if( label(i) < nSP ) { gp[i] = subPoint[i]; P[gp[i]] = Ps[i]; }
+            else { gp[i] = P.size(); P.push_back(Ps[i]); }
+        }
+        // faces: the others as they were, the part's as they are now, new ones at the end
+        std::vector<poly> nf2; std::vector<label> o2, n2, p2; std::vector<char> b2;
+        nf2.reserve(nF0); o2.reserve(nF0); n2.reserve(nF0); b2.reserve(nF0);
+        auto putSub = [&](const size_t k)
+        {
+            poly q(sf[k].size());
+            for( size_t i = 0; i < q.size(); ++i ) q[i] = gp[sf[k][i]];
+            nf2.push_back(q);
+            o2.push_back(gid[sOwn[k]]);
+            n2.push_back(sBnd[k] ? label(-1) : gid[sNei[k]]);
+            b2.push_back(sBnd[k]);
+            if( nfPatch ) p2.push_back(sPatch[k]);
+        };
+        for( label f = 0; f < nF0; ++f )
+        {
+            if( inSub[f] == 1 )
+            {
+                if( nowFace[f] >= 0 ) putSub(nowFace[f]);
+                continue;
+            }
+            nf2.push_back(std::move(nf[f]));
+            o2.push_back(newId[nfOwn[f]]);
+            n2.push_back(nfBoundary[f] ? label(-1) : newId[nfNei[f]]);
+            b2.push_back(nfBoundary[f]);
+            if( nfPatch ) p2.push_back((*nfPatch)[f]);
+        }
+        for( size_t k = 0; k < sf.size(); ++k ) if( sTag[k] == -1 ) putSub(k);
+        nf.swap(nf2); nfOwn.swap(o2); nfNei.swap(n2); nfBoundary.swap(b2);
+        if( nfPatch ) nfPatch->swap(p2);
+        nCells = n;
+
+        Info<< "Repair: done on " << nS << " of " << nC0 << " cells, round " << label(seed.size())
+            << " cells of faces and cells above the targets" << endl;
+        // what was done, and the closing statistics of the whole mesh
+        st = stS;
+        repairCutMesh(P, nf, nfOwn, nfNei, nfBoundary, nCells, maxMove, rs, st, nfPatch, slideNormal, wallPatch, cellRef,
+                      nullptr, nullptr, nullptr, nullptr, 2);
+        return;
+    }
+    whole();
+}

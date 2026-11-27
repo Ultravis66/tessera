@@ -1,0 +1,524 @@
+/*---------------------------------------------------------------------------*\
+    cutCellMesher: clip the cartesian mesh by the surface (see cutCellMesher.H)
+
+    cut() at the end of this file calls the stages in order; each stage is a
+    member function in its own file, included below (cutSurfaceData.H,
+    cutDistanceField.H, cutClipCells.H, cutLinePoints.H, cutFaceSplits.H,
+    cutCloseCells.H, cutEdgeCells.H, cutPlanesAndRepair.H, cutLayerFans.H,
+    cutLayerColumns.H), and the data they hand on are the structs of
+    cutCellStages.H: surfaceData (the surface and the queries on it), gridData
+    (the grid being cut and its distance field), cutMeshData (the new mesh),
+    cutLineData (the points put into the cut lines) and layerFanData.
+\*---------------------------------------------------------------------------*/
+
+#include <fstream>
+#include "cutCellMesher.H"
+#include "meshOctree.H"
+#include "triSurf.H"
+#include "polyMeshGenModifier.H"
+#include "polyMeshGenAddressing.H"
+#include "threadBudget.H"
+#include "scopeTimer.H"
+#include "OStringStream.H"
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <string>
+#include <map>
+#include <numeric>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace Foam
+{
+
+namespace
+{
+
+#include "cutCellGeometry.H"
+
+#include "cutCellRepair.H"
+
+#include "cutCellWriteMesh.H"
+
+} // End anonymous namespace
+
+
+void cutCellMesher::assignPatches(polyMeshGen& mesh, const meshOctree& octree)
+{
+    const triSurf& surf = octree.surface();
+    const label nInt = mesh.nInternalFaces();
+    const faceListPMG& faces = mesh.faces();
+    const labelList& own = mesh.owner();
+    const pointFieldPMG& pts = mesh.points();
+    const label nBnd = faces.size() - nInt;
+    std::vector<point> P(pts.begin(), pts.end());
+    std::vector<label> patchOf(nBnd, 0);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 256)
+    # endif
+    for( label k = 0; k < nBnd; ++k )
+    {
+        const face& f = faces[nInt + k];
+        poly pf(f.begin(), f.end());
+        vector a; point ctr;
+        polyGeometry(pf, P, a, ctr);
+        point nr; scalar d2; label tri, region;
+        octree.findNearestSurfacePoint(nr, d2, tri, region, ctr);
+        // (not found: region stays -1; the triangle label does not go negative)
+        patchOf[k] = region >= 0 ? region : 0;
+    }
+    wordList patchNames(surf.patches().size());
+    forAll(surf.patches(), pI) patchNames[pI] = surf.patches()[pI].name();
+    VRWGraph bFaces;
+    labelLongList bOwner, bPatch;
+    for( label k = 0; k < nBnd; ++k )
+    {
+        labelLongList row;
+        forAll(faces[nInt + k], i) row.append(faces[nInt + k][i]);
+        bFaces.appendList(row);
+        bOwner.append(own[nInt + k]);
+        bPatch.append(patchOf[k]);
+    }
+    polyMeshGenModifier(mesh).replaceBoundary(patchNames, bFaces, bOwner, bPatch);
+    polyMeshGenModifier(mesh).clearAll();
+}
+
+
+bool cutCellMesher::enabled(const dictionary& meshDict)
+{
+    if( offsetLayers(meshDict) ) return true;
+    if( !meshDict.isDict("cutCell") ) return false;
+    const dictionary& cutDict = meshDict.subDict("cutCell");
+    return cutDict.lookupOrDefault<bool>("enabled", false);
+}
+
+
+bool cutCellMesher::offsetLayers(const dictionary& meshDict)
+{
+    if( !meshDict.isDict("boundaryLayers") ) return false;
+    const dictionary& bl = meshDict.subDict("boundaryLayers");
+    return bl.lookupOrDefault<word>("boundaryLayerArchitecture", "legacyEnhanced") == "offsetLayers";
+}
+
+
+scalar cutCellMesher::layerSpec::total() const
+{
+    if( n <= 0 || first <= 0 ) return 0;
+    return mag(ratio - 1) < 1e-9 ? n*first : first*(std::pow(ratio, n) - 1)/(ratio - 1);
+}
+
+
+// schema-path: bl = /boundaryLayers
+std::vector<cutCellMesher::layerSpec> cutCellMesher::readLayers
+(
+    const dictionary& meshDict,
+    const triSurf& surf,
+    const bool report
+)
+{
+    std::vector<layerSpec> layers(surf.patches().size(), layerSpec());
+    if( !meshDict.isDict("boundaryLayers") ) return std::vector<layerSpec>();
+    const dictionary& bl = meshDict.subDict("boundaryLayers");
+
+    layerSpec global;
+    global.n = bl.lookupOrDefault<label>("nLayers", 0);
+    global.ratio = bl.lookupOrDefault<scalar>("thicknessRatio", 1.2);
+    global.first = bl.lookupOrDefault<scalar>("maxFirstLayerThickness", 0);
+
+    wordHashSet noLayers;
+    for( const word& key : {word("excludedPatches"), word("terminationPatches")} )
+        if( bl.found(key) )
+        {
+            const wordList names(bl.lookup(key));
+            forAll(names, i) noLayers.insert(names[i]);
+        }
+
+    label nSame = -1; scalar ratioSame = 0;
+    forAll(surf.patches(), pI)
+    {
+        const word name = surf.patches()[pI].name();
+        layerSpec spec = global;
+        if( bl.isDict("patchBoundaryLayers") )
+        {
+            const dictionary& pbl = bl.subDict("patchBoundaryLayers");
+            if( pbl.isDict(name) )
+            {
+                const dictionary& d = pbl.subDict(name);
+                spec.n = d.lookupOrDefault<label>("nLayers", spec.n);
+                spec.ratio = d.lookupOrDefault<scalar>("thicknessRatio", spec.ratio);
+                spec.first = d.lookupOrDefault<scalar>("maxFirstLayerThickness", spec.first);
+            }
+        }
+        if( noLayers.found(name) ) spec.n = 0;
+        if( spec.n > 0 && spec.first <= 0 )
+        {
+            if( report ) WarningInFunction
+                << "offsetLayers: patch " << name << " asks for " << spec.n
+                << " layers but has no maxFirstLayerThickness (the first cell height);"
+                << " no layers there" << endl;
+            spec.n = 0;
+        }
+        if( spec.n > 0 )
+        {
+            if( nSame < 0 ) { nSame = spec.n; ratioSame = spec.ratio; }
+            else if( spec.n != nSame || mag(spec.ratio - ratioSame) > 1e-9 )
+                FatalErrorInFunction
+                    << "offsetLayers needs the same nLayers and thicknessRatio on every"
+                    << " layered patch (the first cell height may differ): patch " << name
+                    << " has " << spec.n << " layers at ratio " << spec.ratio
+                    << ", another has " << nSame << " at " << ratioSame << exit(FatalError);
+            if( report ) Info<< "Offset layers: patch " << name << ": " << spec.n << " layers, first cell "
+                << spec.first << ", ratio " << spec.ratio << ", total thickness " << spec.total() << endl;
+        }
+        layers[pI] = spec;
+    }
+    if( nSame < 0 )
+    {
+        if( report ) Info<< "Offset layers: no patch asks for layers" << endl;
+        layers.clear();
+    }
+    return layers;
+}
+
+
+label cutCellMesher::offsetLayerCount(const dictionary& meshDict, const triSurf& surf, const word& patch)
+{
+    if( !offsetLayers(meshDict) ) return 0;
+    const std::vector<layerSpec> layers = readLayers(meshDict, surf, false);
+    forAll(surf.patches(), pI)
+        if( surf.patches()[pI].name() == patch ) return pI < label(layers.size()) ? layers[pI].n : 0;
+    return 0;
+}
+
+
+scalar cutCellMesher::offsetLayerThickness(const dictionary& meshDict, const triSurf& surf, const word& patch)
+{
+    if( !offsetLayers(meshDict) ) return 0;
+    const std::vector<layerSpec> layers = readLayers(meshDict, surf, false);
+    forAll(surf.patches(), pI)
+        if( surf.patches()[pI].name() == patch )
+            return (pI < label(layers.size()) && layers[pI].n > 0) ? layers[pI].total() : 0;
+    return 0;
+}
+
+
+scalar cutCellMesher::offsetLayerGapShare(const dictionary& meshDict)
+{
+    if( !meshDict.isDict("boundaryLayers") ) return 0;
+    return meshDict.subDict("boundaryLayers").lookupOrDefault<scalar>("maxGapFraction", 1.0/3.0);
+}
+
+
+void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
+{
+    layers_ = readLayers(meshDict, octree_.surface(), true);
+    // schema-path: bl = /boundaryLayers
+    const dictionary& bl = meshDict.subDict("boundaryLayers");
+    layerGapShare_ = bl.lookupOrDefault<scalar>("maxGapFraction", 1.0/3.0);
+    if( layerGapShare_ < 0 || layerGapShare_ >= 1 )
+        FatalErrorInFunction << "boundaryLayers/maxGapFraction must be at least 0 and below 1 (it is "
+            << layerGapShare_ << ")" << exit(FatalError);
+    layerEdgeThickness_ = bl.lookupOrDefault<scalar>("knifeEdgeThickness", 0);
+    layerEdgeSlope_ = bl.lookupOrDefault<scalar>("knifeEdgeSlope", 0.5);
+    layerEdgeAngleDeg_ = bl.lookupOrDefault<scalar>("knifeEdgeAngle", 70);
+    layerEdgeFans_ = bl.lookupOrDefault<bool>("knifeEdgeFans", true);
+    layerEdgeFansOblique_ = layerEdgeFans_ && bl.lookupOrDefault<bool>("knifeEdgeFansOblique", false);
+    layerEdgeFansFrom_ = bl.lookupOrDefault<scalar>("knifeEdgeFansFrom", 1.2);
+    layerFanSideFraction_ = bl.lookupOrDefault<scalar>("knifeEdgeFanSideFraction", 0.5);
+    layerMaxSkewDeg_ = bl.lookupOrDefault<scalar>("maxLayerSkewAngle", 45);
+    layerMinColumnFraction_ = bl.lookupOrDefault<scalar>("minColumnAreaFraction", 0.1);
+    layerFootSweeps_ = bl.lookupOrDefault<label>("footSmoothingSweeps", 20);
+    layerFootMaxTurn_ = bl.lookupOrDefault<scalar>("footSmoothingMaxTurn", 0.3);
+    layerOpenFailedColumns_ = bl.lookupOrDefault<bool>("openFailedColumns", false);
+    layerCapByPoints_ = bl.lookupOrDefault<bool>("outerEdgeFacesByPoints", true);
+    // (also with the fans in blocks, except right beside a block: see cutLayerColumns.H)
+    layerJoinFailedColumns_ = bl.lookupOrDefault<bool>("joinFailedColumns", true);
+    layerConcaveEdges_ = bl.lookupOrDefault<bool>("followConcaveEdges", true);
+    layerConcaveAngleDeg_ = bl.lookupOrDefault<scalar>("concaveEdgeAngle", 60);
+}
+
+
+// schema-path: settings = /cutCell
+cutCellMesher::cutCellMesher
+(
+    polyMeshGen& mesh,
+    const meshOctree& octree,
+    const dictionary& settings
+)
+:
+    mesh_(mesh),
+    octree_(octree),
+    snapFraction_(settings.lookupOrDefault<scalar>("snapFraction", 0.2)),
+    repair_(readRepair(settings)),
+    splitAtJunctions_(settings.lookupOrDefault<bool>("splitAtPatchJunctions", true)),
+    exactFlatBoundaries_(settings.lookupOrDefault<bool>("exactFlatBoundaries", true)),
+    cutThinParts_(settings.lookupOrDefault<bool>("cutThinParts", false)),
+    recoverSharpEdges_(settings.lookupOrDefault<bool>("recoverSharpEdges", false)),
+    keepDisconnectedRegions_(settings.lookupOrDefault<bool>("keepDisconnectedRegions", false)),
+    layerGapShare_(1.0/3.0),
+    layerEdgeThickness_(0),
+    layerEdgeSlope_(0.5),
+    layerEdgeAngleDeg_(70),
+    layerEdgeFans_(false),
+    layerEdgeFansOblique_(false),
+    layerEdgeFansFrom_(1.2),
+    layerMaxSkewDeg_(45),
+    layerMinColumnFraction_(0.1)
+{}
+
+
+// schema-path: settings = /cutCell
+cutCellMesher::repairSettings cutCellMesher::readRepair(const dictionary& settings)
+{
+    return repairSettings
+    {
+        settings.lookupOrDefault<scalar>("repairMaxSkewness", 3.5),
+        settings.lookupOrDefault<scalar>("repairMaxNonOrtho", 80),
+        settings.lookupOrDefault<scalar>("dropFraction", 0.1),
+        settings.lookupOrDefault<scalar>("absorbFraction", 0.25),
+        settings.lookupOrDefault<scalar>("absorbInvalidFraction", 1.0),
+        settings.lookupOrDefault<scalar>("repairMaxAspectRatio", 900),
+        settings.lookupOrDefault<label>("repairRounds", 30),
+        settings.lookupOrDefault<bool>("repairMoves", true),
+        settings.lookupOrDefault<bool>("repairGroupMerges", true),
+        true,
+        settings.lookupOrDefault<scalar>("minCellVolumeFraction", 0.0),
+        {}
+    };
+}
+
+
+#include "cutCellFinalRepair.H"
+
+
+#include "cutCellPlaneClip.H"
+
+
+// ---- the stages of cut() and the data they hand on
+#include "cutCellStages.H"
+
+cutCellMesher::gridData::gridData(polyMeshGen& mesh)
+:
+    points(polyMeshGenModifier(mesh).pointsAccess()),
+    faces(mesh.faces()),
+    cells(mesh.cells()),
+    own(mesh.owner()),
+    nPoints(points.size()),
+    nFaces(faces.size()),
+    nCells(cells.size())
+{}
+
+#include "cutSurfaceData.H"
+#include "cutDistanceField.H"
+#include "cutClipCells.H"
+#include "cutLinePoints.H"
+#include "cutFaceSplits.H"
+#include "cutCloseCells.H"
+#include "cutEdgeCells.H"
+#include "cutPlanesAndRepair.H"
+#include "cutLayerFans.H"
+#include "cutLayerColumns.H"
+
+
+void cutCellMesher::cut()
+{
+    if( Pstream::parRun() )
+        FatalErrorInFunction
+            << "cut cells run in serial (OpenMP) only; run cartesianMesh without mpirun"
+            << exit(FatalError);
+
+    // the data the stages hand on to each other (cutCellStages.H)
+    surfaceData surface(*this);
+    gridData grid(mesh_);
+    cutMeshData cutMesh;
+    cutLineData cutLines(surface, grid, cutMesh);
+
+    // (CFMESH_TIMINGS=1 lists the time of each part of the cut)
+    sectionTimer cutPart_;
+    cutPart_.next("cut cells: surface data");
+    cutSurfaceData(surface, grid);
+
+    cutPart_.next("cut cells: distance field");
+    cutDistanceField(surface, grid);
+
+    cutPart_.next("cut cells: clip cells");
+    cutClipCells(surface, grid, cutMesh);
+    cutPart_.next("cut cells: line points");
+    cutLinePoints(surface, grid, cutMesh, cutLines);
+    // (the face splits, cutFaceSplits.H, are member functions of cutLineData
+    // that the closing of the cells calls)
+    cutPart_.next("cut cells: close cells");
+    cutCloseCells(grid, cutMesh, cutLines);
+    cutPart_.next("cut cells: edge cells");
+    cutEdgeCells(cutLines, cutMesh);
+
+    cutPart_.next("cut cells: planes and repair");
+    cutPlanesAndRepair(surface, grid, cutMesh);
+    cutPart_.next("cut cells: layers, patches, writing");
+
+    // ---- offset layers: every face on the layers' outer edge is extruded
+    // back to the wall and split. Each of its points is sent to its nearest
+    // point on the layered walls (its "hair"); the face and its image are
+    // the two ends of a column of layer cells. The cut mesh is not changed:
+    // its boundary face becomes the internal face under the column.
+    const bool offsetLayers = surface.offsetLayers;
+    if( offsetLayers )
+    {
+        cutLayerColumns(surface, cutMesh);
+    }
+
+    // what the rest of cut() uses: the patches, the new mesh
+    const triSurf& surf = surface.surf;
+    const pointField& sp = surface.sp;
+    const label nTri = surface.nTri;
+    const label nSurfPatches = surface.nSurfPatches;
+    const boolList& layeredRegion = surface.layeredRegion;
+    const std::vector<char>& flatRegion = surface.flatRegion;
+    const std::vector<point>& flatPoint = surface.flatPoint;
+    const std::vector<vector>& flatNormal = surface.flatNormal;
+    const std::vector<scalar>& flatResidual = surface.flatResidual;
+    const std::vector<point>& P = cutMesh.P;
+    const std::vector<poly>& nf = cutMesh.nf;
+    const std::vector<label>& nfOwn = cutMesh.nfOwn;
+    const std::vector<label>& nfNei = cutMesh.nfNei;
+    const std::vector<char>& nfBoundary = cutMesh.nfBoundary;
+    std::vector<label>& nfPatch = cutMesh.nfPatch;
+    const label nNewCells = cutMesh.nNewCells;
+    const wordList& patchNames = cutMesh.patchNames;
+    label nNewPoints = 0, nInternal = 0, nBnd = 0;
+    // last word on flat patches: whatever step made or kept a face, a face
+    // of a flat patch with a point off its plane goes to the nearest patch
+    // that is not flat (the wall the corner belongs to)
+    {
+        label nMoved = 0;
+        for( label f = 0; f < label(nf.size()); ++f )
+        {
+            if( !nfBoundary[f] ) continue;
+            const label r = nfPatch[f];
+            if( r < 0 || r >= nSurfPatches || !flatRegion[r] ) continue;
+            // (a flat wall with layers: the faces at its layers' outer edge and in
+            // their stack lie off its plane by right and stay on its patch)
+            if( offsetLayers && layeredRegion[r] ) continue;
+            vector a; point ctr;
+            polyGeometry(nf[f], P, a, ctr);
+            const scalar tolF = max(1e-3*std::sqrt(max(mag(a), VSMALL)), 10*flatResidual[r]);
+            scalar worst = tolF; label vWorst = -1;
+            for( const label v : nf[f] )
+            {
+                const scalar d = mag((P[v] - flatPoint[r]) & flatNormal[r]);
+                if( d > worst ) { worst = d; vWorst = v; }
+            }
+            if( vWorst < 0 ) continue;
+            scalar best = GREAT; label rBest = -1;
+            for( label q = 0; q < nSurfPatches; ++q )
+            {
+                if( q == r || flatRegion[q] ) continue;
+                point pw; scalar dd; label tt;
+                octree_.findNearestSurfacePointInRegion(pw, dd, tt, q, P[vWorst]);
+                if( tt >= 0 && dd < best ) { best = dd; rBest = q; }
+            }
+            if( rBest >= 0 ) { nfPatch[f] = rBest; ++nMoved; }
+        }
+        if( nMoved )
+            Info<< "Cut cells: " << nMoved << " faces of flat patches with a point off the plane given to the wall next to them" << endl;
+    }
+    // ---- is every patch there? The area of each patch in the mesh
+    // against the area of its triangles. A mesh that has lost a part
+    // passes checkMesh like any other (a plate a fifth of a cell thick:
+    // gone without a trace, the volume 0.1 % off).
+    {
+        std::vector<scalar> areaMesh(nSurfPatches, 0), areaSurf(nSurfPatches, 0);
+        for( label t = 0; t < nTri; ++t )
+        {
+            const label r = surf[t].region();
+            if( r >= 0 && r < nSurfPatches )
+                areaSurf[r] += 0.5*mag((sp[surf[t][1]] - sp[surf[t][0]]) ^ (sp[surf[t][2]] - sp[surf[t][0]]));
+        }
+        for( label f = 0; f < label(nf.size()); ++f )
+        {
+            if( !nfBoundary[f] || nfPatch[f] < 0 || nfPatch[f] >= nSurfPatches ) continue;
+            vector a; point c;
+            polyGeometry(nf[f], P, a, c);
+            areaMesh[nfPatch[f]] += mag(a);
+        }
+        for( label r = 0; r < nSurfPatches; ++r )
+        {
+            if( areaSurf[r] <= VSMALL || areaMesh[r] >= 0.5*areaSurf[r] ) continue;
+            Info<< "Cut cells: WARNING: patch " << surf.patches()[r].name() << " has " << 100*areaMesh[r]/areaSurf[r]
+                << " % of its surface's area in the mesh (" << areaMesh[r] << " of " << areaSurf[r] << "): ";
+            if( areaMesh[r] <= VSMALL ) Info<< "the part is NOT IN THE MESH. ";
+            else Info<< "most of the part is missing. ";
+            Info<< "The usual causes: a part thinner than the cells (refine there, or set cutCell/cutThinParts yes), a part"
+                << " that lies inside another body or outside the domain, or cells far larger than the part." << endl;
+        }
+        // and the other way round, for walls with offset layers: more area in the
+        // mesh than on the surface means faces at the layers' outer edge or in
+        // their stack that were left as boundary faces (no column, or a column
+        // that does not match its neighbour). They are walls of that patch, but
+        // the wall stands a layer's thickness out there. Seen round a plate 2.4
+        // cells thick with layers 0.6 of a cell thick: 5.6 % too much area.
+        if( offsetLayers )
+        {
+            scalar meshL = 0, surfL = 0;
+            for( label r = 0; r < nSurfPatches; ++r )
+                if( layeredRegion[r] ) { meshL += areaMesh[r]; surfL += areaSurf[r]; }
+            if( surfL > VSMALL && meshL > 1.03*surfL )
+                Info<< "Offset layers: WARNING: the walls with layers have " << 100*(meshL/surfL - 1) << " % more area in the mesh"
+                    << " than on the surface (" << meshL << " against " << surfL << "): faces at the layers' outer edge or inside"
+                    << " their stack were left without a matching column and are walls there. The usual cause: cells larger"
+                    << " than the layers' whole thickness round a thin part or a sharp corner; refine those walls to about"
+                    << " the layer thickness." << endl;
+        }
+    }
+    writeMesh(mesh_, P, nf, nfOwn, nfNei, nfBoundary, nfPatch, nNewCells, patchNames,
+              nNewPoints, nInternal, nBnd);
+    // patch types of the surface (wall, patch, ...), as the standard path
+    // sets them when it extracts the patches
+    {
+        PtrList<boundaryPatch>& bnd = polyMeshGenModifier(mesh_).boundariesAccess();
+        forAll(bnd, pI)
+        {
+            if( pI >= surf.patches().size() ) continue;
+            // an STL carries no types (its patches read as "empty", which
+            // is wrong for a 3D mesh): those stay "patch"
+            const word type = surf.patches()[pI].geometricType();
+            if( type.size() && type != "empty" ) bnd[pI].patchType() = type;
+        }
+    }
+
+    Info<< "Cut cells: " << cutMesh.nLineFaces << " clipped faces left with no area removed" << endl;
+    if( cutThinParts_ )
+        Info<< "Cut cells: thin parts: " << cutMesh.nThinEdges << " grid edges pass through the solid between two fluid ends ("
+            << cutMesh.nThinOdd << " more cross the surface an odd number of times and were left); "
+            << cutMesh.nThinFaces << " faces cut in two by a part thinner than the cell" << endl;
+    if( recoverSharpEdges_ )
+        Info<< "Cut cells: sharp edges: " << cutLines.nTraced << " cut lines followed along the triangles, "
+            << cutLines.nTraceCorners << " points put in where they cross a sharp edge (" << cutLines.nTraceFailed
+            << " lines could not be followed and stay straight); " << cutLines.nFeatureSplits
+            << " cut faces split along the sharp edges inside their cell, using " << cutLines.nFeatureVertices
+            << " corner points of the surface (" << cutLines.nFeatureKept << " kept whole); " << cutMesh.nReflexSplits
+            << " cells that turn a sharp edge of the solid split in two along it (" << cutMesh.nReflexKept
+            << " more have a sharp edge between two wall faces: the fluid does not turn in there, or no cut was found), "
+            << cutMesh.nEdgePointsMade << " of the cuts to a new point on a grid edge" << endl;
+    Info<< "Cut cells: " << cutLines.nJunctionPoints << " patch-junction points (" << cutLines.nJunctionRecovered
+        << " moved onto the sharp edge between the patches); " << cutLines.nJunctionSplits
+        << " cut faces split along a patch junction (" << cutLines.nJunctionKept
+        << " with other than two junction points kept whole), " << cutLines.nJunctionCorners
+        << " split in three at a corner of three surfaces" << endl;
+    if( cutLines.nJunctionPoints > cutLines.nJunctionRecovered )
+        Info<< "Cut cells: junction points left on the straight cut line: " << cutLines.nJNotOnSurface
+            << " with an end off its surface, " << cutLines.nJParallel << " where the surfaces are nearly parallel or lie in the grid face, "
+            << cutLines.nJTooFar << " that would move more than the cut line's length, " << cutLines.nJOutsideFace
+            << " that would leave the grid face, " << cutLines.nJNoPlane << " without a surface found" << endl;
+    Info<< "Cut cells: " << cutMesh.nClampedCuts << " edge cuts kept away from the edge ends" << endl;
+    Info<< "Cut cells: " << cutMesh.nCutFaces << " faces clipped, " << cutMesh.nCut << " cells cut, "
+        << cutMesh.nSplit << " split into pieces, " << cutMesh.nPinched << " pinched (dropped), "
+        << cutMesh.nDropped << " empty (dropped); mesh "
+        << nNewCells << " cells, " << nNewPoints << " points, " << nInternal
+        << " internal and " << nBnd << " boundary faces" << endl;
+}
+
+} // End namespace Foam

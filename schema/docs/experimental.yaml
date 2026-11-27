@@ -1,0 +1,571 @@
+# Hand-written docs for experimental settings (shown on the GUI's Experimental tab).
+# Written from the code around each read; defaults are the values in the code.
+# "Diagnostic" means the switch only reports or tests, it does not change the
+# production path. Key: "<dictionary path> <key>".
+
+# ---- top level -------------------------------------------------------------------
+"/ geometryPreprocessing":
+  tier: advanced
+  tab: Geometry
+  summary: Clean the input surface first (weld near points, report small features).
+  help: For dirty CAD exports with near-coincident points. Leaves a clean STL unchanged (Rotor37 2026-11-19).
+"/geometryPreprocessing active":
+  tier: advanced
+  tab: Geometry
+  type: bool
+  label: Run surface preprocessing
+  summary: Switch the surface preprocessing on (off unless this is true).
+  help: The other settings of this group do nothing while this is off.
+"/geometryPreprocessing reportOnly":
+  tier: advanced
+  tab: Geometry
+  type: bool
+  summary: Only report what would be changed.
+"/geometryPreprocessing weldNearPoints":
+  tier: advanced
+  tab: Geometry
+  type: bool
+  summary: Merge surface points closer than weldTolerance.
+"/geometryPreprocessing weldTolerance":
+  tier: advanced
+  tab: Geometry
+  units: m
+  summary: Distance below which surface points are merged.
+"/geometryPreprocessing autoScaleWithCellSize":
+  tier: advanced
+  tab: Geometry
+  type: bool
+  summary: Limit the weld tolerance to minFeatureToCellRatio x minCellSize.
+"/geometryPreprocessing minFeatureToCellRatio":
+  tier: advanced
+  tab: Geometry
+  summary: Feature size, relative to minCellSize, used by autoScaleWithCellSize.
+"/geometryPreprocessing selectiveWeld":
+  tier: advanced
+  tab: Geometry
+  type: bool
+  summary: Weld only where it does not merge distinct features.
+"/geometryPreprocessing writeDiagnostics":
+  tier: advanced
+  tab: Geometry
+  type: bool
+  summary: Not implemented - accepted, but nothing is written.
+  help: The mesher only prints "VTK output not yet implemented". Use reportOnly to see what the preprocessing finds.
+"/boundaryLayers autoDetectBoundaryJunctions":
+  default: false
+  summary: Find layer/layer and layer/no-layer junctions from the layer counts, not from patch lists.
+  help: >
+    The decision uses the resolved number of layers per patch (more than 0 = layers),
+    whatever the patch names or types. When on, the tripleJunction* lists only serve
+    as a parity check.
+"/boundaryLayers blSharpEdgeAngleDeg":
+  units: deg
+  default: 75
+  summary: Edge angle above which a wall edge counts as sharp for layer handling.
+"/boundaryLayers blblFeatureAngleDeg":
+  units: deg
+  default: 40
+  summary: Angle between two layered patches above which their junction gets the junction ramp.
+"/boundaryLayers blblCornerAcuteThreshold":
+  default: 0.3
+  summary: Normal dot product below which a layer/layer corner counts as acute.
+"/boundaryLayers layerScaleRing3":
+  default: 0.75
+  summary: Layer-height scale in ring 3 of the junction ramp.
+"/boundaryLayers layerScaleRing4":
+  default: 0.60
+  summary: Layer-height scale in ring 4 of the junction ramp.
+"/boundaryLayers tripleJunctionFaceRingExclusion":
+  default: false
+  summary: Exclude layers on the ring of faces around blade/hub/shroud triple junctions.
+"/boundaryLayers tripleJunctionProtectedRing0Scale":
+  default: 1.0
+  summary: Layer-height scale at protected triple-junction points.
+"/boundaryLayers tripleJunctionWallPatches":
+  type: wordList
+  summary: Wall patches of the triple junctions (legacy list; ignored when autoDetectBoundaryJunctions is on).
+"/boundaryLayers tripleJunctionSuppressPatches":
+  type: wordList
+  summary: Patches whose layers give way at triple junctions (legacy list; ignored in auto mode).
+"/boundaryLayers tripleJunctionNeutralPatches":
+  type: wordList
+  summary: Neutral patches (e.g. periodic) at triple junctions (legacy list; ignored in auto mode).
+"/boundaryLayers useHardBLBLCapCells":
+  default: false
+  summary: Build cap cells where two layered walls meet (layer/layer junction cells).
+"/boundaryLayers useHardBLBLReducedCells":
+  default: false
+  summary: Use reduced-topology cells at layer/layer junctions (needed for vertex insertion).
+"/boundaryLayers useHardBLBLCapVertexInsertion":
+  default: false
+  summary: Insert vertices in layer/layer cap cells (requires useHardBLBLReducedCells).
+"/boundaryLayers detectGaps":
+  summary: Detect narrow gaps between patches (e.g. blade tip and casing) and reduce layers there.
+"/boundaryLayers gapThreshold":
+  units: m
+  summary: Gaps narrower than this count as gaps.
+"/boundaryLayers gapPatchPairs":
+  type: patchPairList
+  summary: Patch pairs checked for gaps, e.g. ((blade_1 shroud) (blade_2 shroud)).
+"/boundaryLayers gapLoserRing1MaxLayers":
+  default: 1
+  summary: Most layers in ring 1 around gap points on the side that gives way.
+"/boundaryLayers gapLoserRing1Suppress":
+  default: true
+  summary: Suppress layers entirely in ring 1 of the side that gives way.
+"/boundaryLayers periodicNeutralTaperFloor":
+  default: 0.0
+  summary: Smallest layer-height scale where layers taper towards a periodic patch.
+"/boundaryLayers cfmitchV8NeutralSeamBackoff":
+  summary: Reduce layers next to neutral (e.g. periodic) seams (V8).
+"/boundaryLayers cfmitchV8NeutralSeamMaxLayers":
+  default: 5
+  summary: Most layers next to neutral seams with cfmitchV8NeutralSeamBackoff.
+"/boundaryLayers cfmitchV9MergePeriodicFaceFans":
+  default: false
+  summary: Merge fan-split faces on periodic patches back into one face (V9).
+"/boundaryLayers cfmitchV11BProbeNormalRejected":
+  default: false
+  summary: Diagnostic - test periodic fans rejected by the normal check, without staging them.
+"/boundaryLayers cfmitchV11CCommitProvenNormalRejected":
+  default: false
+  summary: Merge normal-rejected periodic fans when the full virtual proof succeeds (V11C).
+
+# ---- boundary layers: heights and contact lines --------------------------------------------
+"/boundaryLayers useContactLinePolicy":
+  default: false
+  summary: Apply the contact-line policy where layered and layer-free patches meet.
+"/boundaryLayers useContactLineHeightSmoother":
+  default: false
+  summary: Smooth layer heights along contact lines (settings below).
+"/boundaryLayers contactLineSmootherIterations":
+  default: 2
+  summary: Iterations of the contact-line height smoother.
+"/boundaryLayers contactLineSmootherMaxMoveFraction":
+  default: 0.50
+  summary: Largest height change per iteration (fraction).
+"/boundaryLayers contactLineSmootherMinCollapse":
+  default: 0.35
+  summary: Smallest height scale the smoother may impose.
+"/boundaryLayers heightFirstQualityRepair":
+  type: bool
+  summary: Reduce layer heights first (rings below) where layer quality fails.
+"/boundaryLayers heightFirstSeedScale":
+  type: scalar
+  default: 0.75
+  summary: Height scale at the failing points.
+"/boundaryLayers heightFirstRing1Scale":
+  type: scalar
+  default: 0.85
+  summary: Height scale in ring 1 around failing points.
+"/boundaryLayers heightFirstRing2Scale":
+  type: scalar
+  default: 0.95
+  summary: Height scale in ring 2 around failing points.
+"/boundaryLayers cfmitchV10KCrossPatchLayerSync":
+  default: false
+  summary: Synchronise layer counts across patch junctions (V10K).
+"/boundaryLayers cfmitchV52aFrontCensus":
+  tier: basic
+  tab: Boundary layers
+  default: false
+  summary: Layer front census - counts the layer columns that cannot reach full depth while the layers are subdivided. Off is faster.
+  help: Diagnostic, but not free - on coarse Rotor37 it takes about 30% of each pass (layer step about 130 s with it, 54 s without). The mesh differs slightly with it off (same passes and max skewness 3.49; 1548 face-tet failures instead of 1577). Turned on automatically by cfmitchV52bApplyFrontCaps.
+"/boundaryLayers cfmitchV52bApplyFrontCaps":
+  default: false
+  summary: Cap the depth of layer columns the census finds unsafe (V5.2b; turns on the census).
+"/boundaryLayers cfmitchV57QuadFanEscape":
+  default: false
+  summary: Replace invalid layer quads by four triangles around the face centre (V5.7).
+"/boundaryLayers preRefBLAutoRepair":
+  default: false
+  summary: Repair the single layer automatically before it is split (with a recovery snapshot).
+"/boundaryLayers postBLSnap":
+  tier: advanced
+  tab: Boundary layers
+  type: bool
+  summary: Re-project drifted wall points onto the surface before the layers are split.
+  help: Coarse Rotor37 (2026-11-19) - mean wall error on blade_1 0.067 -> 0.013 mm, blade_1 layer coverage at all 15 layers 4% -> 25%; the quality loop then needed more passes (474k -> 802k cells, 5.5 -> 8.7 min). Still passes checkMesh.
+"/boundaryLayers postBLSnapTolerance":
+  tier: advanced
+  tab: Boundary layers
+  units: m
+  default: 1.0e-6
+  summary: Distance from the surface above which a point is re-projected.
+"/boundaryLayers postOptimizerReprojPasses":
+  default: 5
+  summary: Passes of the limited re-projection after the optimiser.
+"/boundaryLayers postOptimizerReprojStepFraction":
+  default: 0.02
+  summary: Fraction of the distance to the surface moved per pass.
+"/boundaryLayers optimiseLayerBuffer":
+  tier: advanced
+  tab: Boundary layers
+  default: false
+  summary: With optimiseLayer, protect a buffer layer during the layer optimisation (stock cfMesh behaviour).
+  help: Coarse Rotor37 (2026-11-19) - area with all 15 layers hub 42 -> 52%, shroud 37 -> 66%, blade_1 4 -> 15% (mean layers 6.2 -> 11.2); 24% more cells, 9.5 vs 5.5 min; passes checkMesh. Where the buffer cannot be built (propeller) it is skipped and the mesh restored. Not used with cut cells.
+"/ cutCell":
+  tier: basic
+  tab: Cut cells
+  label: Cut cells
+  summary: Cut-cell boundary - the cells crossed by the surface are clipped by it instead of snapped onto it.
+  help: >
+    enabled true turns it on. The wall faces lie on the geometry and the cells behind them keep
+    their cartesian shape. A repair stage removes the faces checkMesh would reject (combining
+    faces, merging cells, moving free points, absorbing small wall cells) and runs again after
+    the boundary layers and after each quality pass.
+"/cutCell enabled":
+  tier: basic
+  tab: Cut cells
+  label: Use cut cells
+  type: bool
+  default: false
+  summary: Clip the cells at the surface instead of snapping them onto it (off = the snapped mesh).
+  help: >
+    WHAT YOU GET. The cartesian cells crossed by the surface are cut by it, so the cells keep
+    their shape right up to the wall and smooth walls are followed closely (sphere, cells 0.125 -
+    wall points on average 0.0008 off the true surface, against 0.0012 snapped). Passes checkMesh
+    on the test shapes, on Rotor37 and on the propeller, with and without boundary layers. The
+    Offset layers method is built on it.
+
+    LIMITS. (1) Sharp edges are not recovered - where a wall meets another patch in a sharp edge
+    that does not line up with the grid (the rim of a pipe at its inlet, a trailing edge), the
+    cut chamfers it, by up to about one cell (pipe test - worst wall point 0.12 off with cells
+    0.125, average 0.002). Turn on "Recover sharp edges"
+    (splitAtPatchJunctions) to recover them, or use smaller cells there. (2) More cells - 1.7 to 2.3 times the snapped mesh on the test shapes at the same
+    sizes. (3) Thinner boundary layers - with Legacy enhanced or Constraint planner the layer
+    stack is about a quarter to a half of the wall cell (three quarters without cut cells), so
+    the step to the cell above the layers is larger (20 times on the sphere test); Offset layers
+    gives the thickness asked for. (4) Keep the quality loop on - a few cut cells at patch
+    junctions are only cured by its local refinement (Rotor37 blade and periodic corner).
+    (5) Threads only, no MPI. (6) The Legacy layer method and optimiseLayerBuffer are not for
+    cut meshes. Settings check 2026-11-20 and code review 2026-11-19.
+"/cutCell snapFraction":
+  tier: advanced
+  tab: Cut cells
+  default: 0.2
+  summary: Grid points closer to the surface than this times the local cell size are pushed off it to that distance.
+  help: Keeps every cut at least that thick (no slivers, no pinched cells). 0.1 to 0.3 all pass on Rotor37.
+"/cutCell dropFraction":
+  tier: advanced
+  tab: Cut cells
+  default: 0.1
+  summary: Invalid cut cells smaller than this fraction of their largest neighbour may be dropped.
+"/cutCell repairMaxSkewness":
+  tier: advanced
+  tab: Cut cells
+  default: 3.5
+  summary: Repair target - faces above this skewness are repaired (checkMesh fails above 4).
+"/cutCell repairMaxNonOrtho":
+  tier: advanced
+  tab: Cut cells
+  default: 80
+  summary: Repair target - faces above this non-orthogonality (degrees) are repaired (checkMesh fails at 90).
+"/cutCell absorbFraction":
+  tier: advanced
+  tab: Cut cells
+  default: 0.25
+  summary: A bad wall cell smaller than this fraction of its largest neighbour may be absorbed into the wall when merging and point moves fail.
+  help: >
+    Absorbing removes the cell, so its other faces become wall; it leaves a notch at most one
+    small cell deep. The wall is kept a closed surface. In the final repair a cell is
+    absorbed into a wall patch or, failing that, a plain patch (inlet, outlet), never into a
+    symmetry, cyclic, wedge or empty patch.
+"/cutCell absorbInvalidFraction":
+  tier: advanced
+  tab: Cut cells
+  default: 1.0
+  summary: The same limit for an inverted cell (which fails checkMesh whatever else is done).
+"/cutCell repairMaxAspectRatio":
+  tier: advanced
+  tab: Cut cells
+  default: 900
+  summary: Repair target - cells above this aspect ratio are merged with a neighbour (checkMesh fails above 1000).
+  help: Thin layer cells under large cells can exceed checkMesh's aspect-ratio limit (the ratio of the cell's area components along the axes); merging the sliver with its neighbour in the layer stack fixes it locally.
+"/cutCell repairRounds":
+  tier: advanced
+  tab: Cut cells
+  type: int
+  default: 30
+  summary: Rounds of the local repair.
+  help: While faces that would fail checkMesh remain, the repair carries on for up to four times this many rounds.
+"/cutCell repairMoves":
+  tier: advanced
+  tab: Cut cells
+  type: bool
+  default: true
+  summary: Allow the repair to move grid points that are not on the surface.
+"/cutCell repairGroupMerges":
+  tier: advanced
+  tab: Cut cells
+  type: bool
+  default: true
+  summary: Allow the repair to merge three or more cells (agglomeration).
+"/cutCell finalAbsorbFraction":
+  tier: advanced
+  tab: Cut cells
+  default: 4.0
+  summary: In the final repair, a wall cell that would fail checkMesh may be absorbed into the wall up to this many times its largest neighbour's volume.
+  help: >
+    Last resort after merges (including merging up a boundary-layer stack with its thin
+    strips combined into one face), face combining and point moves. On Rotor37 it takes the
+    four corner cells where the inlet/outlet planes meet the periodic planes.
+"/cutCell finalMoveFraction":
+  tier: advanced
+  tab: Cut cells
+  default: 0.3
+  summary: In the final repair, interior points may move up to this fraction of their longest edge (every move is checked against checkMesh's formulas).
+"/cutCell slideLayersAtEndPlanes":
+  tier: advanced
+  tab: Cut cells
+  type: bool
+  default: true
+  summary: With cut cells, where a boundary-layer step would cross a flat end plane (inlet, outlet, periodic), slide the layer point into the plane instead of collapsing the step to zero height. Without it layer subdivision is rejected on Rotor37 and the wall keeps one thick layer.
+"/cutCell finalRepairKeepWallClosed":
+  tier: advanced
+  tab: Cut cells
+  type: bool
+  default: false
+  summary: Keep the wall a closed surface when the final repair absorbs cells (checkMesh does not require it).
+"/cutCell finalRepair":
+  tier: advanced
+  tab: Cut cells
+  type: bool
+  default: true
+  summary: Run the same local repair on the finished mesh (after the boundary layers and quality loop).
+  help: Faces that would fail checkMesh are removed by merging cells, moving interior points or, as a last resort, absorbing a wall cell. Patches and their types are kept.
+"/cutCell uniteFacePieces":
+  tier: experimental
+  tab: Cut cells
+  label: Unite the pieces of a face first
+  type: bool
+  default: false
+  summary: Final repair - before anything else, an internal face above target is united with the pieces beside it (between the same two cells, in one plane, sharing an edge).
+  use: Leave off. It was the first remedy for the fans in blocks (knifeEdgeFansOblique), whose blocks are now built with whole faces.
+  pros: A small piece of the face between two long flat cells is highly skewed by itself; united, the face is not, and the cells need not be merged.
+  cons: Pieces across a bend of more than 8 degrees are not united.
+  typical: off.
+  help: >
+    Without it the repair may remove such pieces by merging the two cells or one of them with
+    another neighbour, which changes the cells. Count what is united and what is not with
+    CFMESH_UNITE_DEBUG set.
+"/cutCell splitAtPatchJunctions":
+  tier: advanced
+  tab: Cut cells
+  label: Recover sharp edges
+  type: bool
+  default: true
+  summary: Recover the sharp edges between patches (off - the cut chamfers them by up to a cell).
+  help: >
+    Where the cut runs from one patch to another inside a cell (the rim of a pipe at its inlet,
+    the edges of a box-shaped domain, a step), the cut line is straight and cuts the corner off.
+    With this on, the point where the cut crosses each cell face is moved onto the true edge
+    (where the two patches meet) and the cut face is split there, one face per patch. Measured
+    2026-11-20 - flat plate in a box with 20 mm cells, outlet area 0.01373 without, 0.01601 with
+    (exact 0.016), and the chamfer had closed 12 percent of the outlet; pipe test, worst wall point
+    0.12 off without, 0.003 with (cells 0.125). checkMesh passes on the test shapes with and
+    without layers. Not recovered yet - a corner where three patches meet inside one cell.
+    The line where the outer edge of offset layers meets a boundary without layers (a symmetry
+    plane, an inlet) is recovered since 2026-11-21 - before, the layer columns next to such a
+    boundary leaned out of it and left it dented all along the wall. On by default since
+    2026-11-21 (it had been off until tried on Rotor37 and the propeller with cut cells, which
+    is still to do) - without it a quarter of a slab's inlet area was tilted faces, and a
+    velocity "normal to the face" blew sideways there.
+"/cutCell exactFlatBoundaries":
+  tier: advanced
+  tab: Cut cells
+  label: Cut flat boundaries exactly
+  type: bool
+  default: true
+  summary: Flat boundaries (inlet, outlet, periodic side, symmetry plane, a side of a box) are cut by their own plane instead of through the distance field.
+  help: >
+    Applies to every flat patch that has the whole surface on one side of its plane. Such a
+    patch is left out of the distance field - the cells are cut by the other patches, continued
+    straight past the plane, and then clipped by the plane itself. The boundary comes out flat
+    to rounding and its edge with every wall is sharp, with no corner face left to hand to
+    either patch. Cut through the distance field instead, the corner between the plane and a
+    wall is cut off wherever the sharp edge is not recovered, and the face across the corner
+    goes to the wall, tilted. Measured 2026-11-22 - ring duct with 6 mm cells, wall faces tilted
+    more than 30 degrees 129 (hub) and 149 (casing) without, 0 and 0 with, inlet and outlet off
+    their plane by 1e-16; Rotor37 with tip gap, casing area tilted 0.97 percent without and
+    0.007 with, hub 1.2 and 0.05, periodic sides flat to 5e-8 m. Matters most in a rotating
+    frame - a casing that stands still must be a surface of revolution, and one tilted face on
+    it acts as a paddle at blade speed. Both cut-cell regression cases (offset layers) pass
+    checkMesh with it on. With offset layers it also keeps the layer faces that lie in a flat side
+    on that side's patch - without it they went to the wall wherever the side was only flat to
+    micrometres (measured 2026-11-22, off and on - pipe outlet area 11.5 percent short and 0.3,
+    cylinder wall area 2.8 percent too large and 0.01 too small, Mach 2 ramp wall 5.4 too large
+    and 0.00, NACA 0012 upper side 4.1 too large and 3.4). On by default since then.
+    Not applied to a flat patch that carries offset layers, to one that lies in the plane of a
+    layered flat wall (the slip floor ahead of a flat plate), or to one whose plane has surface
+    on both sides.
+"/cutCell absorbLayerColumns":
+  tier: advanced
+  tab: Cut cells
+  label: Let the repair absorb whole layer columns
+  type: bool
+  default: false
+  summary: Offset layers - allow the last repair to remove a cell that stands on a layered wall and is as tall as its layers.
+  help: >
+    Absorbing a wall cell is the repair's last resort - the cell is removed and its faces to
+    the cells around it become wall, which leaves a pit. For a sliver the pit is of no account.
+    For a whole boundary-layer column it is as deep as the layers and its sides are wall faces
+    standing on end. Measured 2026-11-22, sphere with 10 offset layers - 80 columns absorbed, 26
+    percent of the wall area tilted more than 30 degrees and the wall area 37 percent too
+    large, on a mesh that passed checkMesh. Off (the default), a wall cell on a layered patch
+    that is at least three quarters as tall as that patch's layers is not absorbed, unless it
+    is badly broken (a face more than 1.5 times over a quality target, or invalid). Rules based
+    on the cell's shape alone were tried first and either stalled the propeller or left skew
+    faces in Rotor37's tip gap. Turn on only if a layered mesh fails on faces at such a column.
+"/cutCell thinPartCells":
+  tier: basic
+  tab: Cut cells
+  label: Refine parts thinner than (cells)
+  type: scalar
+  default: 1
+  summary: Where two wall sheets face each other across fewer cells than this, the surface is refined there. 0 switches it off.
+  help: >
+    The cut takes one crossing of the surface per grid edge, so a wall part thinner than a cell
+    (a blade's edges, a thin plate) is not followed - it comes out blunt or stepped, on a mesh
+    that still passes every check. The same holds for a gap between two walls. Before the grid
+    is made, the mesher measures at every wall triangle the distance to the wall sheet that
+    faces it from the other side, and refines where that is less than this many cells, by at
+    most thinPartLevels levels. 1 refines what the cut cannot see at all; 2 asks for two cells
+    through every part. A wall with offset layers is cut at the layers' outer edge, so there
+    the part counts with its layers on both sides, and is rarely thin (refining a wing's
+    trailing edge under its layers made the mesh worse). Only patches of type wall are
+    measured. Measured 2026-11-22 on the propeller without layers (blades 1 to 4 mm, cells
+    6.25 mm; 3.6 percent of the wall area is thinner than a cell), levels 0, 1 and 2 - blade
+    faces tilted more than 30 degrees 2.2, 1.0 and 0.6 percent of the area; blade area 2.1,
+    0.95 and 0.45 percent short; 219 000, 309 000 and 460 000 cells; 21, 33 and 53 s.
+"/cutCell thinPartLevels":
+  tier: advanced
+  tab: Cut cells
+  label: Thin-part refinement levels
+  type: label
+  default: 2
+  summary: The most levels the thin-part refinement adds (each level halves the cells). 0 switches it off.
+  help: >
+    An edge that tapers to nothing (a trailing edge) is thinner than any cell, so the refinement
+    of thin parts needs a limit. One level halves the cells on the thin part; two quarter them.
+    See thinPartCells for what each costs and gives.
+"/cutCell keepDisconnectedRegions":
+  tier: advanced
+  tab: Cut cells
+  label: Keep separate flow regions
+  type: bool
+  default: false
+  summary: Keep cells that no face joins to the main flow region. By default only the largest connected flow region is meshed.
+  help: >
+    With cut cells, whether a point is in the flow goes by the nearest surface triangle. Two
+    things then leave cells that no flow can reach - a closed cavity inside a body (a hollow
+    part), and the surroundings of surface that lies hidden inside another body. Such cells pass
+    checkMesh, but their walls count as walls (a hollow sphere - wall area 96 percent too
+    large). By default the cut keeps the largest region of cells joined through faces and
+    removes the others, and says how many; a region of more than 5 percent of the mesh is
+    reported with a warning. Set this to yes for a case that is meant to have several
+    separate flow regions in one mesh. Bodies that overlap are meshed as their union in
+    either case (a point next to a part of one closed body's surface that lies inside
+    another closed body is tested against that body).
+"/cutCell cutThinParts":
+  tier: advanced
+  tab: Cut cells
+  label: Cut thin parts against the triangles
+  type: bool
+  default: false
+  summary: A grid edge that passes through a part thinner than the cell is cut twice, where it enters and where it leaves, and the faces the part crosses are cut in two.
+  help: >
+    The cut is made where a field of distances changes sign between grid points. A plate or a
+    trailing edge thinner than the cell can lie between two grid points that are both in the
+    fluid: the field does not see it, and that piece of the part was left out of the mesh (or
+    left in fragments where a grid point happened to lie inside it). With this on, such grid
+    edges are cut against the surface triangles themselves, and a face the part crosses from
+    side to side is cut into the two pieces on either side of it. Without boundary layers
+    only (with offset layers the cut is made at the layers' outer edge, which is rarely thin).
+    Measured 2026-11-23, no layers, thin-part refinement off - a plate 0.3 cells thick keeps
+    84 percent of its area instead of 24; a wedge down to zero thickness 87 instead of 75;
+    Rotor 37's main blade surfaces come out within 0.6 percent of their area instead of 1
+    percent short. What is still lost is the rim, where the part ends inside a cell - see
+    recoverSharpEdges.
+"/cutCell recoverSharpEdges":
+  tier: advanced
+  tab: Cut cells
+  label: Recover sharp edges
+  type: bool
+  default: false
+  summary: Cut lines follow the surface triangles round sharp edges, inside one patch as well as between patches, and a cell that wraps round a sharp edge is split in two along it.
+  help: >
+    The cut line across a grid face runs straight from one cut point to the next. Where the
+    surface turns a sharp edge in between (more than 30 degrees between neighbouring
+    triangles, or the edge between two patches), the straight line cuts the edge off: a
+    chamfer one cell wide. Between two patches the mesher already put the edge back; inside
+    one patch it did not, so a body given as a single patch lost every edge. With this on the
+    line the surface draws on the face is followed from triangle to triangle and a point is
+    put in at every sharp edge it crosses; the cut face of a cell is split along the sharp
+    edges and corner points of the surface inside it; and a cell left wrapped round an edge
+    of the solid (L-shaped, its centre outside itself) is split in two along the edge, to an
+    existing point of the cell or a new point on a grid edge. Without boundary layers only.
+    Measured 2026-11-23, no layers - a box given as one patch, 2.5 cells thick: faces tilted
+    more than 30 degrees 11 -> 0 percent of the area, area 8.3 percent short -> exact, edges
+    within 1e-7. With cutThinParts as well - plate 0.3 cells thick 45 -> 1.2 percent tilted,
+    area -75 -> -0.5 percent; wedge down to zero thickness 26 -> 0.7 percent tilted, area -25
+    percent -> exact; propeller 2.2 -> 0.2 percent tilted, area -2.1 -> -0.1 percent; NACA 0012
+    (cut cells, then extruded layers) area -0.3 percent -> exact; Rotor 37 without edge
+    refinement, leading- and trailing-edge strips 28 and 45 -> 5 and 2.5 percent tilted, tip
+    4.6 -> 0.4 percent, and the mesh passes at the first attempt instead of the third. Thirteen
+    validation cases meshed with cut cells pass with both on, as without (the switches act on
+    the two airfoils; the others have no sharp edge inside the distance field). Open -
+    about two thirds of the cell splits end at a new point on a grid edge (a hanging point);
+    the effect of those on a flow solution was measured on 2026-11-23 - NACA 0012 at 8 degrees,
+    cut cells with the default layers, everything else the same: lift -4.2 -> -1.7 percent and
+    drag +30.2 -> +21.8 percent against the reference, both closer; wall faces more than a tenth
+    of a cell off the surface 274 -> 13; faces above 70 degrees non-orthogonality 63 -> 428
+    (worst 79.7 -> 80.0, within checkMesh's limit). Off by default; a checkbox on the Cut cells tab.
+"/cutCell minCellVolumeFraction":
+  tier: advanced
+  tab: Cut cells
+  label: Smallest cut cell
+  type: scalar
+  default: 0.2 with cut cells and no boundary layers; else 0 (off)
+  summary: Merge cut cells smaller than this fraction of the grid cell they were cut from.
+  help: >
+    A cut leaves cells of any size, down to a thousandth of a grid cell. A pressure-based solver
+    tolerates them; a density-based (compressible, shock-capturing) solver takes its time step
+    from the smallest cell and may not converge at all. With this set, a cell smaller than the
+    fraction is merged with a neighbour (or, at a wall, absorbed into it) where the result stays
+    within the repair's quality targets. Measured 2026-11-21, nozzle with a normal shock, 10 mm
+    cells - without it the mass flow was still swinging between 2 and 20 kg/s after 5 000
+    iterations; with 0.2 the run converges like the snapped mesh and gives the same mass flow
+    (-0.5 percent) and shock position (+0.1 percent). 0.1 was not enough. The cost is cell
+    quality - merged cells are irregular (worst skewness 1.9 to 3.4, non-orthogonality 33 to 73
+    degrees on that mesh). Off by default when boundary layers are asked for. The default layer
+    generator stopped on the merged wall cells of the sphere test. Offset layers stand on the
+    faces of the cut, and the merge takes a third of the cut cells there and fuses their faces -
+    on a pipe 33 000 uneven columns where 46 000 regular ones stood, and the friction factor of
+    a wall-resolved turbulent pipe went from 3 to 12 percent low (it was on by default with
+    offset layers from 22 to 23 November 2026; measured 2026-11-23). With it off under offset
+    layers every case of the layered test set is as good or better - a cylinder 0.08 -> 0.00
+    percent of its wall tilted, Rotor 37 one meshing attempt instead of two.
+"/ rootBoxShift":
+  tier: advanced
+  tab: Cut cells
+  label: Grid shift
+  type: scalar
+  default: 0.3333 with cut cells or offset layers, else 0
+  summary: Move the grid by this fraction of the largest cell size, so no grid plane lies in a flat boundary.
+  help: >
+    The grid is centred on the geometry. A box-shaped domain whose half lengths are whole numbers
+    of cells then has grid planes lying exactly in its boundaries. Where walls are cut that is the
+    worst place - every grid point there is pushed off the boundary, leaving a layer of cells a
+    fifth of the normal thickness, and tilted boundary faces along the domain's edges. A shift of
+    a third puts such planes a third or two thirds into a cell at every refinement level.
+    Default - 0.3333 with cut cells or offset layers, 0 otherwise (the snapped mesher moves its
+    grid points onto the boundary anyway, and a shift would change every existing mesh).
+    Measured 2026-11-21, NACA 0012 in a slab, offset layers - side-plane faces out of plane 1 900
+    to 3 300 without, 0 to 1 with; worst skewness 3.5 without, 1.7 with. The mesh is no longer
+    symmetric about the geometry's centre planes - set 0 where that matters more.
+"/cutCell optimiseVolume":
+  tier: advanced
+  tab: Cut cells
+  type: bool
+  summary: Smooth the volume of a cut mesh at the end, wall points locked (default on with boundary layers, which need it; off without, where it is slow and changed nothing on Rotor37).

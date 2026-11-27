@@ -1,0 +1,34 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+
+surfaceFile     "constant/geometry.fms";
+maxCellSize     0.1;
+localRefinement
+{
+    rotor
+    {
+        cellSize                0.00625;
+        refinementThickness     0.00625;
+    }
+}
+
+boundaryLayers
+{
+    boundaryLayerArchitecture offsetLayers;
+    patchBoundaryLayers
+    {
+        rotor
+        {
+            nLayers                 8;
+            thicknessRatio          1.3;
+            maxFirstLayerThickness  0.0002;
+        }
+    }
+}
+

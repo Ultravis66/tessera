@@ -1,0 +1,18 @@
+# NASA Rotor 37, isolated rotor, 100 % design speed: block "r37_map.dat" of sheet "map data" of rotor37_exp_data.xlsx
+# (read by tests/validation/cases/rotor37.py measured_speedline(); kg/s = lbm/s x 0.45359237). Standard-day corrected
+# (101325 Pa, 288.2 K at the rotor inlet, Suder NASA TM-107310 p. 50). The file does not say where the ratios are taken;
+# Suder's overall performance is formed between survey stations 1 and 4 (TM-107310 pp. 28 and 51).
+massflow_kg_s,massflow_lbm_s,total_pressure_ratio,total_temperature_ratio,adiabatic_efficiency,note
+20.8798,46.032,1.995,1.2451,0.89,choked
+20.8290,45.92,1.992,1.2448,0.889,
+20.8113,45.881,2.018,1.2493,0.891,
+20.6652,45.559,2.065,1.2595,0.887,
+20.5568,45.32,2.071,1.263,0.879,
+20.5196,45.238,2.084,1.2656,0.879,peak eff.
+20.2348,44.61,2.099,1.2706,0.872,
+20.1345,44.389,2.11,1.2718,0.875,
+20.0579,44.22,2.114,1.2747,0.868,
+19.8084,43.67,2.128,1.2797,0.861,
+19.8052,43.663,2.135,1.2807,0.862,
+19.4092,42.79,2.141,1.2858,0.85,near stall
+19.3897,42.747,2.144,1.2871,0.848,
