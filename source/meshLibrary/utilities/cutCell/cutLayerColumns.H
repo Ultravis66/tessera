@@ -1,4 +1,12 @@
 /*---------------------------------------------------------------------------*\
+  Tessera: a cartesian mesher for OpenFOAM, based on cfMesh
+  Copyright (C) 2026 Mitchell Stolk
+  SPDX-License-Identifier: GPL-3.0-or-later
+  This file is part of Tessera, free software under the GNU General Public
+  License version 3 or (at your option) any later version: see COPYING.
+\*---------------------------------------------------------------------------*/
+
+/*---------------------------------------------------------------------------*\
     Stage 5 of cutCellMesher::cut(), with offset layers only: every boundary face on
     the layers' outer edge gets a column of layer cells down to the wall. Feet of the
     columns, fans round sharp edges, which columns are built with layers, as one cell

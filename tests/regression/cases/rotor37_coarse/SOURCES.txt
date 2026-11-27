@@ -1,0 +1,21 @@
+constant/triSurface/Rotor37_cfmesh.stl: the surface of the regression case rotor37_coarse.
+
+ASCII STL, 1900045 bytes, 8973 triangles, sha256
+1ca8684fccc0ad1160f2810253313de07bcb1c98e6a8d1f8bc5c2efa48caa53b.
+Solids: inlet, outlet, hub, shroud, periodic_1, periodic_2, blade_1 to blade_4 (no tip-gap solid).
+Extent x 0.1726 to 0.2567 m, y -0.0446 to 0.0446 m, z -0.08 to 0.13 m (axis z): a sector of the
+NASA Rotor 37 transonic compressor rotor (36 blades) with periodic sides.
+
+What the repository says about it:
+  * docs/DEVELOPMENT.md: rotor37_coarse is "a 4x coarsened production Rotor37 setup that exercises the
+    boundary-layer and patch-role code".
+  * The file came into this repository on 2026-11-18 with the regression suite; no commit or document
+    says where the surface itself was made.
+  * The validation case uses a related surface of the same user, Rotor37_cfmesh_gap.stl, with the tip gap
+    (tests/validation/data/rotor37/SOURCES.txt).
+  * The Rotor 37 geometry itself is NASA's (Reid and Moore, NASA TP-1337, 1978; see
+    tests/validation/data/rotor37/SOURCES.txt for the documents).
+
+Not established from the repository (to be filled in by the owner before release):
+  ORIGIN: [PLACEHOLDER - who made this surface and from what (blade coordinates of which source, CAD tool)]
+  TERMS:  [PLACEHOLDER - terms under which the surface may be redistributed]

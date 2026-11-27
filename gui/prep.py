@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Pre-processor tab: one working surface held in memory, edited through the
 operations of tools/preprocess/surface.py, with undo, and exported as a geometry
 file or a new case. Nothing is written until the user exports.

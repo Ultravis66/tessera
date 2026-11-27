@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """MCP server for the mesher: lets an AI assistant (Claude, GPT/Codex) inspect,
 explain, change and run mesh cases through tools instead of reading logs.
 

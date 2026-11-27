@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Turbulent pipe flow of water, Re = 1e5, k-omega SST with wall functions."""
 import numpy as np
 import geom

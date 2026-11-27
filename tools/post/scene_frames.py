@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A recorded view (tools/post/scenes.py) drawn to numbered pictures without a browser: on a cluster, over ssh, or
 for the assistant.
 

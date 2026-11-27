@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Pre-processor, the Bodies group: a block and a pin are added to the open case's surface, the
 // pin is subtracted from the block, copies are made along a line, and the copies are split into
 // separate bodies again.

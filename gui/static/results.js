@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Results tab: the saved solution drawn as layers (coloured boundary surfaces, plane cuts,
 // iso-surfaces, streamlines, vector arrows), one colour scale per quantity, a probe on click,
 // and a report of surface averages. The geometry and values come from the server

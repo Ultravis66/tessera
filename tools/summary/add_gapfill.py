@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Count the cells across every gapFill gap of a meshed case and add the result
 to <case>/run_summary.json (key "gapFill"). Does nothing when the meshDict has
 no gapFill entries.

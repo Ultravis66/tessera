@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Sliding mesh: join a rotating region and the region around it into one case.
 
     tools/solver/sliding.py assemble --stator CASE --rotor CASE --out CASE

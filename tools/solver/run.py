@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Running the solver of a case and reading its progress.
 
     start(case, model, bashrc, fresh=False)   write the run script, launch it detached

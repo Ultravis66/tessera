@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The folder browser: walk the folders, open a case that is outside the case folders,
 // add a folder of cases to the case list and take it out again.
 import { harness } from './lib.js';

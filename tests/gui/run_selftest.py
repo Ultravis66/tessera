@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Browser self-tests of the GUI: a headless Chromium-family browser loads the page with
 ?selftest=<name>, the page runs tests/gui/selftest/<name>.js and writes a report into the
 DOM; this script prints it and saves a screenshot.

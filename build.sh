@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build cfMesh v2 into ./build: build/lib (libmeshLibrary), build/bin (cartesianMesh, meshRepair,
 # meshQualityFields, meshDebug). Sources are copied to build/src first, so the source
 # tree stays clean. OpenFOAM's bashrc resets FOAM_USER_*, so it is sourced first.

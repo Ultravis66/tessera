@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Meshing a geometry part by part, and joining the parts.
 
 A project is a folder with one geometry (a surface file with named patches), a meshDict with the

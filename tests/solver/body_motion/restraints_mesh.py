@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Springs and dampers in the mesh mover of a real case: a dry run (the body moved by the acceleration on it and the
 springs alone, no flow) with OpenFOAM's mesh-motion-only solver.
 

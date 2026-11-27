@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Shared helpers of the browser self-tests: collect script errors, wait for conditions,
 // write a report into the page (the runner reads it from the dumped DOM).
 export function harness() {

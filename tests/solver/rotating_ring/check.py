@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Check the rotating-frame null test: a ring duct with no blades, slip walls and uniform axial inflow must
 keep uniform axial flow at any frame speed.
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Supersonic flow over a 10 degree compression ramp, Mach 2, inviscid (oblique shock)."""
 import numpy as np
 import geom

@@ -1,4 +1,12 @@
 /*---------------------------------------------------------------------------*\
+  Tessera: a cartesian mesher for OpenFOAM, based on cfMesh
+  Copyright (C) 2026 Mitchell Stolk
+  SPDX-License-Identifier: GPL-3.0-or-later
+  This file is part of Tessera, free software under the GNU General Public
+  License version 3 or (at your option) any later version: see COPYING.
+\*---------------------------------------------------------------------------*/
+
+/*---------------------------------------------------------------------------*\
     Stage 3c of cutCellMesher::cut(): how the cut face of a cell is split. Along
     the line between two junction points (one face per patch), at a corner of
     three surfaces, and, with cutCell/recoverSharpEdges, along the sharp edges and

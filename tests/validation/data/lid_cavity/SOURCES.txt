@@ -1,0 +1,39 @@
+Lid-driven cavity: data files of the validation case tests/validation/cases/lid_cavity.py.
+Every file here is an unchanged copy of a file fetched 2026-11-26.
+
+The reference is U. Ghia, K. N. Ghia and C. T. Shin, "High-Re solutions for incompressible flow using the
+Navier-Stokes equations and a multigrid method", J. Comput. Phys. 48 (1982) 387-411,
+doi:10.1016/0021-9991(82)90058-4. The paper itself was NOT fetched (not openly available); its Tables I and II
+come from two independent reproductions that both say they are Ghia's tables, and which agree in every value
+but one (Table II, Re 1000, x = 0.9063: -0.51500 in ghiav.txt, -0.51550 in the Oceananigans script; which one the
+paper prints was not checked). Table V (the primary vortex centres) is in neither and was not found in any
+fetchable source: the vortex centre is not compared.
+
+Files:
+  ghiau.txt   "Lid-driven cavity flow benchmark u-velocity values from Ghia, U. K. N. G., Ghia, K. N., & Shin, C. T.
+              (1982), Journal of computational physics, 48(3), 387-411." (GitHub gist by ivan-pi, 2019)
+              Ghia's TABLE I: u along the vertical line through the cavity's centre, Re 100 to 10000.
+              https://gist.githubusercontent.com/ivan-pi/3e9326d18a366ffe6a8e5bfda6353219/raw/1b746e02ecf16771b476ee82ebaf3a7e802ab9dc/ghiau.txt
+  ghiav.txt   "Lid-driven cavity flow benchmark v-velocity values from Ghia, ..." (GitHub gist by ivan-pi, 2019)
+              Ghia's TABLE II: v along the horizontal line through the centre. The file's own note:
+              "[Note: The velocity for Re = 400 and point (x,v) = (0.9063,-0.23827) is probably wrong]"
+              https://gist.githubusercontent.com/ivan-pi/caa6c6737d36a9140fbcf2ea59c78b3c/raw/381b4741681c94bebfcded14666c37dee7d6b77d/ghiav.txt
+  oceananigans_plot_lid_driven_cavity.py
+              Validation script of the Oceananigans.jl ocean model (CliMA), "Data from tables 1, 2, and 4 of Ghia et
+              al. (1982)": Tables I and II (there named v along y and w along z) and the vorticity table. Used only
+              as the second reproduction to check the first against.
+              https://raw.githubusercontent.com/CliMA/Oceananigans.jl/main/validation/lid_driven_cavity/plot_lid_driven_cavity.py
+              (last commit touching the file: 32eaf7336260726ab1a586b377e59351a92ddf3b)
+  lethe_ref-2d-erturk-u.txt
+              "x-velocity along vertical line with x=0.5 from Erturk,Corke 2005": E. Erturk, T. C. Corke and
+              C. Gokcol, Int. J. Numer. Methods Fluids 48 (2005) 747-774, Re 1000 to 21000, from the examples of the
+              Lethe CFD code (Polytechnique Montreal). Used only for the tolerances (the difference between two
+              published solutions at Re 1000).
+              https://raw.githubusercontent.com/chaos-polymtl/lethe/master/examples/incompressible-flow/2d-lid-driven-cavity/ref-2d-erturk-u.txt
+              (last commit touching the file: 322268e3a51c13ec81e76057822deb0bc061da42)
+
+sha256:
+  51b65a487eb5b424b4aecdd11ebfa612e3dc646a04217bdd8b14c20cf72f3b54  ghiau.txt
+  9589dde451862382a4d0c552a05407b0360c35d129140c668b1a5d477fcd14d0  ghiav.txt
+  5c9309f12f328f6e5006133fc2f95438d81fa3904aa8b480c248b028061d81cc  oceananigans_plot_lid_driven_cavity.py
+  900bd78cbee932a6aa30a8366119c26e53ba61fb3be729dd24c078c298c64c9e  lethe_ref-2d-erturk-u.txt

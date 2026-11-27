@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Meshing part by part and joining the parts (tools/parts/parts.py). Meshes only: no solver runs.
 
     tests/parts/run.py [--build DIR] [--threads N] [--work DIR]

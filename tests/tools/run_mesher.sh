@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run cartesianMesh (and checkMesh) on a case with crash and stall detection.
 #
 #   tests/tools/run_mesher.sh <case dir> <build prefix> [threads] [timeout minutes] [stall minutes]

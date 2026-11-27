@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Checks of validation case definitions and solver files that need no solver run (2026-11-25).
 
     tests/validation/setup_checks.py [--build DIR] [--work DIR] [--sections 1,2,...]
@@ -40,6 +41,26 @@
      the turbulence keep least squares; with Gauss linear chosen, and compressible flow on automatic, no grad(p)
      entry is written (files as before). Least squares for p diverged in the wall-resolved layers round the blunt
      trailing edge of the 2D NACA 0012 (tests/solver/wall_layers_corner/run.py is the run). Uses the mesh of check 1.
+  9. lid_cavity (2026-11-26): the reference files against the checksums in SOURCES.txt; the two reproductions of
+     Ghia's tables agree but for the one value the case names; the measures on the tables themselves give 0; the
+     point the source flags is left out; Ghia against Erturk et al. inside half the tolerances; the vortex-centre
+     measure on a made-up vortex; every variant meshed (one thread) and set up without errors, with the lid
+     moving and the pressure pinned in one cell (a closed box).
+ 10. backward_step (2026-11-26): the TMR files against SOURCES.txt; the geometry read from the TMR's grid and map
+     files; Re_H and the inflow turbulence; the measures on CFL3D's and the measured data themselves (0), on
+     made-up Cf curves, CFL3D's reattachment against the TMR text and CFL3D SST against the measurements inside
+     the tolerances; every variant meshed (one thread) and set up without errors, wall treatment as named.
+ 11. tmr_flat_plate (2026-11-26): the reference files against the checksums of their SOURCES.txt; the domain against
+     the TMR's grid file; Re and the inflow turbulence against the page's numbers; the measures on the reference
+     itself (zero difference); the tolerances and their basis recomputed from the TMR's files; every variant meshed
+     (2D mesher, two threads) and set up without errors, with the TMR's inflow k and omega in the written files and
+     the wall treatment each variant names.
+ 12. tmr_bump (2026-11-26): the same for the bump; the bump formula against the TMR grid's wall line.
+ 13. naca0012_sweep, the 2D study at 10 degrees (2026-11-26): the TMR data files against the checksums in their
+     SOURCES.txt, the CFL3D SST cp integrated on the TMR section gives its file's lift, the SA grid-study split;
+     the case's section (standard NACA 0012, base 0.252 % of the chord) and the TMR's (closes at x/c = 1,
+     11.894 % thick); then every study variant meshed with the 2D mesher (one thread) and set up without errors,
+     its domain as named, its velocity conditions (channel or free stream), stopped by the steady forces.
 """
 import argparse
 import importlib.util
@@ -532,6 +553,121 @@ def rotor37_checks(runner, work):
         print('  skip  the old run\'s station numbers (ROTOR37_OLD_RUN not given)')
 
 
+def sources_match(folder):
+    """Every file named in a data folder's SOURCES.txt sha256 list is there with that checksum: [(file, ok)]."""
+    import hashlib
+    text = (folder / 'SOURCES.txt').read_text()
+    rows = re.findall(r'^\s+([0-9a-f]{64})\s+(\S+)\s*$', text.split('sha256:')[-1], re.M)
+    return [(name, (folder / name).exists() and hashlib.sha256((folder / name).read_bytes()).hexdigest() == h) for h, name in rows]
+
+
+def variant_setups(runner, mod, work, variants):
+    """Each variant meshed (as defined, one thread) and set up with the solver not run: [(name, mesh status, errors)]."""
+    import setup as SETUP
+    out = []
+    for v in variants:
+        res = runner.run_variant(mod, v, str(work), 1, True)
+        d = work / mod.__name__.replace('vcase_', '') / v['name']
+        errs = []
+        if res.get('error') and 'saved no results' not in res['error']:
+            errs.append(res['error'])
+        elif (d / 'constant' / 'polyMesh' / 'owner').exists():
+            errs += [p['message'] for p in SETUP.problems(d, SETUP.load(d)) if p['level'] == 'error']
+        out.append((v['name'], str(res.get('mesh', '')), errs, d))
+    return out
+
+
+def lid_cavity_checks(runner, work):
+    print('9. lid_cavity: Ghia\'s tables, the measures on them, tolerances, variant meshes and setups')
+    import numpy as np
+    lc = load_case('lid_cavity')
+    files = sources_match(lc.DATA)
+    check(len(files) == 4 and all(ok for _, ok in files), 'reference files present with their checksums: %s'
+          % ', '.join('%s %s' % (n, 'ok' if ok else 'MISSING OR CHANGED') for n, ok in files))
+    diff = lc.reproductions_agree()
+    check(diff == [('v', 1000, 0.9063, -0.515, -0.5155)],
+          'the two reproductions of Ghia\'s tables differ only at Table II, Re 1000, x 0.9063 (-0.51500 / -0.51550): %s' % diff)
+    for re_ in (100, 400, 1000):
+        for line in ('u', 'v'):
+            x, v = lc.graded_points(re_, line)
+            xa, va = lc.ghia(re_)[line]
+            check(lc.differences(xa, va, x, v) == (0.0, 0.0) and len(xa) == 17,
+                  'Re %d, %s: the measures applied to the table itself give 0 (%d points graded of 17)' % (re_, line, len(x)))
+    check(len(lc.graded_points(400, 'v')[0]) == 14 and any('0.9063,-0.23827' in s for s in lc.flagged_notes()),
+          'Re 400, v at x 0.9063 left out: the source says "%s"' % '; '.join(lc.flagged_notes()))
+    xa, va = lc.ghia(100)['u']
+    check(abs(lc.differences(xa, va + 0.01, xa[1:-1], va[1:-1])[0] - 0.01) < 1e-12, 'table + 0.01: RMS 0.01')
+    n, rms, mx = lc.published_difference()
+    check(n == 9 and rms < lc.TOL_RMS / 2 and mx < lc.TOL_MAX / 2,
+          'Ghia against Erturk et al. at Re 1000: %d points, RMS %.4f, largest %.4f (tolerances %.2f and %.2f)' % (n, rms, mx, lc.TOL_RMS, lc.TOL_MAX))
+    g = np.linspace(0, 1, 201)
+    X, Y = np.meshgrid(g, g)
+    u = np.gradient(-np.exp(-((X - 0.6) ** 2 + (Y - 0.7) ** 2) / 0.02), g, axis=0)
+    xv, yv, _ = lc.vortex_centre(g, g, u)
+    check(abs(xv - 0.6) < 2e-3 and abs(yv - 0.7) < 2e-3, 'vortex centre of a made-up vortex at (0.6, 0.7): (%.4f, %.4f)' % (xv, yv))
+    check(all(lc.EXPECTED[k] == (0.0, lc.TOL_RMS if 'rms' in k else lc.TOL_MAX, 'U') for k in ('u_rms', 'u_max', 'v_rms', 'v_max')),
+          'tolerances: RMS 0.01 U, largest 0.02 U on both centrelines')
+    for name, mesh, errs, d in variant_setups(runner, lc, work, lc.VARIANTS):
+        ok = mesh.startswith('PASS') and not errs
+        if ok:
+            fvs = (d / 'system' / 'fvSolution').read_text()
+            u0 = (d / '0' / 'U').read_text()
+            ok = 'pRefCell' in fvs and re.search(r'lid\s*\{\s*type\s+fixedValue;\s*value\s+uniform\s+\(1(\.0)? 0(\.0)? 0(\.0)?\)', u0) is not None
+        check(ok, '%s: mesh %s, setup without errors, lid moving at (1 0 0), pressure pinned%s'
+              % (name, mesh[:60], ('; ' + '; '.join(errs)[:200]) if errs else ''))
+
+
+def backward_step_checks(runner, work):
+    print('10. backward_step: TMR files, geometry from its grid, the measures on its data, tolerances, variant meshes and setups')
+    import numpy as np
+    bs = load_case('backward_step')
+    files = sources_match(bs.DATA)
+    check(len(files) == 12 and all(ok for _, ok in files), 'reference files present with their checksums (%d): %s'
+          % (len(files), ', '.join(n for n, ok in files if not ok) or 'all match'))
+    g = bs.geometry_checks()
+    check((g['x_in'], g['x_out'], g['y_top'], g['y_bottom'], g['upstream_floor'], g['upstream_floor_max'], g['x_symmetry_end'], g['step_x'])
+          == (bs.X_IN, bs.X_OUT, bs.Y_TOP, 0.0, 1.0, 1.0, bs.X_SYM, 0.0),
+          'TMR grid: inflow x %g, outflow %g, top wall %g, floor 1 upstream and 0 behind the step at x %g, symmetry to x %s'
+          % (g['x_in'], g['x_out'], g['y_top'], g['step_x'], g['x_symmetry_end']))
+    check(abs(bs.U_IN * bs.H / bs.NU - 36000) < 1e-6, 'Re_H = %.0f' % (bs.U_IN * bs.H / bs.NU))
+    k = 1.5 * (bs.U_IN * bs.TU) ** 2
+    nut = 0.09 ** 0.25 * bs.L_MIX * np.sqrt(k)
+    check(abs(nut / bs.NU - 0.009) < 1e-9, 'inflow: intensity 0.061 %%, mixing length %.3g m gives nut/nu %.4f (TMR: 0.009)' % (bs.L_MIX, nut / bs.NU))
+    m = bs.measured()
+    for model in ('sst', 'sa'):
+        c = bs.cfl3d(model)
+        check(bs.rms_at(*c['cf'], m['cf'][0], np.interp(m['cf'][0], *c['cf'])) == 0.0 and bs.rms_at(*c['cp'], m['cp'][0], np.interp(m['cp'][0], *c['cp'])) == 0.0,
+              'CFL3D %s against itself: RMS Cf and Cp 0' % model.upper())
+    check(bs.rms_at(m['cf'][0], m['cf'][1], m['cf'][0], m['cf'][1]) == 0.0 and abs(bs.reattachment(m['cf'][0], m['cf'][1]) - 6.28) < 0.01,
+          'measured Cf against itself 0; its own zero crossing at %.2f H (interpolated between taps 5.88 and 7.09; the oil-flow value 6.26)'
+          % bs.reattachment(m['cf'][0], m['cf'][1]))
+    xs = np.linspace(0, 20, 2001)
+    check(abs(bs.reattachment(xs, np.tanh(xs - 6.3) * (xs > 0.5) - 0.2 * (xs < 0.5)) - 6.3) < 1e-6, 'made-up Cf crossing at 6.3: found at 6.3')
+    xs2 = np.linspace(0, 20, 2001)
+    cf2 = np.where(xs2 < 1.2, 0.001, np.tanh(xs2 - 6.3))
+    check(abs(bs.reattachment(xs2, cf2) - 6.3) < 1e-6, 'with a corner eddy at the step\'s foot (positive Cf before 1.2): the last crossing, 6.3')
+    sst, sa = bs.cfl3d_against_measurements('sst'), bs.cfl3d_against_measurements('sa')
+    check(abs(sst['reattach_x'] - 6.54) < 0.01 and abs(sa['reattach_x'] - 6.07) < 0.01,
+          'CFL3D reattachment: SST %.3f, SA %.3f (TMR text: near 6.50 and 6.1)' % (sst['reattach_x'], sa['reattach_x']))
+    check(sst['cf_rms_exp'] <= 2.5e-4 and sst['cp_rms_exp'] <= 0.02,
+          'CFL3D SST against the measurements: RMS Cf %.2e, Cp %.4f: inside the tolerances 2.5e-4 and 0.02' % (sst['cf_rms_exp'], sst['cp_rms_exp']))
+    e = bs.EXPECTED
+    check(abs(e['reattach_x'][0] * e['reattach_x'][1] - 0.35) < 1e-12 and e['cf_rms'] == (0.0, 2.5e-4, '-') and e['cp_rms'] == (0.0, 0.02, '-'),
+          'tolerances: reattachment 0.35 H, RMS Cf 2.5e-4, RMS Cp 0.02 against CFL3D SST')
+    check([v['name'] for v in bs.VARIANTS if v.get('expected') is bs.EXPECTED_SA] ==
+          [v['name'] for v in bs.VARIANTS if v.get('setup', {}).get('physics.turbulence') == 'SpalartAllmaras'],
+          'the Spalart-Allmaras variants (and only they) are graded against CFL3D SA')
+    check(bs.BASE_SETUP.get('initial.potentialFlow') is True,
+          'every variant starts from potential flow (from the uniform stream the wall-resolved coarse mesh fell into a spurious circulation)')
+    for name, mesh, errs, d in variant_setups(runner, bs, work, bs.VARIANTS):
+        ok = mesh.startswith('PASS') and not errs
+        if ok:
+            nut = (d / '0' / 'nut').read_text()
+            resolved = 'res_' in name and 'sa' not in name
+            ok = ('nutLowReWallFunction' in nut) == resolved
+        check(ok, '%s: mesh %s, setup without errors, wall treatment as named%s' % (name, mesh[:60], ('; ' + '; '.join(errs)[:200]) if errs else ''))
+
+
 def gradient_checks(work):
     print('8. least-squares gradients: the pressure\'s stays Gauss linear')
     import shutil
@@ -575,11 +711,181 @@ def gradient_checks(work):
     check('pressure gradient stays Gauss linear' in helptext, 'the gradient field\'s help says so')
 
 
+def sources_checks(data):
+    """Every file SOURCES.txt lists with a sha256 is present and has that checksum."""
+    import hashlib
+    rows = re.findall(r'^\s+([0-9a-f]{64})\s+(\S+)\s*$', (data / 'SOURCES.txt').read_text(), re.M)
+    bad = [n for h, n in rows if not (data / n).exists() or hashlib.sha256((data / n).read_bytes()).hexdigest() != h]
+    check(len(rows) > 0 and not bad, '%s: %d reference files present with the checksums of SOURCES.txt%s'
+          % (data.name, len(rows), ('; differ or missing: ' + ', '.join(bad)) if bad else ''))
+
+
+def tmr_variant_checks(runner, mod, work, wall):
+    """Each variant meshed (2D mesher, two threads) and set up without errors (solver not run); the TMR's inflow
+    turbulence in the written files; the wall treatment as the variant says."""
+    import setup as SETUP
+    for v in mod.VARIANTS:
+        res = runner.run_variant(mod, v, str(work), 2, True)
+        d = work / mod.__name__.replace('vcase_', '') / v['name']
+        errs = []
+        if res.get('error') and 'saved no results' not in res['error']:
+            errs.append(res['error'])
+        model = SETUP.load(d) if (d / 'constant' / 'polyMesh' / 'owner').exists() else None
+        if model:
+            errs += [p['message'] for p in SETUP.problems(d, model) if p['level'] == 'error']
+        check(str(res.get('mesh', '')).startswith('PASS') and not errs, '%s: mesh %s, setup without errors%s'
+              % (v['name'], str(res.get('mesh', ''))[:60], ('; ' + '; '.join(errs)[:200]) if errs else ''))
+        if not model:
+            continue
+        k_in = block((d / '0' / 'k').read_text(), 'boundaryField')
+        om = block((d / '0' / 'omega').read_text(), 'boundaryField')
+        I = float(re.search(r'inlet\s*\{[^}]*intensity\s+([^;]+);', k_in).group(1))
+        L = float(re.search(r'inlet\s*\{[^}]*mixingLength\s+([^;]+);', om).group(1))
+        k = 1.5 * (mod.U * I) ** 2
+        omega = math.sqrt(k) / (0.09 ** 0.25 * L)
+        check(abs(k / mod.K_IN - 1) < 1e-6 and abs(omega / mod.OMEGA_IN - 1) < 1e-6,
+              '%s: inflow k %.4g m2/s2 (9e-9 a^2), omega %.4g 1/s (1e-6 a^2/nu): eddy viscosity %.4f of the molecular one'
+              % (v['name'], k, omega, k / omega / mod.NU))
+        nut = block((d / '0' / 'nut').read_text(), 'boundaryField')
+        want = 'nutLowReWallFunction' if v.get('setup', {}).get('boundaries.%s.wallTreatment' % wall) == 'resolved' else 'nutkWallFunction'
+        check(re.search(r'\b%s\s*\{[^}]*%s' % (wall, want), nut) is not None, '%s: wall %s' % (v['name'], want))
+
+
+def tmr_flat_plate_checks(runner, work):
+    print('11. tmr_flat_plate: reference files, geometry, measures, tolerances, variant setups')
+    import numpy as np
+    fp = load_case('tmr_flat_plate')
+    sources_checks(fp.DATA)
+    g = fp.geometry_checks()
+    check(g['x_inlet'] == -0.33333 and g['x_outlet'] == 2.0 and g['top'] == 1.0 and g['plate_start'] == 0.0 and fp.X_IN == g['x_inlet'],
+          'TMR grid: run-in from x = %g, plate 0 to %g, top %g (the case\'s domain)' % (g['x_inlet'], g['x_outlet'], g['top']))
+    check(abs(g['Re_x1'] - 5e6) < 1 and abs(g['k_over_U2_Re'] - 1.125) < 1e-9 and abs(g['omega_L_over_U'] - 125) < 1e-9,
+          'Re_x 5 million at x = 1; inflow k = %.4g U^2/Re_L, omega = %.4g U/L (page: 1.125 and 125)' % (g['k_over_U2_Re'], g['omega_L_over_U']))
+    check(abs(g['Tu'] - 0.00039) < 0.000005 and abs(g['nut_ratio'] - 0.009) < 1e-12, 'inflow intensity %.4f %%, eddy viscosity %.4f of the molecular one (page: 0.039 %%, 0.009)' % (100 * g['Tu'], g['nut_ratio']))
+    xr, cr = fp.reference_cf()
+    check(abs(fp.at(xr, cr, fp.X_CF) / fp.CF_REF - 1) < 1e-4, 'the Cf curve at x = 0.97: %.6g; the convergence file\'s finest CFL3D value %.6g' % (fp.at(xr, cr, fp.X_CF), fp.CF_REF))
+    yr, ur = fp.reference_uplus()
+    check(fp.rms_relative(xr, cr, xr, cr, fp.CF_WINDOW) == 0.0 and fp.uplus_rms(yr, ur, fp.UPLUS_WINDOW_RES) == 0.0
+          and fp.uplus_rms(yr, ur, fp.UPLUS_WINDOW_WF) == 0.0, 'the measures on the reference itself: Cf RMS 0, u+ RMS 0 (both y+ windows)')
+    check(abs(fp.rms_relative(xr, cr * 1.02, xr, cr, fp.CF_WINDOW) - 0.02) < 1e-12, 'reference + 2 %: Cf RMS 0.02')
+    # the tolerances' basis, from the files
+    cv, inc = fp.convergence(), fp.convergence('cf_incomp_results_sstv.dat')
+    off = [z[0, 3] / fp.CF_REF - 1 for z in inc.values()]
+    g3 = [cv[c][2, 3] / cv[c][0, 3] - 1 for c in ('CFL3D', 'FUN3D')]
+    c2c = fp.rms_relative(*fp.reference_cf('FUN3D'), xr, cr, fp.CF_WINDOW)
+    dB = math.log(9.8 * 30.0) / 0.41 - float(np.interp(np.log10(30.0), np.log10(yr), ur))
+    wf = 2 * dB / math.sqrt(2 / fp.CF_REF)
+    check(0.006 < min(off) and max(off) < 0.012 and -0.013 < min(g3) and max(g3) < -0.009 and c2c < 0.002 and 0.09 < wf < 0.10,
+          'basis: incompressible +%.2f..+%.2f %%, third grid %.2f / %.2f %%, CFL3D-FUN3D RMS %.2f %%, wall-function shift at y+ 30 %.1f %%'
+          % (100 * min(off), 100 * max(off), 100 * g3[0], 100 * g3[1], 100 * c2c, 100 * wf))
+    e, w = fp.EXPECTED, fp.EXPECTED_WF
+    check(e['Cf_x097'] == (fp.CF_REF, 0.03, '-') and e['Cf_rms'][1] == 0.03 and e['uplus_rms_x097'][1] == 0.02
+          and w['Cf_x097'][1] == 0.12 and w['Cf_rms'][1] == 0.12 and w['uplus_rms_x097'][1] == 0.06,
+          'tolerances: resolved Cf 3 %, RMS 3 %, u+ 2 %; wall functions 12 %, 12 %, 6 %')
+    check(all(('expected' in v) == ('wallTreatment' not in str(v.get('setup', {}))) for v in fp.VARIANTS),
+          'the wall-function variants (and only they) carry the wider tolerances')
+    tmr_variant_checks(runner, fp, work, 'plate')
+
+
+def tmr_bump_checks(runner, work):
+    print('12. tmr_bump: reference files, geometry, measures, tolerances, variant setups')
+    import numpy as np
+    bp = load_case('tmr_bump')
+    sources_checks(bp.DATA)
+    g = bp.geometry_checks()
+    check(g['x_inlet'] == bp.X_IN == -25.0 and g['x_outlet'] == bp.X_OUT == 26.5 and g['top'] == bp.H == 5.0,
+          'TMR grid: inflow x = %g, outflow %g, top %g (the case\'s domain)' % (g['x_inlet'], g['x_outlet'], g['top']))
+    check(g['grid_wall_vs_formula'] < 2e-7 and abs(g['bump_height'] - 0.05) < 1e-12 and abs(g['x_bump_top'] - 0.75) < 1e-4,
+          'the bump formula against the TMR grid\'s wall: %.2g; height %.4f at x = %.4f' % (g['grid_wall_vs_formula'], g['bump_height'], g['x_bump_top']))
+    check(abs(g['Tu'] - 0.00039) < 0.000005 and abs(g['nut_ratio'] - 0.009) < 1e-12 and abs(bp.U * 1.0 / bp.NU - 3e6) < 1,
+          'Re 3 million per m, inflow %.4f %%, eddy viscosity ratio %.4f' % (100 * g['Tu'], g['nut_ratio']))
+    pts = np.array(bp.wall_points(0.002))
+    check(abs(pts[:, 1].max() - 0.05) < 1e-9 and pts[0, 0] == 0.0 and pts[-1, 0] == 1.5 and np.all(np.diff(pts[:, 0]) > 0),
+          'the ribbon\'s wall: 0 to 1.5, top 0.05')
+    for s in bp.STATIONS:
+        xr, cr = bp.reference('cf')
+        check(abs(np.interp(s, xr, cr) / bp.CF_REF[s] - 1) < 0.005, 'x = %.4f: the Cf curve %.5g, the convergence file %.5g' % (s, np.interp(s, xr, cr), bp.CF_REF[s]))
+    xr, cr = bp.reference('cf')
+    xq, cq = bp.reference('cp')
+    check(bp.FP.rms_relative(xr, cr, xr, cr, bp.CF_WINDOW) == 0.0, 'Cf RMS of the reference against itself 0')
+    z = bp.FP.zones(bp.DATA / 'cp_bump_sst2003.dat')['CFL3D']
+    check(abs(z[0, 1]) < 0.002 and abs(z[-1, 1]) < 0.001 and abs(bp.CP_REF[0.75] + 0.66987) < 1e-5,
+          'Cp against the free stream: %.5f at the inflow, %.5f at the outflow; %.5f at x = 0.75' % (z[0, 1], z[-1, 1], bp.CP_REF[0.75]))
+    cv = bp.convergence()
+    g3 = [cv['%s sst-2003, x=%s' % (c, s)][3, 3] / cv['CFL3D sst-2003, x=%s' % s][0, 3] - 1 for c in ('CFL3D', 'FUN3D') for s in bp.STATIONS]
+    f = bp.reference('cf', code='FUN3D')
+    c2c = bp.FP.rms_relative(*f, xr, cr, bp.CF_WINDOW)
+    check(max(abs(v) for v in g3) < 0.05 and c2c < 0.01 and abs(bp.PG - 1.0206) < 1e-4,
+          'basis: third-grid Cf errors %s %%, CFL3D-FUN3D RMS %.2f %%, Prandtl-Glauert %.4f'
+          % (' '.join('%+.1f' % (100 * v) for v in g3), 100 * c2c, bp.PG))
+    e, w = bp.EXPECTED, bp.EXPECTED_WF
+    check(all(e['Cf_x%.4f' % s][1] == 0.06 and w['Cf_x%.4f' % s][1] == 0.15 for s in bp.STATIONS) and e['Cf_rms'][1] == 0.07
+          and w['Cf_rms'][1] == 0.16 and e['Cp_x0.7500'][1] == w['Cp_x0.7500'][1] == 0.05 and e['Cp_rms'] == w['Cp_rms'] == (0.0, 0.01, 'Cp'),
+          'tolerances: Cf 6 % (wall functions 15 %), Cf RMS 7 % (16 %), Cp at 0.75 5 %, Cp RMS 0.01')
+    tmr_variant_checks(runner, bp, work, 'bump')
+def naca_checks(runner, work):
+    print('13. naca0012_sweep, the 2D study variants (2026-11-26): the TMR data, the sections, every variant meshed and set up')
+    import hashlib
+    import numpy as np
+    import setup as SETUP
+    sys.path.insert(0, str(REPO / 'tools' / 'validation'))
+    import geom
+    import naca0012_surface as NS
+    data = REPO / 'tests' / 'validation' / 'data' / 'naca0012'
+    src = (data / 'SOURCES.txt').read_text()
+    for f in sorted(data.glob('*.dat')):
+        h = hashlib.sha256(f.read_bytes()).hexdigest()
+        check(h in src, '%s: sha256 as SOURCES.txt states' % f.name)
+    ref = NS.reference(10)
+    L, D = NS.ref_pressure_forces(ref['cp_upper'], ref['cp_lower'], 10)
+    check(abs(L / 1.0778 - 1) < 0.003 and 0.0055 < D < 0.0068,
+          'CFL3D SST cp at 10 degrees integrated on the TMR section: Cl %.4f (its file: 1.0778), Cd_p %.5f (Cd 0.01236 less a friction of about 0.0062)' % (L, D))
+    check(len(ref['cf_upper']) == 255 and ref['cf_upper'][:, 0].max() > 0.99 and 'gregory_upper' in ref and 'ladson' in ref,
+          'cf (upper side, %d points), Gregory and Ladson cp at 10 degrees read' % len(ref['cf_upper']))
+    fam = NS.tecplot_zones(data / 'cfl3d_results_sa_withN.dat')['CFL3D, Family II, SA model, 10 deg']
+    check(abs(fam[0, 4] - 0.0060119) < 1e-6 and abs(fam[0, 5] - 0.0062008) < 1e-6,
+          'SA family II, finest grid: CDp %.6f, CDv %.6f (the split the case quotes, point vortex on)' % (fam[0, 4], fam[0, 5]))
+    # the sections: the case's (standard NACA, blunt) and the TMR's (scaled, sharp)
+    pts, le = geom.naca4(0.12, 160, 1.0, 0.0, True)
+    te = pts[0, 1] - pts[-1, 1]
+    check(abs(te - 0.6 * 2 * (0.2969 - 0.1260 - 0.3516 + 0.2843 - 0.1015)) < 1e-12 and abs(te - 0.00252) < 1e-5,
+          'case section: blunt base %.5f chord thick at x/c = 1 (standard NACA 0012, its chord 1 is the reference length)' % te)
+    check(abs(pts[:, 0].min()) < 1e-12 and abs(pts[:, 0].max() - 1) < 1e-12 and abs(2 * pts[:, 1].max() - 0.12) < 2e-4,
+          'case section: x from 0 to 1, thickness %.4f' % (2 * pts[:, 1].max()))
+    x = np.linspace(0, 1, 200001)
+    check(abs(NS.tmr_y(1.0)) < 1e-8 and abs(2 * NS.tmr_y(x).max() - 0.11894) < 5e-5 and abs(NS.SCALE - 1.008930411365) < 1e-12,
+          'TMR section: closes at x/c = 1 (y %.1e), thickness %.5f (TMR: approximately 0.11894), the NACA formula on 0..%.6f' % (NS.tmr_y(1.0), 2 * NS.tmr_y(x).max(), NS.SCALE))
+    # every 2D study variant: meshed (one thread), set up without errors, the domain and the far-field conditions as named
+    nc = load_case('naca0012_sweep')
+    for v in [v for v in nc.VARIANTS if v['name'] in {s['name'] for s in nc.STUDY}]:
+        res = runner.run_variant(nc, v, str(work), 1, True)
+        d = work / 'naca0012_sweep' / v['name']
+        errs = [res['error']] if res.get('error') and 'saved no results' not in res['error'] else []
+        model = SETUP.load(d) if (d / 'constant' / 'polyMesh' / 'owner').exists() else None
+        if model:
+            errs += [q['message'] for q in SETUP.problems(d, model) if q['level'] == 'error']
+        if not check(str(res.get('mesh', '')).startswith('PASS') and not errs, '%s: mesh %s, setup without errors%s'
+                     % (v['name'], str(res.get('mesh', ''))[:40], ('; ' + '; '.join(errs)[:200]) if errs else '')):
+            continue
+        b = re.search(r'bounding box\s*\(([^)]*)\)\s*\(([^)]*)\)', (d / 'log.checkMesh').read_text())
+        lo, hi = [list(map(float, g.split())) for g in b.groups()]
+        check(abs(lo[0] - v['X0']) < 1e-6 and abs(hi[0] - v['X1']) < 1e-6 and abs(lo[1] + v['H']) < 1e-6 and abs(hi[1] - v['H']) < 1e-6,
+              '%s: domain x %g..%g, y +-%g chords' % (v['name'], lo[0], hi[0], hi[1]))
+        files = SETUP.generate(d, model)
+        ff = v.get('setup', {}).get('boundaries.top.role') == 'farField'
+        want = {'inlet': 'freestreamVelocity' if ff else 'surfaceNormalFixedValue', 'outlet': 'freestreamVelocity' if ff else 'inletOutlet',
+                'top': 'freestreamVelocity' if ff else 'symmetry', 'bottom': 'freestreamVelocity' if ff else 'symmetry'}
+        got = {q: entry(re.search(r'\b%s\s*\{[^}]*\}' % q, files['0/U']).group(0), 'type') for q in want}
+        check(got == want, '%s: velocity conditions %s' % (v['name'], got))
+        check(abs(float(model['numerics']['residualTarget']) - 1e-9) < 1e-15 and model['run'].get('steadyStop', True),
+              '%s: stopped by the steady forces, not by the residuals (target 1e-9)' % v['name'])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--build', default=str(REPO / 'build-of14'))
     ap.add_argument('--work', default=str(REPO / 'work' / 'setup_checks'))
-    ap.add_argument('--sections', default='1,2,3,4,5,6,7,8', help='which sections to run (numbers, comma-separated)')
+    ap.add_argument('--sections', default='1,2,3,4,5,6,7,8,9,10,11,12,13', help='which sections to run (numbers, comma-separated)')
     a = ap.parse_args()
     on = set(a.sections.split(','))
     os.environ['VALIDATION_BUILD'] = a.build
@@ -591,7 +897,10 @@ def main():
     runner.sh = lambda cmd, cwd, log, timeout, **kw: (Path(log).write_text('not solved (setup_checks)\n') and 0) if 'foamRun' in cmd else 0
     for k, f in (('1', lambda: cylinder_checks(runner, work)), ('2', lambda: nozzle_checks(runner, work)), ('3', lambda: wall_checks(work)),
                  ('4', lambda: sajben_checks(runner, work)), ('5', lambda: correctors_checks(work)), ('6', lambda: dam_break_checks(runner, work)),
-                 ('7', lambda: rotor37_checks(runner, work)), ('8', lambda: gradient_checks(work))):
+                 ('7', lambda: rotor37_checks(runner, work)), ('8', lambda: gradient_checks(work)),
+                 ('9', lambda: lid_cavity_checks(runner, work)), ('10', lambda: backward_step_checks(runner, work)),
+                 ('11', lambda: tmr_flat_plate_checks(runner, work)), ('12', lambda: tmr_bump_checks(runner, work)),
+                 ('13', lambda: naca_checks(runner, work))):
         if k in on:
             f()
     print('\n%d failed' % len(FAILED) + (': ' + '; '.join(FAILED) if FAILED else ''))

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // From one stage to the next: a meshed case offers "Continue to Solver" in the Mesher, a case
 // with a finished run offers "Look at the results" in the Solver tab.
 import { harness } from './lib.js';

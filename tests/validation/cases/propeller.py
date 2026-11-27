@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Marine propeller in open water: thrust and torque against the owner's own snappyHexMesh and STAR-CCM+ runs."""
 from pathlib import Path
 import subprocess

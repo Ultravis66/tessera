@@ -184,3 +184,12 @@ the uninitialised BL thickness settings were found.
 * New meshDict keywords are documented in `schema/docs/*.yaml` (the GUI and
   `docs/MESHDICT_REFERENCE.md` are generated from the schema; `tests/schema/check_schema.py`
   fails on an undocumented setting).
+* Licence statements: a new C/H file starts with the project header (copy it from
+  `source/meshLibrary/utilities/gapFill/gapFill.H`; the short form of
+  `source/meshLibrary/utilities/cutCell/cutClipCells.H` for a file included at namespace scope); a
+  file derived from an OpenFOAM class gets the header of
+  `tools/solver/openfoam/bodyFixedMotion/bodyFixedNewmark.H`, naming the class; a cfMesh file keeps
+  its header. A new Python, JavaScript, shell, CSS or HTML file gets the comment line
+  `SPDX-License-Identifier: GPL-3.0-or-later` near the top (after a shebang; in HTML after the
+  doctype). `tests/release/licence_check.py` (under a second) fails on a file with neither;
+  third-party files and data go in its `EXCLUDE` list with the reason, and in `NOTICE`.

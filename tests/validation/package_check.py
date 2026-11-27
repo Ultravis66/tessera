@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """File-level checks of tools/validation/package.py on a small made-up results root (2026-11-26).
 
     tests/validation/package_check.py [--build DIR] [--work DIR] [--bashrc FILE]

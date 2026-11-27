@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A body moved by the flow, run in the solver: a flap free to turn about one axis in a stream.
 
     tests/solver/body_motion/solve.py [--build DIR] [--cores N] [--steps N] [--work DIR] [--mesh-only]

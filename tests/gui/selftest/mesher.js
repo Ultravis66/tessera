@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The mesher view and the mode switch still work with the other modes loaded.
 import { harness } from './lib.js';
 

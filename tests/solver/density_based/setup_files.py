@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Files-only test of the setup's options for the density-based solver: the face flux (numerics.densityFlux) and
 the stepping (numerics.densityStepping with cflStart, cflMin, cflMax): what tools/solver/setup.py writes for
 central, ausm, hllc and roe, explicit and implicit, stationary and in a rotating frame, for OpenFOAM 13 and 14. No
@@ -82,7 +83,7 @@ def patch_entry(case, field, patch):
 
 
 def open_boundaries(case, ofv):
-    """numerics.densityOpenBoundaries: characteristic (the default) writes densityFluid's condition
+    """numerics.densityOpenBoundaries: characteristic (a choice; the default is fixed) writes densityFluid's condition
     'characteristic' on p and U of pressure outlets, velocity inlets and total-pressure inlets, with the value each
     role imposes, the relaxation length (the box: 2 m) and sigma 0.1; fixed, the central flux (shockFluid) and a
     rotating frame write the usual conditions; the form shows the choice for densityFluid only."""
@@ -94,6 +95,8 @@ def open_boundaries(case, ofv):
     m = fresh(case)
     for p, v in sub:
         m = S.set_value(case, m, p, v)
+    check(str(m['numerics'].get('densityOpenBoundaries')) == 'fixed', '%s: the default is fixed (2026-11-27)' % tag)
+    m = S.set_value(case, m, 'numerics.densityOpenBoundaries', 'characteristic')
     files(case, m)
     for patch, imp, vals in (('outlet', 'pressure', ('pInf 100000.0',)), ('inlet', 'totalPressure', ('p0 120000.0', 'T0 320.0'))):
         for fld in ('p', 'U'):

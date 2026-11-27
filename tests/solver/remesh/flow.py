@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Prescribed motion of a body given by its walls with the mesh replaced on the way, run WITH a
 flow: the flap of tests/solver/remesh/run.py (turning at 20 rpm, travelling at 0.5 m/s, the mesh
 replaced at 0.1 s and 0.2 s) in a stream of 1 m/s of air.

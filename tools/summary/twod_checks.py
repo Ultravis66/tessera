@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Checks of a 2D case's settings against its surface, for what the 2D mesher (cartesian2DMesh)
 does not notice itself.
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Write docs/MESHDICT_REFERENCE.md from schema/meshDict.schema.yaml: every
 setting, grouped by GUI tab, with type, units, default and meaning.
 

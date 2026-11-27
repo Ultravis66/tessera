@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Collapse of a water column (dam break) in a tank open to the air: two fluids with a free surface (VOF), 2D."""
 import math
 
@@ -49,9 +50,9 @@ BASE_SETUP = {
 }
 # One process each: post() reads every saved time, and a parallel run here joins only the last.
 VARIANTS = [
-    {'name': 'a10', 'twoD': True, 'mesh': mesh(A / 10), 'cores': 1, 'solveMinutes': 20, 'note': 'cells a/10 (5.7 mm), 2D mesher'},
-    {'name': 'a20', 'twoD': True, 'mesh': mesh(A / 20), 'cores': 1, 'solveMinutes': 40, 'note': 'cells a/20 (2.9 mm), 2D mesher'},
-    {'name': 'a40', 'twoD': True, 'mesh': mesh(A / 40), 'cores': 1, 'solveMinutes': 120, 'note': 'cells a/40 (1.4 mm), 2D mesher'},
+    {'name': 'a10', 'twoD': True, 'allTimes': True, 'mesh': mesh(A / 10), 'cores': 1, 'solveMinutes': 20, 'note': 'cells a/10 (5.7 mm), 2D mesher'},
+    {'name': 'a20', 'twoD': True, 'allTimes': True, 'mesh': mesh(A / 20), 'cores': 1, 'solveMinutes': 40, 'note': 'cells a/20 (2.9 mm), 2D mesher'},
+    {'name': 'a40', 'twoD': True, 'allTimes': True, 'mesh': mesh(A / 40), 'cores': 1, 'solveMinutes': 120, 'note': 'cells a/40 (1.4 mm), 2D mesher'},
 ]
 # Tolerances. Front speed 15 %: the table of Lobovsky et al. gives 1.30 to 1.74 sqrt(gH) for the dam breaks of this
 # kind measured since (Dressler 1954: 1.54 to 1.74 over three heights; Koshizuka 1996: 1.30; Lobovsky's own 1.34 and

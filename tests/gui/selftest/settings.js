@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Mesher, Settings tab: the groups open, and the per-patch size table (Patches) takes a
 // target and a minimum, shows what the mesher will use, and puts the change with the other edits.
 import { harness } from './lib.js';

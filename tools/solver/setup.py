@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Solver setup for OpenFOAM (Foundation) 13/14: one saved model per case -> the case files.
 
 The model is a plain dictionary (saved as system/solverSetup.json). Everything is entered in
@@ -363,8 +364,12 @@ def defaults(case):
             # the density-based solver's open boundaries (densityFluid only, not in a rotating frame): characteristic
             # = the pressure outlet, velocity inlet and total-pressure inlet let acoustic waves leave and keep their
             # set values at the steady state (the add-on's condition 'characteristic' on p and U); fixed = the
-            # usual conditions (fixed pressure, fixed velocity, total conditions), which reflect them
-            'densityOpenBoundaries': 'characteristic',   # characteristic | fixed
+            # usual conditions (fixed pressure, fixed velocity, total conditions), which reflect them.
+            # fixed is the default since 2026-11-27: on the Sajben diffuser (total-pressure inlet, pressure outlet,
+            # a shock on turbulent wall layers) the characteristic pair did not hold the back pressure (exit p/p0 0.73
+            # and 0.83 for a set 0.82, mass flow a quarter low, not settled in 30 000 iterations); its small tests
+            # (a pulse in a duct, the Mach 0.1 bump) pass. Until that is understood it is a choice, not the default.
+            'densityOpenBoundaries': 'fixed',   # fixed | characteristic
             'nonOrthCorrectors': -1,            # -1 = from the mesh
             'residualTarget': 1e-5,
             'relaxU': 0.7, 'relaxP': 0.3, 'relaxTurbulence': 0.7,
@@ -1221,7 +1226,7 @@ def characteristic_bc(ctx, field, patch, role, b):
     not flat (the condition takes one vector)."""
     if not ctx.density_module or ctx.rotating or ctx.sliding or getattr(ctx, 'moved_body', False):
         return None
-    if str(ctx.m['numerics'].get('densityOpenBoundaries', 'characteristic')) != 'characteristic':
+    if str(ctx.m['numerics'].get('densityOpenBoundaries', 'fixed')) != 'characteristic':
         return None
     bc = {'type': 'characteristic'}
     if role == 'pressureOutlet':
@@ -2576,10 +2581,12 @@ def fv_solution(ctx):
             solvers['MeshPhi'] = {'solver': 'smoothSolver', 'smoother': 'symGaussSeidel', 'tolerance': 1e-2, 'relTol': 0}
         body['PIMPLE'] = control
         body['relaxationFactors'] = {'equations': {'".*"': 1}}
-    if ctx.liquid and not ctx.fixes_pressure():
-        # a closed box of liquid: the pressure level is free, pin it in one cell
+    if (ctx.liquid or not ctx.compressible) and not ctx.fixes_pressure():
+        # a closed box (of liquid, or of incompressible fluid: a lid-driven cavity): the pressure level is free, pin
+        # it in one cell. Before 2026-11-26 only the liquid got this, and incompressibleFluid stopped at once in a
+        # closed box ("Unable to set reference cell for field p") although the form said p would be pinned.
         key = 'PIMPLE' if 'PIMPLE' in body else 'SIMPLE'
-        body[key].update({'pRefCell': 0, 'pRefValue': float(ctx.m['initial']['p'])})
+        body[key].update({'pRefCell': 0, 'pRefValue': ctx.p_file(ctx.m['initial']['p'])})
     body['potentialFlow'] = {'nNonOrthogonalCorrectors': max(ncorr, 3)}
     return foam_file('dictionary', 'system', 'fvSolution', body)
 
@@ -3821,8 +3828,8 @@ def form(case, model):
                                    help='AUSM+-up scales its dissipation at low speed with this number: the free stream\'s Mach number. 0 takes it from the fastest inlet, far field or starting velocity (and the frame\'s speed at the outermost point of the mesh), not below 0.1: now %.3g.' % density_mach_ref(ctx)))
         if ctx.density_module and not (ctx.rotating or ctx.sliding or getattr(ctx, 'moved_body', False)):
             numerics.append(_field('numerics.densityOpenBoundaries', 'Open boundaries', 'choice',
-                                   nm.get('densityOpenBoundaries', 'characteristic'),
-                                   options=[['characteristic', 'Let waves out (characteristic)'], ['fixed', 'Fixed values (reflect waves)']],
+                                   nm.get('densityOpenBoundaries', 'fixed'),
+                                   options=[['fixed', 'Fixed values (reflect waves)'], ['characteristic', 'Let waves out (characteristic; experimental)']],
                                    help='How pressure outlets, velocity inlets and total-pressure inlets treat sound waves. Let waves out: a wave reaching the boundary leaves (a pressure pulse in a duct comes back at 1 to 2 % of its height against all of it with fixed values), and the set pressure, velocity or total conditions are kept exactly once the flow has settled, so a steady run converges where fixed values keep a channel ringing (Mach 0.1 bump: settled in 1900 iterations against never). Fixed values: the usual conditions. Not in a rotating frame.'))
         if ctx.pseudo:
             # the implicit step and its automatic Courant number (steady runs only)

@@ -1,4 +1,12 @@
 /*---------------------------------------------------------------------------*\
+  Tessera: a cartesian mesher for OpenFOAM, based on cfMesh
+  Copyright (C) 2026 Mitchell Stolk
+  SPDX-License-Identifier: GPL-3.0-or-later
+  This file is part of Tessera, free software under the GNU General Public
+  License version 3 or (at your option) any later version: see COPYING.
+\*---------------------------------------------------------------------------*/
+
+/*---------------------------------------------------------------------------*\
     Stage 1 of cutCellMesher::cut(): what is known of the surface before any distance is
     taken. Normals and patch orientation, which patches are flat, the offset-layer
     settings per patch, which flat boundaries are cut exactly, and walls that face

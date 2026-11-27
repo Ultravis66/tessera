@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Schema checks (run with the regression suite):
 
 1. schema/meshDict.schema.yaml matches the keys the code reads

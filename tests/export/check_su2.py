@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Check an SU2 file written by tools/export/export_mesh.py against the OpenFOAM mesh it came from.
 
 Checks (all must hold for PASS):

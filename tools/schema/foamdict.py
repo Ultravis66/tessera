@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Minimal reader for OpenFOAM dictionaries such as system/meshDict.
 
 Parses into Python values: dictionaries -> dict, ( ... ) lists -> list,

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The mesh round a body that is free about all three axes with tilted principal axes, moved by OpenFOAM 13's mover
 add-on (placedSixDoFRigidBodyMotion) or OpenFOAM 14's: a dry run (no flow, the body moved by its start velocities
 and an acceleration alone) with OpenFOAM's mesh-motion-only solver.

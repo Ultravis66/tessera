@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Small line chart (SVG) for run monitors: thin lines on one axis, a legend, names at the
 // line ends, a hover line with the values, and a table of the latest values.
 // Series colours are fixed per slot (the same quantity keeps its colour in every chart).

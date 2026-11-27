@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The 2D mesher from the GUI: the choice "3D / 2D (experimental)" next to Run mesher.
 
     tests/tools/twod_gui.py [--build DIR]

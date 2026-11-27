@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build the OpenFOAM add-ons of the solver tools (compiled, because OpenFOAM refuses run-time
 # compiled code when run as root):
 #   librotatingFrameWork.so  fvModel rotatingFrameWork, wall condition MRFstationaryWall

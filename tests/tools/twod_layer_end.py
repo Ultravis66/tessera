@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The 2D mesher where layers end at a patch in the same plane.
 
     tests/tools/twod_layer_end.py [--build DIR] [--work DIR]

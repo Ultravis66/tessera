@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Solver-setup test: generate the case files for every physics and boundary combination and
 run each for three steps with the real OpenFOAM solver.
 
@@ -70,7 +71,7 @@ V['sup_implicit_hllc']=sup+[('numerics.densityFlux','hllc')]+imp
 V['sup_mrf_implicit_central']=supTot+[('physics.rotation',True),('physics.rotationRpm',6000.0),('boundaries.orificeRegion.motion','frame')]+imp
 # the characteristic open boundaries (numerics.densityOpenBoundaries, densityFluid in a stationary frame): total-pressure
 # inlet and pressure outlet as type characteristic on p and U
-V['sup_implicit_hllc_totalp']=supTot+[('numerics.densityFlux','hllc')]+imp
+V['sup_implicit_hllc_totalp']=supTot+[('numerics.densityFlux','hllc'),('numerics.densityOpenBoundaries','characteristic')]+imp
 ps=[('physics.time','pseudo')]
 # a body moved by the flow. The orifice plate as the body is only a start-up check of the files: it is no free
 # body (it is joined to the pipe wall), so the mover runs dry here (the fluid's force left out). A real body in

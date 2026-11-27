@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Regression test for the cartesianMesh mesher.
 
     tests/regression/run.py [--build] [--update-golden] [case ...]

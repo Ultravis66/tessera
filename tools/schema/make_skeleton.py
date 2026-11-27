@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build or refresh schema/meshDict.schema.yaml from the keys the code reads.
 
 New keys get a skeleton entry (type, default, readAt, a guessed tier,

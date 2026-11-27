@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Checks of the pre-processor's geometry operations (tools/preprocess/surface.py).
 
     tests/preprocess/test_surface.py

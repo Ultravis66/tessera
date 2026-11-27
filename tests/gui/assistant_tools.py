@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The assistant's pre-processing and solver tools, driven the way the GUI's chat drives them.
 
     tests/gui/assistant_tools.py [--build DIR] [--no-run]

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Springs and dampers on a body moved by the flow: what the solver setup writes, run by OpenFOAM's own rigid body.
 
     tests/solver/body_motion/restraints.py [meshed case with walls]      # OpenFOAM 13 and 14, whichever are built

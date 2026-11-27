@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Results tab: more colour maps, the picture with its colour scale, and stepping through the
 // saved times with every frame saved (numbered PNG files in the case folder, and a video).
 import { harness } from './lib.js';

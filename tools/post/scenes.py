@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Recorded views ("scenes"): the small surface files a run writes for a picture set up in the Results tab, read
 back for drawing, and the size of one frame estimated before the run.
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """What the boundary-layer settings will give, before the mesher runs.
 
 plan(md, patches, bounds) takes the meshDict (a dict), the wall cell size and type of every

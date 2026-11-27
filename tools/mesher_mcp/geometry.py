@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Geometry tools for the assistant: facts about a case's input surface
 (surfaceFile in system/meshDict), computed locally. The assistant gets
 numbers (areas, sizes, gaps, distances), never the triangles themselves.

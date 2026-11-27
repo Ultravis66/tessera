@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Results along a moving body's own axes: the force on its walls along the axes that turn with it, the moment
 about its centre (tools/solver/run.py body_axes, shown in the GUI's run monitor).
 

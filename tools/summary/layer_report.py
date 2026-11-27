@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Measured boundary layers of a mesh, per patch, next to what was asked for.
 
 For every (sampled) face of a layered patch the stack of cells above it is followed from

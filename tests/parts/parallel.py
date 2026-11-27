@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A case joined from parts with a wall that conducts heat between the fluid and a solid part, run in parallel.
 
     tests/parts/parallel.py [joined case] [--cores N] [--steps N] [--bashrc FILE] [--files-only]

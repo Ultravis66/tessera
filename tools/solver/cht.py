@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Conjugate heat transfer: give a meshed fluid case a solid wall to conduct heat in.
 
     tools/solver/cht.py add-solid --case CASE --out CASE --patches "wall1 wall2" --thickness 0.01

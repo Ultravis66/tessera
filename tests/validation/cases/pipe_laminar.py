@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Laminar pipe flow of water, Re = 100 (Hagen-Poiseuille)."""
 import numpy as np
 import geom

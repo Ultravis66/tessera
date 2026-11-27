@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Solver tab: physics, boundaries, numerics and run control of the open case, and the run monitor.
 // The form is described by the server (tools/solver/setup.py); this module draws it, sends each
 // change back, shows the boundary patches coloured by type, and plots the run as it goes.

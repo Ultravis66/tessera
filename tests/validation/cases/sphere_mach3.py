@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Inviscid supersonic flow past a sphere, Mach 3: bow-shock stand-off and stagnation pressure."""
 import numpy as np
 import geom

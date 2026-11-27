@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Numbered frames (frame_0001.png, frame_0002.jpg, ...) stitched into a video, without a browser.
 
     tools/post/stitch.py <frames folder> [--fps N] [--out FILE] [--formats gif,webp,apng,mp4] [--width W]

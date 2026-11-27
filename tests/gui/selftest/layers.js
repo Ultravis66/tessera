@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Settings, Boundary layers: the preview of what the layer settings will give follows the
 // edits and warns; advanced settings are grouped; the run is preceded by the same warnings.
 import { harness } from './lib.js';

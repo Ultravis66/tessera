@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Where a mesh's checkMesh problems are: every face in the checkMesh sets
 (constant/polyMesh/sets, from checkMesh -writeSets) and every face with
 skewness above 3.5 is labelled by the surface patches within --radius of it

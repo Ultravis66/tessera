@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A finished conjugate heat transfer run in the GUI: the run monitor draws the temperatures and
 // the heat through the shared wall, and Results reads the solid beside the fluid.
 //

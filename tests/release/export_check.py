@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """File-level check of tools/release/export.py: the export of this checkout into a temporary folder.
 
     tests/release/export_check.py [--keep]

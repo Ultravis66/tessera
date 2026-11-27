@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Validation runs: geometry -> mesh -> solver setup -> solve -> compare with a known result.
 
     tools/validation/runner.py <case> [variant ...] [--jobs N] [--cores N] [--root DIR] [--keep]
@@ -405,7 +406,8 @@ def run_variant(mod, variant, root, cores, keep):
                     raise RuntimeError('decomposePar failed')
                 pre = ('%s potentialFoam -writep -parallel > log.potentialFoam 2>&1 && ' % mpi) if (k == 0 and model['initial'].get('potentialFlow')) else ''
                 rc = sh(watched('%s%s foamRun -parallel' % (pre, mpi)), d, d / 'log.foamRun', minutes, solver=True)
-                sh('reconstructPar -latestTime', d, d / 'log.reconstructPar', 1200)
+                # (a variant whose comparison follows the flow in time, 'allTimes': True, needs every saved time)
+                sh('reconstructPar' + ('' if variant.get('allTimes') else ' -latestTime'), d, d / 'log.reconstructPar', 1200)
             else:
                 if k == 0 and model['initial'].get('potentialFlow'):
                     sh('potentialFoam -writep', d, d / 'log.potentialFoam', 600)
@@ -552,6 +554,11 @@ def as_defined(mod, variant, r):
     reason = verdict_reason(variant)
     if not reason and r.get('status') == 'INFO' and r.get('results'):
         return dict(r, savedStatus='INFO', **judge(mod, variant, r['results']))     # judged again since
+    if not reason and r.get('status') in ('PASS', 'MISS') and r.get('results'):
+        # the references or tolerances may have changed since the run (2026-11-27: the airfoil against the
+        # measurements): judged again from the saved numbers
+        again = judge(mod, variant, r['results'])
+        return dict(r, savedStatus=r['status'], **again) if again['status'] != r['status'] or again['comparison'] != r.get('comparison') else r
     if not reason or r.get('status') not in ('PASS', 'MISS', 'INFO'):
         return r
     r = dict(r, status='INFO', verdictReason=reason, savedStatus=r.get('savedStatus', r.get('status')))

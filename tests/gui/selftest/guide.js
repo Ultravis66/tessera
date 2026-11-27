@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Guide: the button opens it, sections are listed and shown, tables and lists are rendered,
 // search narrows the sections and "All sections" brings them back.
 import { harness } from './lib.js';

@@ -1,4 +1,12 @@
 /*---------------------------------------------------------------------------*\
+  Tessera: a cartesian mesher for OpenFOAM, based on cfMesh
+  Copyright (C) 2026 Mitchell Stolk
+  SPDX-License-Identifier: GPL-3.0-or-later
+  This file is part of Tessera, free software under the GNU General Public
+  License version 3 or (at your option) any later version: see COPYING.
+\*---------------------------------------------------------------------------*/
+
+/*---------------------------------------------------------------------------*\
     Stage 3a of cutCellMesher::cut(): the cut itself. Where every grid edge is cut
     (and, with cutCell/cutThinParts, where an edge enters and leaves a part thinner
     than the cell), and every grid face clipped once: into what is left of it in

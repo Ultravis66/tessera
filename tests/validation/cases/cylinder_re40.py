@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Steady laminar flow past a circular cylinder, air, Re = 40 (2D, as a thin slab)."""
 import numpy as np
 import geom

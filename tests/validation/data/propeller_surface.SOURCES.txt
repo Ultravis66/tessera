@@ -1,0 +1,19 @@
+propeller_surface.npz: the surface of the marine propeller of the validation case
+tests/validation/cases/propeller.py (read by its geometry()); also the propeller of the regression cases
+tests/regression/cases/propeller_cut_cells and propeller_offset_layers (their constant/geometry.fms).
+
+Contents: arrays "points" (26184 x 3, metres) and "triangles" (52364 x 3, point labels); one wall patch.
+Extent x -0.0306 to 1.1186 m, y and z -0.36 to 0.36 m (diameter 0.72 m, axis x).
+sha256 bf7a8228e39e8ea6855d26f6e2678c7460a5961f996c8e3eb9b44b3dff8322de
+
+What the repository says about where it comes from:
+  * tests/validation/cases/propeller.py: "A four-bladed propeller from a public CAD library, not a catalogued
+    design, so there is no measured data." Its reference values are "the owner's own two computations"
+    (OpenFOAM with snappyHexMesh, and STAR-CCM+) of the same propeller, published with the case settings at
+    github.com/Ultravis66/marine-propeller-simulation.
+  * The commit that added it (2026-11-21) calls it "the owner's propeller".
+
+Not established from the repository (to be filled in by the owner before release):
+  ORIGIN: [PLACEHOLDER - name of the public CAD library, the model's title and author, and its URL]
+  TERMS:  [PLACEHOLDER - the licence or terms of use under which the model may be redistributed]
+  CHANGES: [PLACEHOLDER - how the CAD model became this triangulation (export, scaling, repair), if known]

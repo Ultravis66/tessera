@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What the mesher itself warned about shows in the run panel: a mesh with such a warning passes
 // checkMesh like any other. The case is a coarse paddle with offset layers (warn_layers).
 import { harness } from './lib.js';

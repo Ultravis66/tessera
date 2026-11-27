@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Sajben transonic diffuser, air: a normal shock on turbulent wall layers, against measured wall pressures.
 
 Every reference number comes from the NASA Glenn NPARC Alliance Validation Archive (fetched 2026-11-26);

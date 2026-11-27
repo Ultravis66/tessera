@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Prescribed motion of a body given by its walls, with the mesh re-made on the way: the setup,
 the meshes for the later places (tools/solver/remesh.py), and the motion itself run with
 OpenFOAM's mesh-motion-only solver. No flow is solved.

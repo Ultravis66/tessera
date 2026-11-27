@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Count the cells across a gap: from the faces of one patch, walk cell by cell towards another patch.
 
     tools/summary/gap_count.py <case> <from patch> <to patch> [--json]

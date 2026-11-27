@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Writes constant/geom.fms of this case: the inside of a cylinder along x (radius 0.35, length 0.5, 128
 segments) with three patches: the curved wall, and the two flat ends as patches of their own. The points of
 each rim are NOT exactly in their end's plane: they are up to 1e-6 off it (as the points of a surface from a

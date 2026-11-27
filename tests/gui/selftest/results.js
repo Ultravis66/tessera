@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Results tab on a case with saved results: every kind of layer, the colour scale, the
 // legend, the probe and the surface report.
 import { harness } from './lib.js';

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Springs and dampers on a body moved by the flow, WITH a flow: the flap of tests/solver/remesh/body.py in a
 steady stream, held by springs, run until it is at rest; then the springs must carry the flow's force.
 

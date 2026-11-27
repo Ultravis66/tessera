@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Laminar flow past a NACA 0012 section at Re = 1000: a sharp trailing edge, snapped and cut cells."""
 import numpy as np
 import geom

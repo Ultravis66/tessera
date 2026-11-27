@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Export the public tree: the files of this checkout that are meant to be public, as a new git repository with
 one commit and no remote.
 
@@ -61,7 +62,9 @@ EXCLUDE = [
 
 # Addresses that may appear in the tree: the original cfMesh author's address in the copyright header of every
 # cfMesh file (the header must stay as it is), and the public no-reply identity above.
-ALLOWED_EMAILS = ('franjo.juretic@c-fields.com', AUTHOR[1])
+# (the two nasa.gov addresses: the page curators' public contact lines in the saved copies of NASA's Turbulence
+# Modeling Resource pages under tests/validation/data/tmr_*; the pages are kept unchanged as the record of the source)
+ALLOWED_EMAILS = ('franjo.juretic@c-fields.com', AUTHOR[1], 'clark.c.pederson@nasa.gov', 'ethan.a.vogel@nasa.gov')
 # Addresses that may appear in the commit's metadata.
 ALLOWED_META_EMAILS = (AUTHOR[1],)
 

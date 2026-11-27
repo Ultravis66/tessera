@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """NASA Rotor 37 at design speed: a speed line (mass flow, total pressure ratio, adiabatic efficiency between the
 measuring stations) against the measurements of the isolated rotor.
 
@@ -379,7 +380,13 @@ VARIANTS = [
     # the first run to make: does the solver get through the speed ramp on this case, and where does it choke?
     variant('layers_coarse_choke', 0.008, True, 'as layers_coarse, but only the speed ramp and the points at 100 and 110 kPa',
             stages=stages((100e3, 110e3)), verdict=False,
-            verdictReason='a first look: the start and the choking flow only; the line does not reach 98 % of the choking flow'),
+            verdictReason='a first look: the start and the choking flow only; the line does not reach 98 % of the choking flow'),    # 2026-11-26: the coarse mesh separates on the suction side from 50 to 90 % span (reversed flow on 15 to 21 % of the
+    # blade area; the earlier runs on the 4 mm mesh: 0.2 %), its blade faces are stepped where the separation starts
+    # (6 % of a blade's area tilted more than 30 degrees, 1.7 % on the earlier mesh), and it passes 18.8 to 19.7 kg/s.
+    # The same two points on the sizes of the earlier mesh: is it the mesh?
+    variant('layers_choke', 0.004, True, 'as layers (the sizes of the earlier mesh r_L1), but only the speed ramp and the points at 100 and 110 kPa',
+            stages=stages((100e3, 110e3)), verdict=False,
+            verdictReason='a diagnosis: the choking flow on the finer mesh, against layers_coarse_choke'),
 ]
 
 # ------------------------------------------------------------------ results --

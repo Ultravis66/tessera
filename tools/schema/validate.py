@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Check a case's system/meshDict against schema/meshDict.schema.yaml.
 
 Reports, per setting: keys the mesher does not read (dead or misspelt),

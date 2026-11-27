@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A body moved by the flow (DFBI, up to six degrees of freedom): what the solver setup writes.
 
     tests/solver/body_motion/run.py [meshed case with walls] [sliding-mesh case]

@@ -1,4 +1,12 @@
 /*---------------------------------------------------------------------------*\
+  Tessera: a cartesian mesher for OpenFOAM, based on cfMesh
+  Copyright (C) 2026 Mitchell Stolk
+  SPDX-License-Identifier: GPL-3.0-or-later
+  This file is part of Tessera, free software under the GNU General Public
+  License version 3 or (at your option) any later version: see COPYING.
+\*---------------------------------------------------------------------------*/
+
+/*---------------------------------------------------------------------------*\
     Writes the faces and cells the cut made into the polyMeshGen (writeMesh).
 
     Included by cutCellMesher.C at namespace scope.

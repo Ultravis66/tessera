@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Run the edge-case geometries of cases.py through the mesher and say what came out.
 
     tests/robustness/run.py [--build DIR] [--threads N] [--paths snapped,cut,...] [--work DIR] [case ...]

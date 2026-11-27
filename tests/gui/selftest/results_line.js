@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Results tab: values along a line (XY plot) and its CSV.
 import { harness } from './lib.js';
 

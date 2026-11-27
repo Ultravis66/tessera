@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """How closely a mesh's boundary follows the input surface: distance from every
 boundary point to the surface (surfaceFile in system/meshDict), per patch.
 

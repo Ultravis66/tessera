@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Subsonic compressible flow through the converging-diverging nozzle (pressure-based solver)."""
 import numpy as np
 from scipy.optimize import brentq

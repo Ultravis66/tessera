@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Mesh export: the button is live on a meshed case, the dialog lists the formats with what reads them,
 // and an export writes files into the case (VTK here: quick and needs no other program).
 import { harness } from './lib.js';

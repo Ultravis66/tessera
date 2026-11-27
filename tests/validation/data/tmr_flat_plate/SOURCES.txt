@@ -1,0 +1,42 @@
+Turbulent flat plate (NASA TMR "2DZP"): data files of the validation case tests/validation/cases/tmr_flat_plate.py.
+Every file here is an unchanged copy of a file of the NASA Turbulence Modeling Resource (TMR), fetched 2026-11-26
+from its present home https://tmbwg.github.io/turbmodels/ (the TMR's index page: "As of 02/24/2026, the entire
+TMR site has been relocated to GitHub; the original NASA Langley URL now redirects to a page that points to this
+new site"; old links turbmodels.larc.nasa.gov/<page> are now tmbwg.github.io/turbmodels/<page>).
+Units and normalisation are those of each file's own header (lengths in grid units: the plate is 2 long).
+
+Pages (document titles as in the pages' <title>):
+  flatplate.html       "2D Zero Pressure Gradient Flat Plate Verification - Intro Page": M 0.2, Re 5 million per
+                       unit length, plate from x = 0 to 2, top at y = 1, the note on incompressible codes.
+                       https://tmbwg.github.io/turbmodels/flatplate.html
+  flatplate_sst.html   "SST-Vm Expected Results - 2D Zero Pressure Gradient Flat Plate": CFL3D and FUN3D, inflow
+                       turbulence (k = 9e-9 a^2, omega = 1e-6 rho a^2/mu; Tu 0.039 %, mu_t/mu 0.009), the grid
+                       convergence tables (GCI) and the links to the data files below.
+                       https://tmbwg.github.io/turbmodels/flatplate_sst.html
+
+Files:
+  cf_plate_sstv.dat           Cf against x, CFL3D and FUN3D, SST-Vm, finest grid 545 x 385.
+                              https://tmbwg.github.io/turbmodels/FlatPlate/SST/cf_plate_sstv.dat
+  cf_convergence_sstv.dat     Cf at x = 0.970084071 on the five grids, CFL3D and FUN3D.
+                              https://tmbwg.github.io/turbmodels/FlatPlate/SST/cf_convergence_sstv.dat
+  cf_incomp_results_sstv.dat  the same for three incompressible codes (FUN3D incompressible, SC/Tetra, GHOST).
+                              https://tmbwg.github.io/turbmodels/FlatPlate_validation/cf_incomp_results_sstv.dat
+  flatplate_u+y+_sstv.dat     u+ against log10(y+) at x = 0.97008 and 1.90334, CFL3D, finest grid.
+                              https://tmbwg.github.io/turbmodels/FlatPlate/SST/flatplate_u+y+_sstv.dat
+  flatplate_clust2_4levelsdown_35x25.p2dfmt
+                              the TMR's coarsest grid (PLOT3D, 2D): only its extents are used (run-in from
+                              x = -0.33333, plate from 0 to 2, top at 1), from the grids page
+                              https://tmbwg.github.io/turbmodels/flatplate_grids.html :
+                              https://tmbwg.github.io/turbmodels/FlatPlate/Grids/flatplate_clust2_4levelsdown_35x25.p2dfmt
+
+Not fetched or not used: the validation page's Karman-Schoenherr and Coles curves (flatplate_val.html; this case
+compares with the codes, as the task asked for the TMR's SST results); the field contour files (zip, Tecplot).
+
+sha256:
+  a56bd2d16818456af015b13839f0a991b4b85bfa6c18242e7c331a2c7a4d40e8  cf_plate_sstv.dat
+  e5cde959873804d9b37a83640535309e18d5f1bc269b7bb6a46c460c40cd2a30  cf_convergence_sstv.dat
+  65bbdbae974af5297db4387d67f2f9ac8d3c46750815d684e108a52e850647b9  cf_incomp_results_sstv.dat
+  4a5bf0bcd8a3888bd313d67fd4a78f5cbde826fa0b00c62ac68d342197a534b2  flatplate_u+y+_sstv.dat
+  41c409f49afca8affaafd4a0a49c6ba934eca9007da502fe0c20afbd091500b0  flatplate_clust2_4levelsdown_35x25.p2dfmt
+  20cd14bf102809cbe669b56144e83ad64f853424c75dbe416140ef43131200be  flatplate.html
+  213c681b65279ce689896522c6aff1832dc434592e4b943a4de0aa80842aacc6  flatplate_sst.html

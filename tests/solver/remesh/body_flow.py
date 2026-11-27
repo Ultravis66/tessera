@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A body moved by the flow that turns further than one stretched mesh can take, WITH a flow: the
 flap of tests/solver/body_motion/solve.py, free to turn about its span in a stream of 2 m/s.
 On one mesh that run fails after about 55 degrees of turning (the mesh between the body and

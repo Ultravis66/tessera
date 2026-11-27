@@ -10,8 +10,20 @@ This program is a modified version of cfMesh.
     Licensed under the GNU General Public License version 3 or any later version.
     The files under source/ that carry the cfMesh header ("This file is part of cfMesh") come
     from cfMesh. Many of them were modified for this project from 2026 on; the changes are
-    summarised in CHANGELOG.md. Files without that header under source/ were written for this
-    project.
+    summarised in CHANGELOG.md. Two files that carry cfMesh code without having kept its header
+    (source/executables/cartesian2DMesh/cartesian2DMesh.C and
+    source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorLegacyLayers.C)
+    carry the cfMesh header and the line "Modified for Tessera: Copyright (C) 2026 Mitchell
+    Stolk; see CHANGELOG.md". The other files under source/ were written for this project and
+    carry its own header: "Copyright (C) 2026 Mitchell Stolk" and
+    "SPDX-License-Identifier: GPL-3.0-or-later".
+
+  Files written for this project
+    Copyright (C) 2026 Mitchell Stolk, GNU General Public License version 3 or any later version.
+    The C/C++ files carry the header above; the Python, JavaScript, shell, CSS and HTML files
+    carry the line "SPDX-License-Identifier: GPL-3.0-or-later". tests/release/licence_check.py
+    checks that every file of the project carries one or the other, and lists the files left
+    out (the third-party files below).
 
   cfMesh-OpenFOAM13 (https://github.com/Ultravis66/cfMesh-OpenFOAM13)
     The first public port of cfMesh to OpenFOAM Foundation 13 (version 1.0.0), by the author of
@@ -19,10 +31,27 @@ This program is a modified version of cfMesh.
 
 Other parts:
 
-  tools/solver/openfoam/shockFluidMRF, tools/solver/openfoam/densityFluid
-    Modified copies of the shockFluid solver module of OpenFOAM (Copyright (C) OpenFOAM
-    Foundation, GNU General Public License version 3 or any later version). The files taken
-    from OpenFOAM keep the OpenFOAM Foundation's header.
+  tools/solver/openfoam (add-on libraries for OpenFOAM; OpenFOAM is Copyright (C) OpenFOAM
+  Foundation, GNU General Public License version 3 or any later version)
+    shockFluidMRF, densityFluid: modified copies of the shockFluid solver module of OpenFOAM.
+    The files taken from OpenFOAM keep the OpenFOAM Foundation's header.
+    Files derived from OpenFOAM classes carry a header naming both origins ("Derived from
+    OpenFOAM's <class>, Copyright (C) The OpenFOAM Foundation; Modifications Copyright (C) 2026
+    Mitchell Stolk"):
+      bodyFixedMotion/bodyFixedNewmark.C, .H             sixDoFSolvers::Newmark
+      placedBodyMotion/placedSixDoFRigidBodyMotion.C, .H pointMeshMovers::sixDoFRigidBodyMotion
+      placedBodyMotion13/placedSixDoFRigidBodyMotionSolver.C, .H
+                                                         sixDoFRigidBodyMotionSolver
+      prescribedBodyMotion/prescribedBodyVelocityPointPatchVectorField.C, .H
+                                                         angularOscillatingVelocityPointPatchVectorField
+      shockFluidMRF/totalConditionsInletVelocityFvPatchVectorField.C, .H
+                                                         pressureDirectedInletVelocityFvPatchVectorField
+      densityFluid/characteristicFvPatchField.C, .H      advectiveFvPatchField
+      densityFluid/characteristicFvPatchFields.C         advectiveFvPatchFields
+      rotatingFrameWork/MRFstationaryWallFvPatchVectorField.C, .H
+                                                         MRFnoSlipFvPatchVectorField
+    The other add-on files (bodyFixedMotionTest.C, ofCompat.H, rotatingFrameWork.C, .H, the two
+    implicitStep.C) were written for this project and carry its header.
 
   gui/static/vendor/three.module.js, gui/static/vendor/OrbitControls.js
     three.js r160, Copyright 2010-2023 Three.js Authors, MIT licence, unmodified
@@ -30,6 +59,41 @@ Other parts:
 
   tests/validation/data/sajben_diffuser
     Unchanged files of the NASA Glenn NPARC Alliance Validation Archive; sources, URLs and
+    checksums in SOURCES.txt there.
+
+  tests/validation/data/backward_step
+    Unchanged files of the NASA Turbulence Modeling Resource (its repository is marked CC0-1.0);
+    sources, URLs and checksums in SOURCES.txt there.
+
+  tests/validation/data/naca0012, tests/validation/data/tmr_bump, tests/validation/data/tmr_flat_plate
+    Unchanged files and saved pages of the NASA Turbulence Modeling Resource
+    (https://tmbwg.github.io/turbmodels/, formerly turbmodels.larc.nasa.gov); terms not stated by
+    the source (see backward_step above for the repository); sources, URLs and checksums in
+    SOURCES.txt in each folder.
+
+  tests/validation/data/rotor37
+    rotor37_exp_data.xlsx: unchanged copy of the spreadsheet in the zip linked from the NASA
+    Turbulence Modeling Resource page "rotor37 exp" (www.nasa.gov); terms not stated by the
+    source. speedline_100pct.csv: its 100 % speed line as read by the validation case.
+    tp1337_table5a.csv: values typed from Table V(a) of Reid and Moore, NASA TP-1337 (1978);
+    terms not stated by the source. Rotor37_cfmesh_gap.stl.xz: the owner's surface of NASA
+    Rotor 37; where it was made and under what terms are not yet recorded (placeholder lines in
+    SOURCES.txt there). Sources, URLs and checksums in SOURCES.txt there.
+
+  tests/regression/cases/rotor37_coarse/constant/triSurface/Rotor37_cfmesh.stl
+    The owner's surface of NASA Rotor 37 without the tip gap; where it was made and under what
+    terms are not yet recorded (placeholder lines in SOURCES.txt in the case folder).
+
+  tests/validation/data/propeller_surface.npz (also the propeller surfaces of the regression
+  cases propeller_cut_cells and propeller_offset_layers)
+    A four-bladed propeller "from a public CAD library" (tests/validation/cases/propeller.py);
+    the library, the model's author and its terms are not yet recorded (placeholder lines in
+    propeller_surface.SOURCES.txt there).
+
+  tests/validation/data/lid_cavity
+    Unchanged copies of Ghia, Ghia and Shin's tables (1982) as reproduced in two GitHub gists (no
+    licence stated) and in a validation script of Oceananigans.jl (MIT licence), and a reference
+    table from the examples of the Lethe CFD code (Apache-2.0 licence); sources, URLs and
     checksums in SOURCES.txt there.
 
   tests/regression/cases: asmoOctree, bunnyOctree, intakePortOctree, sBendOctree, sawOctree,

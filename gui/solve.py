@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Solver and Results tabs of the GUI: the endpoints behind /api/solve/... and /api/results/...
 
 The work is done by tools/solver (setup.py: the saved setup and the case files; run.py:

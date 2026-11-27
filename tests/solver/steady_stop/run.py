@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A steady run ends when the monitored values have stopped changing.
 
     tests/solver/steady_stop/run.py

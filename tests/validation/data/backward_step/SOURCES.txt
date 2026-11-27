@@ -1,0 +1,58 @@
+Backward-facing step: data files of the validation case tests/validation/cases/backward_step.py.
+Every file here is an unchanged copy of a file of the NASA Turbulence Modeling Resource (TMR), fetched 2026-11-26.
+The TMR now lives at https://tmbwg.github.io/turbmodels/ (the old address turbmodels.larc.nasa.gov redirects to
+a server whose certificate does not match it). Units and normalisation as in each file's header (lengths in step
+heights H, velocities over Uref, the speed at the channel's centre near x/H = -4).
+
+TMR pages (titles as on the pages):
+  "2DBFS: 2D Backward Facing Step" (case page: Re_H about 36,000, M 0.128, boundaries, stations x/H = 1, 4, 6, 10,
+      Cp shifted to 0 near x/H = 40, reattachment x/H = 6.26 +- 0.10, data files)
+      https://tmbwg.github.io/turbmodels/backstep_val.html
+  "Grids - 2D Backward Facing Step"                 https://tmbwg.github.io/turbmodels/backstep_grids.html
+  "SSTm Model Results" (CFL3D and FUN3D, second-finest grid, inflow Tu 0.061 %, nut/nu 0.009,
+      "Reattachment is predicted by the SSTm model near x/H = 6.50", quasi-steady)
+      https://tmbwg.github.io/turbmodels/backstep_val_sst.html
+  "SA Model Results" (CFL3D, FUN3D and WIND, "near x/H = 6.1")  https://tmbwg.github.io/turbmodels/backstep_val_sa.html
+  Other model pages give reattachment near: SST-Vm 6.35, Wilcox2006-klim 6.8, K-kL-MEAH2015 6.2, EASMko2003-S 7.4
+      (backstep_val_sstv.html, _w06, _kkl-meah, _easmkos); not used for grading.
+
+Files:
+  cf.exp.dat, cp.expnew.dat, profiles.exp.dat
+      measurements of Driver and Seegmiller (AIAA J. 23(2) 1985, 163-171): bottom-wall Cf with error bars; Cp on
+      the bottom and top walls, shifted and original; u, v and stresses at x/H = -4, 1, 4, 6, 10.
+      https://tmbwg.github.io/turbmodels/Backstep_validation/cf.exp.dat (and cp.expnew.dat, profiles.exp.dat)
+  backstep_cfl3d_cf_sst.dat, backstep_cfl3d_cp_sst.dat, backstep_cfl3d_vel_sst.dat
+      CFL3D, SST(m), quasi-steady, second-finest grid: bottom-wall Cf, Cp (shifted), u/Uref profiles.
+      https://tmbwg.github.io/turbmodels/Backstep_validation/backstep_cfl3d_cf_sst.dat (and _cp_, _vel_)
+  backstep_cfl3d_cf_sa.dat, backstep_cfl3d_cp_sa.dat, backstep_cfl3d_vel_sa.dat
+      the same for Spalart-Allmaras.  https://tmbwg.github.io/turbmodels/Backstep_validation/backstep_cfl3d_cf_sa.dat etc.
+  backstep_cfl3d_typical_sst.inp
+      a typical CFL3D input (XMACH 0.128, REUE 0.036 million per unit length H, TINF 537 R).
+      https://tmbwg.github.io/turbmodels/Backstep_validation/backstep_cfl3d_typical_sst.inp
+  backstep5_4levdn.nmf
+      the neutral map file (boundary conditions by grid index) of the coarsest grid: symmetry on block 1's walls
+      for its first three points (x -130 to -110), viscous walls after that, the step face a wall, far field at
+      the inflow, back pressure at the outflow.  https://tmbwg.github.io/turbmodels/Backstep_grids/backstep5_4levdn.nmf
+  backstep5_4levdn.p2dfmt.gz
+      the coarsest TMR grid, 2D PLOT3D formatted, 4 blocks; used for the geometry only (its boundary lines). Taken
+      from the TMR's zip of all grids, https://www.nasa.gov/wp-content/uploads/2026/02/backstep-grids.zip (62 MB,
+      linked from the grids page; the single-file links of the grids page point to a GitHub repository that holds
+      only the map files), member .../Backstep_grids/backstep5_4levdn.p2dfmt.gz, extracted unchanged (zip sha256
+      a646e5f64d0ed418331109d6515e8ec2885ac5893823fd391122a9857ef9d7b9).
+
+Not available as files: the FUN3D and WIND results (plots only on the TMR pages), so the code-to-code scatter
+could not be measured.
+
+sha256:
+  cd9b6434b7956bc58e859de6af654cd7f891e25303babf1dd8633d6c58f74276  cf.exp.dat
+  2b3ec9f8d8025b958d6ddcf6767daaf3c93083d45ef350a8cf9c4b46f93a882a  cp.expnew.dat
+  23e8b44db52bfc36c66af6b743a4080c34f0165eb213a3db29c0914e12cf598d  profiles.exp.dat
+  04709a5572afd5d8141af11082ed0e36abef00b4aed574ea4cef4244cb4c7a5c  backstep_cfl3d_cf_sst.dat
+  68ba584341f16272ec4f1d4f6718a4f3f11556f7faaefdd6fafe9d98f31fcb4b  backstep_cfl3d_cp_sst.dat
+  1821b9964cb2edd923035ccb4c3eed3be260ac7e73aeaef3902efe9ce160503f  backstep_cfl3d_vel_sst.dat
+  4000d6ac84ac426ab196ba1d478d5c324ce105fec0f58e33f6d59184fc492e5a  backstep_cfl3d_cf_sa.dat
+  0a640d95bb4313d9a6136e5df325a219a327a6074cd0d907ddca1c613ffae812  backstep_cfl3d_cp_sa.dat
+  db4a900e0ac7a75d101696d6ef3865a7448e2eae11864b1f016bd5e89235196a  backstep_cfl3d_vel_sa.dat
+  c14c75ad3451b955b5a1d30ce8024e6fbc739f2d51f0767d71a0fd1492a00f34  backstep_cfl3d_typical_sst.inp
+  d2830cd539b2c600f1aab5f8b9bfd8e4e3581dd878f85188576ffeaf04aac418  backstep5_4levdn.nmf
+  2443952546193f4ca66fe7e6dc299343310e4e1dd8afb36f8e286f4d34d2b9c9  backstep5_4levdn.p2dfmt.gz

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A picture of a mesh cut by a plane: every face's line in the plane, wall faces in red, the surface in blue.
 
     tools/summary/mesh_slice.py <case> <out.png> --origin x y z --normal x y z --u x y z --box umin umax vmin vmax [--prefix rotor]

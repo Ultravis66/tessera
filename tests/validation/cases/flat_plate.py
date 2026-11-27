@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Laminar boundary layer on a flat plate (Blasius), air: a test of the boundary-layer mesh."""
 import numpy as np
 import geom

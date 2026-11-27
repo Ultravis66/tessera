@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A sliding-mesh case (two meshed regions joined by tools/solver/sliding.py) in the GUI: it opens
 // like any case, the mesher is not offered a run that would destroy it, and the Solver tab shows
 // the rotation as a sliding mesh with the interface patches and the walls that turn.

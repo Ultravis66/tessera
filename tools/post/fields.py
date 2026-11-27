@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Results of an OpenFOAM case as drawable surfaces: patches, slices, iso-surfaces, streamlines,
 vector arrows, each carrying one scalar per point; plus area-weighted reports per patch.
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Conjugate heat transfer in the Solver tab: "Solid wall for heat transfer" builds a solid on the
 // fluid's own wall faces (face to face), the new case opens with a section for the solid and the
 // shared wall coupled to it.

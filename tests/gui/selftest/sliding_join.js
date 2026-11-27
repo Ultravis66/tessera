@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // "Sliding mesh from two cases" in the Solver tab: the open case (the part that stands still) is
 // joined with the case of the turning region into a new case, which opens with the rotation set
 // up as a sliding mesh.

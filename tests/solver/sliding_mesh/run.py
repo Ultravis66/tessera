@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Sliding-mesh test: a duct whose middle (a cylinder about the flow axis) turns.
 
     tests/solver/sliding_mesh/run.py [--build DIR] [--threads N] [--work DIR] [stream paddle rocking turbine]

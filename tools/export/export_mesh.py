@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Export the mesh of a case for other solvers.
 
     tools/export/export_mesh.py <case> <format> [--out DIR] [--json]

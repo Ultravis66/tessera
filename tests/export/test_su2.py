@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests of the SU2 export (tools/export/export_mesh.py) and of its checker (tests/export/check_su2.py).
 
     tests/export/test_su2.py                       synthetic mesh only (a few seconds, no mesher)

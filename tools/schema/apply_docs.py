@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Merge hand-written documentation into schema/meshDict.schema.yaml.
 
 Docs live in schema/docs/*.yaml as {"<path> <key>": {field: value}} maps, so

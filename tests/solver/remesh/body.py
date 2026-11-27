@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A body moved by the flow that goes on, from where it has got to, on a mesh made for that place
 (tools/solver/remesh.py continue). Run without a flow: the mover's dry run (the body moved by the
 acceleration on it alone) with OpenFOAM's mesh-motion-only solver.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Meshing part by part: the Parts dialog on a project whose three parts are meshed (parts_project).
 import { harness } from './lib.js';
 

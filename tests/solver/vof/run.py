@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Two fluids with a free surface (VOF, physics.flow 'vof'): three small runs of the real solver, for OpenFOAM 14 and 13.
 
     tests/solver/vof/run.py [--version 14|13|both] [--only hydrostatic,dambreak,parallel] [--work DIR]

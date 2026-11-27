@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Unsteady laminar flow past a circular cylinder, air, Re = 100: vortex shedding (2D slab)."""
 import numpy as np
 import geom

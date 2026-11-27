@@ -1,0 +1,67 @@
+NACA 0012 at Re 6 million (NASA Turbulence Modeling Resource, case 2DN00): data files of the validation case
+tests/validation/cases/naca0012_sweep.py, read by tools/validation/naca0012_surface.py.
+
+Every file here is an unchanged copy of a file of the NASA Langley Turbulence Modeling Resource (TMR), fetched
+2026-11-26. The TMR's old address (turbmodels.larc.nasa.gov) now answers with a redirect certificate; the site
+lives at https://tmbwg.github.io/turbmodels/ (the same pages, curated by the NASA Turbulence Model Benchmarking
+Working Group). Pages read:
+  https://tmbwg.github.io/turbmodels/naca0012_val.html            the case: section, conditions, data
+  https://tmbwg.github.io/turbmodels/naca0012_val_sst.html        SST results (CFL3D, FUN3D, NTS; 897 x 257 grid)
+  https://tmbwg.github.io/turbmodels/naca0012_val_ffeffect.html   effect of the far-field distance (alpha 15)
+  https://tmbwg.github.io/turbmodels/naca0012numerics_val.html    the grid-convergence study of the same case
+  https://tmbwg.github.io/turbmodels/naca0012numerics_val_sa_withpv.html     SA, grid families I-III, point vortex on
+  https://tmbwg.github.io/turbmodels/naca0012numerics_val_sa_withoutpv.html  the same without the point vortex
+
+Files (URL; sha256):
+  n0012cp_cfl3d_sst.dat   https://tmbwg.github.io/turbmodels/NACA0012_validation/n0012cp_cfl3d_sst.dat
+      CFL3D SST, 897 x 257 grid, far field 500 chords with the point-vortex correction: cp against x/c, both
+      sides in one zone (trailing edge, upper side, nose, lower side), alpha 0, 10, 15.
+      378f9dcd058ffbe900081f213ee5c7e24dfaec0d6a9e02f366f96e8d76bf179d
+  n0012cf_cfl3d_sst.dat   https://tmbwg.github.io/turbmodels/NACA0012_validation/n0012cf_cfl3d_sst.dat
+      the same run: cf against x/c, UPPER SIDE ONLY, alpha 0, 10, 15.
+      d8001cd09d0c573de63475f8e0e02a2a989216133af74b84876eba5c328da8be
+  n0012clcd_cfl3d_sst.dat https://tmbwg.github.io/turbmodels/NACA0012_validation/n0012clcd_cfl3d_sst.dat
+      the same run: Cl, Cd at alpha 0, 10, 15 (1.0778, 0.012362 at 10).
+      373dc142018816628b7b53ad278327db731162988ba35a166cd9fdc131a7fd7a
+  CP_Gregory_expdata.dat  https://tmbwg.github.io/turbmodels/NACA0012_validation/CP_Gregory_expdata.dat
+      Gregory & O'Reilly, NASA R&M 3726 (1970), Re 2.88 million, upper side only, digitised from a photocopy.
+      38d8474bc67661c3cef5e4cd9eeddb95d4a436d06abc1f58a8518066f510647c
+  CP_Ladson.dat           https://tmbwg.github.io/turbmodels/NACA0012_validation/CP_Ladson.dat
+      Ladson, Hill & Johnson, NASA TM 100526 (1987), M 0.3; Re 6 million free transition, Re 3 and 9 million
+      fixed; the file notes the model may not be sufficiently 2D (aspect ratio 1.333).
+      547e022634a360cd7697813543348cd447ee0038cdbc8f00a5296c7822ec7af8
+  CLCD_Ladson_expdata.dat https://tmbwg.github.io/turbmodels/NACA0012_validation/CLCD_Ladson_expdata.dat
+      Ladson, NASA TM 4074 (1988), Re 6 million, M 0.15, transition tripped (80, 120, 180 grit): Cl, Cd against
+      alpha (at 10.1 degrees: Cl 1.071 to 1.078, Cd 0.0118 to 0.0120).
+      78cd2f6aa4968e80f44cbf6c96f699bd9c6e45681d958ec528a10cf72ed23357
+  cfl3d_results_sa_withN.dat      https://tmbwg.github.io/turbmodels/NACA0012numerics_val/cfl3d_results_sa_withN.dat
+      CFL3D SA, alpha 10, grid families I, II, III from 14 336 to 14.7 million cells, point vortex on:
+      CL, CD, CDp (pressure), CDv (friction), CM against grid size.
+      b1d31071acf7b92690cbc7565c30a6d10d4fe8123e5685579e1dce0c13f7b583
+  cfl3d_results_sa_nopv_withN.dat https://tmbwg.github.io/turbmodels/NACA0012numerics_val/cfl3d_results_sa_nopv_withN.dat
+      the same without the point vortex.
+      9cef249a0365454d7292cbed4c909d13242c5dc094582727db23acdd2e6f03e7
+  fun3d_results_sa_withN.dat      https://tmbwg.github.io/turbmodels/NACA0012numerics_val/fun3d_results_sa_withN.dat
+      FUN3D SA, the same study, point vortex on.
+      34c8dea9cc1cd775fbab1ca63787f5ee9d9c8421a5c1c66f87c249832b50859f
+  cfl3d_cp_sa.dat / cfl3d_cf_sa.dat  https://tmbwg.github.io/turbmodels/NACA0012numerics_val/cfl3d_cp_sa.dat (cf: .../cfl3d_cf_sa.dat)
+      CFL3D SA on the finest family II grid (7169 x 2049), point vortex on: x, z, cp / cf,x on both sides
+      (the only lower-side cf the TMR gives for this case).
+      1d5a21e90f4b7f9dbb76b7267baae03db658b6f357931a26fdc95ce834ce81ae
+      b9b00b51fa1ad3949fcfb2496da54e0d07b41b2846f1a2701a31de0b8b2fff0f
+
+What the pages state that the case relies on:
+  * Section: the NACA 0012 formula y = +-0.6 (0.2969 sqrt(x) - 0.1260 x - 0.3516 x^2 + 0.2843 x^3 - 0.1015 x^4)
+    taken on 0 <= x <= 1.008930411365 (where it closes) and divided by 1.008930411365: a sharp trailing edge at
+    x/c = 1, maximum thickness 11.894 % of the chord.
+  * M 0.15, Re 6 million on the chord, fully turbulent; far field about 500 chords, and otherwise a far-field
+    point-vortex correction (Thomas and Salas, AIAA J 24(7), 1986); the lifting CFL3D files above have it on.
+  * SST, 897 x 257 grid: Cl / Cd at 10 degrees CFL3D 1.0778 / 0.01236, FUN3D 1.0840 / 0.01253,
+    NTS 1.0765 / 0.01251 (within 1 % in lift and 5 % in drag); at 0 degrees Cd 0.00809 / 0.00808 / 0.00809;
+    at 15 degrees Cl 1.5068 / 1.5109 / 1.5100, Cd 0.02219 / 0.02275 / 0.02187. Freestream turbulence
+    intensity 0.052 %, eddy viscosity 0.009 of the molecular one.
+  * SA, grid-converged at 10 degrees (family II, three codes): with the point vortex CL 1.0912, CD 0.01221-0.01222,
+    CDp 0.00601-0.00602, CDv 0.006204-0.006205; without it CL 1.0909-1.0910, CD 0.012272, CDp 0.006067, CDv 0.006206.
+    The pressure drag converges slowest: CFL3D family I, CDp 0.00833 / 0.00654 / 0.00613 / 0.00604 on
+    14 336 / 57 344 / 229 376 / 917 504 cells (CDv 0.00616 to 0.00620 throughout).
+  * Trailing-edge streamwise spacing strongly affects the lift and moment on fine grids.

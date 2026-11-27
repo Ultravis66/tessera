@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Edge-case geometries for the mesher: small generated cases, each built round one thing that
 is known to break Cartesian / cut-cell meshers (tangent bodies, gaps and plates thinner than a
 cell, faces that coincide with grid planes, acute corners, features far smaller than a cell,

@@ -6,6 +6,10 @@ Files here:
       xz-compressed. sha256 of the unpacked STL: 4a46e0fa3373bea573e7959d78177c4222d90b285c804d0381be162b10046d8f
       (5603086 bytes). Patch names as in the file: the gas ENTERS through "outlet" (z = -0.08 m) and LEAVES through
       "inlet" (z = +0.13 m).
+      Where the surface was made is not stated anywhere in the repository (the regression case
+      tests/regression/cases/rotor37_coarse uses a related surface without the gap: SOURCES.txt there).
+      ORIGIN: [PLACEHOLDER - who made this surface and from what (blade coordinates of which source, CAD tool)]
+      TERMS:  [PLACEHOLDER - terms under which the surface may be redistributed]
   rotor37_exp_data.xlsx
       Unchanged copy of "Rotor37_exp/rotor 37 exp data.xlsx" from the zip linked on the NASA Turbulence Modeling
       Resource page "rotor37 exp" (https://tmbwg.github.io/turbmodels/Other_exp_Data/rotor37_exp.html):

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Converging-diverging nozzle with a normal shock in the diverging part, air, inviscid."""
 import numpy as np
 import geom
@@ -49,6 +50,11 @@ BASE_SETUP = {
     'initial.U': [50.0, 0, 0], 'initial.p': PB, 'initial.T': T0, 'numerics.pseudoCo': 0.5,
     'run.iterations': 5000, 'run.writeEvery': 5000,
 }
+# 2026-11-27: the variants with no-slip walls are shown without a verdict. The reference is the inviscid
+# (quasi-1D) flow; the wall layers move the shock (displacement thickness grows behind it), so the shock's place in a
+# viscous run differs from the inviscid one by physics, not error. Mass flow and exit pressure are shown as before.
+VISCOUS_NO_VERDICT = ('no-slip walls against an inviscid reference: the boundary layer moves the shock, so the shock '
+                      'position has no reference to be judged against here; shown without a verdict')
 VARIANTS = [
     {'name': 'h020', 'mesh': {'maxCellSize': 0.02}, 'note': 'cells 20 mm (10 across the throat)'},
     {'name': 'h010', 'mesh': {'maxCellSize': 0.01}, 'note': 'cells 10 mm (20 across the throat)'},
@@ -56,10 +62,10 @@ VARIANTS = [
      'setup': {'run.iterations': 15000, 'run.writeEvery': 15000}, 'solveMinutes': 180},
     # 2026-11-20 upgrade: viscous and turbulent (k-omega SST, wall functions), with a boundary layer.
     # Re is about 5e6 on the throat diameter; y+ = 1 is about 1.1 micron near the throat.
-    {'name': 'h010_bl', 'mesh': {'maxCellSize': 0.01, 'boundaryLayers': offset_layers('wall', 2e-4, 1.3, 12)}, 'cores': 10, 'solveMinutes': 120,
+    {'name': 'h010_bl', 'verdict': False, 'verdictReason': VISCOUS_NO_VERDICT, 'mesh': {'maxCellSize': 0.01, 'boundaryLayers': offset_layers('wall', 2e-4, 1.3, 12)}, 'cores': 10, 'solveMinutes': 120,
      'setup': dict({'physics.inviscid': False, 'physics.turbulence': 'kOmegaSST', 'boundaries.inlet.intensity': 0.02, 'boundaries.inlet.lengthScale': 0.014, 'monitors.yPlus': True}, **{'run.iterations': 8000, 'run.writeEvery': 8000}),
      'note': 'cells 10 mm, no-slip walls, k-omega SST: offset layers, 12 layers, first cell 0.2 mm (centre at y+ about 90), ratio 1.3 (stack 14.9 mm)'},
-    {'name': 'h0075_bl', 'mesh': {'maxCellSize': 0.0075, 'boundaryLayers': offset_layers('wall', 1.5e-4, 1.3, 12)}, 'cores': 12, 'solveMinutes': 240,
+    {'name': 'h0075_bl', 'verdict': False, 'verdictReason': VISCOUS_NO_VERDICT, 'mesh': {'maxCellSize': 0.0075, 'boundaryLayers': offset_layers('wall', 1.5e-4, 1.3, 12)}, 'cores': 12, 'solveMinutes': 240,
      'setup': dict({'physics.inviscid': False, 'physics.turbulence': 'kOmegaSST', 'boundaries.inlet.intensity': 0.02, 'boundaries.inlet.lengthScale': 0.014, 'monitors.yPlus': True}, **{'run.iterations': 12000, 'run.writeEvery': 12000}),
      'note': 'cells 7.5 mm, no-slip walls, k-omega SST: offset layers, 12 layers, first cell 0.15 mm (centre at y+ about 70), ratio 1.3 (stack 11.2 mm)'},
     # 2026-11-20: the same mesh sizes with cut cells at the walls, to compare the solution with the snapped mesh

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Recorded views ("scenes", movies made during the run): the function objects the solver setup writes, real tiny runs
 that record them, the reader, the stitching of frames into a video, and drawing frames without a browser.
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Steady laminar flow past a sphere, air, Re = 100."""
 import numpy as np
 import geom

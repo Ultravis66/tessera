@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Does every mesher setting do what it says?  One small mesh per setting, measured.
 
 For each option of the Geometry, Refinement and Boundary layers tabs a small case is meshed

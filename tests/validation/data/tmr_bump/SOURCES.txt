@@ -1,0 +1,50 @@
+Bump in a channel (NASA TMR "2DB"): data files of the validation case tests/validation/cases/tmr_bump.py.
+Every file here is an unchanged copy of a file of the NASA Turbulence Modeling Resource (TMR), fetched 2026-11-26
+from its present home https://tmbwg.github.io/turbmodels/ (moved there from turbmodels.larc.nasa.gov on
+2026-02-24, as the TMR's index page says). Units and normalisation are those of each file's own header (lengths
+in grid units; the viscous wall runs from x = 0 to 1.5).
+
+Pages (document titles as in the pages' <title>):
+  bump.html            "2D Bump-in-channel Verification - Intro Page": M 0.2, Re 3 million per unit length, the
+                       bump's formula y = 0.05*(sin(pi*x/0.9-(pi/3.)))**4 for 0.3 <= x <= 1.2, the symmetry
+                       stretches to the far field 25 units up- and downstream, the top at y = 5 (symmetry).
+                       https://tmbwg.github.io/turbmodels/bump.html
+  bump_sst2003.html    "SST-2003m Expected Results - 2D Bump-in-channel": CFL3D and FUN3D, inflow turbulence
+                       (k = 9e-9 a^2, omega = 1e-6 rho a^2/mu), GCI tables, links to the SST-2003m files below.
+                       https://tmbwg.github.io/turbmodels/bump_sst2003.html
+  bump_sst.html        "SSTm Expected Results - 2D Bump-in-channel": the same for SSTm (second reference).
+                       https://tmbwg.github.io/turbmodels/bump_sst.html
+  (the grids page, https://tmbwg.github.io/turbmodels/bump_grids.html, gives the extents: inflow x = -25,
+  outflow x = 26.5, top 5.0; it is not kept, the grid file below has the same extents)
+
+Files:
+  cf_bump_sst2003.dat          Cf against x on the wall, CFL3D and FUN3D, SST-2003m, finest grid 1409 x 641.
+                               https://tmbwg.github.io/turbmodels/Bump/SST2003/cf_bump_sst2003.dat
+  cp_bump_sst2003.dat          Cp against x along the whole lower boundary (-25 to 26.5), the same runs.
+                               https://tmbwg.github.io/turbmodels/Bump/SST2003/cp_bump_sst2003.dat
+  cf_convergence_sst2003.dat   Cf at x = 0.75, 0.6321975, 0.8678025 on the five grids, both codes.
+                               https://tmbwg.github.io/turbmodels/Bump/SST2003/cf_convergence_sst2003.dat
+  force_convergence_sst2003.dat  lift and drag (total, pressure, viscous) on the five grids, both codes.
+                               https://tmbwg.github.io/turbmodels/Bump/SST2003/force_convergence_sst2003.dat
+  cf_bump_sst.dat, cp_bump_sst.dat, cf_convergence_sst.dat
+                               the same for SSTm (the wall only, 0 to 1.5).
+                               https://tmbwg.github.io/turbmodels/Bump/SST/cf_bump_sst.dat (and cp_bump_sst.dat,
+                               cf_convergence_sst.dat)
+  bump_4levelsdown_89x41.p2dfmt  the TMR's coarsest grid (PLOT3D, 2D): only its extents and its wall line (to
+                               check the bump formula) are used.
+                               https://tmbwg.github.io/turbmodels/Bump/Grids/bump_4levelsdown_89x41.p2dfmt
+
+Not used: the velocity profiles, the eddy-viscosity, k and omega files, the field contours (zip, Tecplot).
+
+sha256:
+  a21194119a1adf9464bac5dfd027a088b7727b57cecf99b70fb6152c994c7a0d  cf_bump_sst2003.dat
+  3453b6b1498a4cae56e8a56f9d05c879ec5a98a5865861df96bf2d68d9ef9c06  cp_bump_sst2003.dat
+  62dd94da029a9acf09884b24dbad211f09f00b89fcd31b086cca2dfb857e687c  cf_convergence_sst2003.dat
+  e8a860067263d6b82122c347859c0de8c9c8a7abd3e1286d7388b1e592860b92  force_convergence_sst2003.dat
+  a50ef4603a7cabf4f79c4b492fc86316dc310a27162560348629ad18a62a4bb7  cf_bump_sst.dat
+  a449db9c7b7c54ab54888a6413494367a6f0dfe3c1f3b327a819b2ef51cc1f2e  cp_bump_sst.dat
+  792ba3d94315bc35524ee8069417c3fa935d7a63f5a3d30b5d7accf634648989  cf_convergence_sst.dat
+  0ce600d67ef2dced8c14ee936f3f68578767541deeafa718ce32cabefd7486ba  bump_4levelsdown_89x41.p2dfmt
+  a4c1e15030b53277dc1a4a353fd84e2bf3f8180c64ae12fa76b01329fffe4d66  bump.html
+  7d4bb17ce404613f07609d38b7586bc7ebe38e9d7a963894c773188fe8b2bac0  bump_sst2003.html
+  328c6932cd735b32d05eb10ff67f9cf039022530ea9c6e95a7585521fb6f17c8  bump_sst.html

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Boundary-layer coverage by wall AREA (not by points): for every face of a
 wall patch, the stack of layer cells above it is followed from the wall:
 a layer cell is one whose face opposite the incoming face shares no point

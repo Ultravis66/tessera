@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Files-only test of two fluids with a free surface (physics.flow 'vof'): what tools/solver/setup.py writes, what
 problems() refuses, what the form shows, for OpenFOAM 14 and 13; and that every other flow type writes the same files
 as before. No solver runs (setFields, a pre-processing tool, runs on the written files to check where it puts the

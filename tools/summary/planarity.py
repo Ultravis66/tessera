@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Are the flat boundaries of a mesh flat?
 
 For every patch that is nominally a plane (at least 90 % of its area faces one way within 2 degrees)

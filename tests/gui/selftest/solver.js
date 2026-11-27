@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Solver tab on a meshed case with a finished run: the form, a changed value, selecting
 // patches, the write and file dialogs, and the run monitor. Ends in the boundaries view.
 import { harness } from './lib.js';

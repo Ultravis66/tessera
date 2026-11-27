@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Free directions of travel that turn with the body: the rigid-body solver bodyFixedNewmark
 (tools/solver/openfoam/bodyFixedMotion), tested on the rigid body by itself with the program
 bodyFixedMotionTest. No mesh and no flow: forces are given, the motion is compared with the

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The results view of a run whose mesh was made anew on the way: every saved time, each on its own mesh.
 
     tests/solver/remesh/results.py [case]

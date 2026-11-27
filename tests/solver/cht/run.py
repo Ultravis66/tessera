@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Conjugate heat transfer test: water and stainless steel brought into contact.
 
     tests/solver/cht/run.py [--build DIR] [--threads N] [--work DIR]

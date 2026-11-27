@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The validation runner's time limit ends the whole solver run, not only its shell.
 
     tests/validation/runner_time_limit.py [--build PREFIX] [--out DIR]

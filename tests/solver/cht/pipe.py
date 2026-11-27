@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Conjugate heat transfer with flow: laminar pipe flow heated through its wall.
 
     tests/solver/cht/pipe.py [--build DIR] [--cores N] [--threads N] [--work DIR]

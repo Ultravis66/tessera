@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Option notes: resting the pointer on a setting (its "?" or its name) shows what it does,
 // when to use it, its advantage and disadvantage and a typical value.
 import { harness } from './lib.js';

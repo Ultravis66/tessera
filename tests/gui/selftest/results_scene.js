@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Results tab with a view recorded during the run (tests/solver/movies/run.py, the dam break: a plane cut of the
 // phase fraction and the free surface every 10 steps, 11 recorded times against 3 saved ones): the recorded view as a
 // source of its own, its frames read from the small files, the solution time drawn on the picture, a snapshot as

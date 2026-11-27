@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Assign tier and tab to schema entries that still have the generated guess.
 
 Stock cfMesh settings are basic or advanced; the fork's core features

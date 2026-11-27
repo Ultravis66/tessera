@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A steady run that settles in its first seconds is stopped there, not run to its last iteration.
 
     tests/solver/steady_stop/short_runs.py [--of 14 13] [--out DIR] [kind ...]

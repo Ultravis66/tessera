@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Density-based solver test: the face fluxes of densityFluid (tools/solver/openfoam/densityFluid)
 on problems with known answers, under OpenFOAM 14 and 13.
 

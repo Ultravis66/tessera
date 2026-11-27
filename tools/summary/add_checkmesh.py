@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Add checkMesh results, the mesher's warnings and the watchdog STATUS to <case>/run_summary.json.
 
 Reads log.checkMesh (regular checks) and, if present, log.checkMesh.all

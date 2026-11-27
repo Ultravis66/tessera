@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Package finished validation runs for publication: a repository tree, one download per case, a manifest.
 
     tools/validation/package.py --root <results> --out <folder> [options]       build (or rebuild) the package

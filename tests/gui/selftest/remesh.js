@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A body given by its walls that moves as prescribed, with the mesh replaced on the way: the Motion
 // section says how many of the meshes for the body's later places exist and makes the missing ones.
 // The case (remesh_gui) is the flap of tests/solver/remesh/run.py with one of its two meshes removed;

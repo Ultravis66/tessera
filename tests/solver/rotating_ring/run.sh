@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Null test of the rotating-frame density-based solver (shockFluidMRF): a ring duct (hub 0.19 m, casing 0.25 m,
 # 0.16 m long, 92,160 structured cells from blockMesh, no blades, slip walls) with uniform axial inflow at given
 # total conditions, in a frame turning at 1800 rad/s (Rotor 37's speed: the frame moves at 340 to 450 m/s,

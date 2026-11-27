@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Thin wall layers round a blunt corner: the steady pressure-based solver must not diverge there.
 
     tests/solver/wall_layers_corner/run.py [--build DIR ...] [--out DIR] [--iterations N]

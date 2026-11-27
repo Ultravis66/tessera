@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """How far the wall of a mesh stands off the surface it was meshed from.
 
     tools/summary/wall_standoff.py <case> <patch prefix> [--vtk out.vtk] [--tol metres]

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Add a tip clearance (gap) between the blades and the shroud of a periodic
 turbomachinery passage given as an ASCII STL with one solid per patch.
 

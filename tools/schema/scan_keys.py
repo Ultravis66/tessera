@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Find every dictionary key the mesher's C++ reads.
 
 Scans source/ (without lnInclude) for calls such as

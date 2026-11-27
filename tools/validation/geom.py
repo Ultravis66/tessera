@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Closed, patch-named surfaces for the validation cases, written as .fms (patch types included).
 
     revolve(x, r, n)            a body of revolution about the x axis: wall, inlet (x min), outlet (x max)

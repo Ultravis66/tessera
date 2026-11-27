@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Mesher GUI server: a local web app for viewing meshes, editing settings,
 running the mesher and talking to an AI assistant.
 

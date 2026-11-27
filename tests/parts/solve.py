@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A solver run on a case joined from parts (tools/parts/parts.py): the first run of the heat couple
 between separately meshed parts. First run 2026-11-25, OpenFOAM 14 and 13, one core, 36 s: passes.
 

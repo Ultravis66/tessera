@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Meshes for the later places of a body whose motion is prescribed.
 
 The Solver tab's prescribed motion has the method "A body given by its walls": the body turns
