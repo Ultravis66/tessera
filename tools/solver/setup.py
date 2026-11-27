@@ -766,7 +766,9 @@ def one_fluid_boundary_fields(ctx, role):
         return [
             F('p', 'Static pressure', 'number', 101325.0 if absp else 0.0, pres_unit),
             F('backflow', 'If flow comes back in', 'choice', 'prevent', options=[['prevent', 'Hold it out (robust)'], ['allow', 'Let it in']],
-              help='Hold it out: the face acts as a wall for returning flow, which keeps a start-up stable.'),
+              help='Hold it out: the face acts as a wall for returning flow, which keeps a start-up stable. '
+                   'Not with the density-based add-on (upwind flux or implicit steps): there returning flow keeps the '
+                   'speed of the cell beside the face and only its sideways components are held at 0.'),
         ] + ([F('T', 'Temperature of returning flow', 'number', 288.15, 'K', min=0)] if comp else [])
     if role == 'farField':
         return [
@@ -1169,7 +1171,13 @@ def field_bc(ctx, field, patch, init):
 
     if role == 'pressureOutlet':
         if field == 'U':
-            if b['backflow'] == 'allow':
+            # densityFluid: inletOutlet switches a face between the whole velocity 0 and the cell's by the sign of
+            # the flux, which this solver computes from the boundary velocity itself. Faces of a wall layer that
+            # flow back at the outlet then run away and reverse the whole duct: the shocked nozzle with Roe and the
+            # implicit step (2026-11-27: 93 to 104 kg/s the wrong way through inlet and outlet), a small viscous
+            # duct explicit and implicit (tests/solver/density_based/run.py case backflow). Here only the
+            # tangential components are held at 0 for returning flow; the normal one follows the cell.
+            if b['backflow'] == 'allow' or ctx.density_module:
                 return {'type': 'pressureInletOutletVelocity', 'value': uniform([0, 0, 0])}
             return {'type': 'inletOutlet', 'inletValue': uniform([0, 0, 0]), 'value': uniform([0, 0, 0])}
         if field == 'p':
@@ -1195,9 +1203,22 @@ def field_bc(ctx, field, patch, init):
 
 
 # The relaxation of the characteristic open boundaries (densityFluid's condition 'characteristic', K = sigma c (1 -
-# M^2)/L): sigma 0.1 converged the Mach 0.1 bump fastest (0.05: 2537 iterations to 1e-6, 0.1: 1867, 0.15: 2142,
-# 0.25: 3161, 1 and more: not within 6000) and reflects 1 to 2 % of a pulse in a duct; L the size of the domain.
-CHARACTERISTIC_SIGMA = 0.1
+# M^2)/L, L the size of the domain), by what the boundary imposes. 1/K is 1/(sigma (1 - M^2)) sound crossings of
+# the domain: with 0.1 everywhere a duct started far from its set state (the Sajben diffuser at half its total
+# pressure) drifted for tens of thousands of steps, exit pressure and mass flow off by up to a quarter (2026-11-27).
+# A pressure outlet and a total-pressure inlet take sigma 1: the small diffuser (tests/solver/density_based/run.py
+# case diffuser) then settles as fast as with the fixed conditions. A velocity inlet keeps 0.1: held tightly it
+# reflects the lowest acoustic mode completely, and with both ends of the Mach 0.1 bump held tightly (sigma 1) the
+# bump never settled; with 1 at its outlet and 0.1 at its inlet it settles in 1685 (HLLC) and 3921 (AUSM+-up)
+# steps (0.1 at both: 1867 and 4425). A total-pressure inlet absorbs much of that mode even when held tightly
+# ((1 - M)/(1 + M) reflected). A time-accurate run keeps 0.1 everywhere (Poinsot and Lele's range: with 1 the
+# boundary of the pulse test in a duct was still 3 % of the pulse off its set value 1 ms after it passed).
+CHARACTERISTIC_SIGMA = {'pressure': 1.0, 'totalPressure': 1.0, 'velocity': 0.1}
+CHARACTERISTIC_SIGMA_TRANSIENT = 0.1
+
+
+def characteristic_sigma(ctx, impose):
+    return CHARACTERISTIC_SIGMA[impose] if ctx.pseudo else CHARACTERISTIC_SIGMA_TRANSIENT     # pseudo: steady, density-based
 
 
 def domain_length(ctx):
@@ -1244,7 +1265,7 @@ def characteristic_bc(ctx, field, patch, role, b):
         bc.update({'impose': 'totalPressure', 'p0': num(ctx.p_file(b['p0'])), 'T0': num(float(b['T0']))})
         if b['direction'] == 'vector':
             bc['direction'] = vec(unit(b['vector']))
-    bc.update({'relaxationLength': num(round(domain_length(ctx), 6)), 'sigma': num(CHARACTERISTIC_SIGMA),
+    bc.update({'relaxationLength': num(round(domain_length(ctx), 6)), 'sigma': num(characteristic_sigma(ctx, bc['impose'])),
                'gamma': num(round(ctx.gamma, 6))})
     init = initial_values(ctx)
     bc['value'] = uniform(init['p'] if field == 'p' else init['U'])
@@ -2471,7 +2492,16 @@ def fv_schemes(ctx):
         # squares for p did not diverge but settled on a wrong state: a jet of 370 m/s through the base cells, lift
         # 1.158 instead of 0.905. OpenFOAM's own tutorials keep p on Gauss linear. The drag gain of least squares
         # comes from grad(U): wall-resolved, Cd 0.01441 all Gauss, 0.01275 with least squares for U and turbulence.
-        grad['grad(p)'] = 'Gauss linear'
+        # 2026-11-27: limited instead (cellLimited leastSquares 1, as U and the turbulence fields: the usual OpenFOAM
+        # choice on meshes with irregular cells). Gauss linear for p doubled the pressure drag of the 3D airfoil with
+        # wall-function offset layers (8 degrees, against Ladson's tripped data: lift -0.5 %, drag +35 %; least
+        # squares unlimited +5.1 % / +15.6 %; cell-limited +6.0 % / +10.6 %, the same mesh). The limiter removes the
+        # overshoot in the thin corner cells that made least squares diverge: the small blunt-base case of
+        # tests/solver/wall_layers_corner runs (unlimited: floating-point exception at iteration 120), and the 2D
+        # wall-resolved airfoil at 10 degrees converges (lift +4.3 %, drag +0.9 % against the test data; with Gauss
+        # linear +7.2 % / +18 %). The limiter is applied even where none is asked for (gradientLimiter 0): without
+        # it least squares for p is the setting that diverged.
+        grad['grad(p)'] = 'cellLimited leastSquares 1'
     body = {
         'ddtSchemes': {'default': ddt},
         'gradSchemes': grad,
@@ -3849,7 +3879,7 @@ def form(case, model):
                 ]
     numerics += [
         _field('numerics.gradient', 'Gradient scheme', 'choice', nm.get('gradient', 'auto'), options=[['auto', 'Automatic (least squares for incompressible flow)'], ['gaussLinear', 'Gauss linear'], ['leastSquares', 'Least squares']],
-               help='Gauss linear is only first-order accurate where cells change size or shape (cut cells, refinement steps); least squares stays second order there (airfoil drag error halved on the same mesh). Automatic: least squares for incompressible flow, Gauss linear for compressible flow. With least squares the pressure gradient stays Gauss linear: least squares for the pressure is unstable in thin wall layers round a blunt corner.'),
+               help='Gauss linear is only first-order accurate where cells change size or shape (cut cells, refinement steps); least squares stays second order there (airfoil drag error halved on the same mesh). Automatic: least squares for incompressible flow, Gauss linear for compressible flow. The pressure gradient is cell-limited least squares (unlimited least squares diverged in thin wall cells round a blunt corner; Gauss linear doubled the pressure drag of an airfoil).'),
         _field('numerics.gradientLimiter', 'Gradient limiter', 'number', nm.get('gradientLimiter', 1.0), min=0, max=1,
                help='cellLimited coefficient: 1 limits most (robust, smears), 0 switches the limiter off.'),
         _field('numerics.nonOrthCorrectors', 'Non-orthogonal correctors', 'number', nm['nonOrthCorrectors'], min=-1, integer=True,

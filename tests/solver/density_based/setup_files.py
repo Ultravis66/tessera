@@ -85,7 +85,7 @@ def patch_entry(case, field, patch):
 def open_boundaries(case, ofv):
     """numerics.densityOpenBoundaries: characteristic (a choice; the default is fixed) writes densityFluid's condition
     'characteristic' on p and U of pressure outlets, velocity inlets and total-pressure inlets, with the value each
-    role imposes, the relaxation length (the box: 2 m) and sigma 0.1; fixed, the central flux (shockFluid) and a
+    role imposes, the relaxation length (the box: 2 m) and sigma 1 (0.1 at a velocity inlet); fixed, the central flux (shockFluid) and a
     rotating frame write the usual conditions; the form shows the choice for densityFluid only."""
     tag = 'OF%s open boundaries' % ofv
     sub = [('physics.flow', 'supersonic'), ('physics.inviscid', True), ('numerics.densityFlux', 'hllc'),
@@ -103,8 +103,9 @@ def open_boundaries(case, ofv):
             e = patch_entry(case, fld, patch)
             ok = 'type             characteristic;' in e or re.search(r'type\s+characteristic;', e) is not None
             ok = ok and re.search(r'impose\s+%s;' % imp, e) is not None and all(re.search(r'%s\s+%s;' % tuple(v.split()), e) for v in vals)
-            ok = ok and re.search(r'relaxationLength\s+2(\.0)?;', e) is not None and re.search(r'sigma\s+0\.1;', e) is not None
-            check(ok, '%s: %s of %s is characteristic, impose %s, %s, relaxationLength 2, sigma 0.1' % (tag, fld, patch, imp, ', '.join(vals)))
+            # (sigma 1 at pressure outlets and total-pressure inlets since 2026-11-27, 0.1 before)
+            ok = ok and re.search(r'relaxationLength\s+2(\.0)?;', e) is not None and re.search(r'sigma\s+1(\.0)?;', e) is not None
+            check(ok, '%s: %s of %s is characteristic, impose %s, %s, relaxationLength 2, sigma 1' % (tag, fld, patch, imp, ', '.join(vals)))
     check(re.search(r'type\s+totalTemperature;', patch_entry(case, 'T', 'inlet')) is not None, '%s: T of the total-pressure inlet totalTemperature' % tag)
     mv = S.set_value(case, S.set_value(case, m, 'boundaries.inlet.role', 'velocityInlet'), 'boundaries.inlet.specify', 'components')
     mv = S.set_value(case, mv, 'boundaries.inlet.velocity', [50.0, 0, 0])
@@ -112,13 +113,24 @@ def open_boundaries(case, ofv):
     e = patch_entry(case, 'U', 'inlet')
     check(re.search(r'impose\s+velocity;', e) is not None and re.search(r'UInf\s+\(50(\.0)? 0(\.0)? 0(\.0)?\);', e) is not None,
           '%s: a velocity inlet imposes its velocity (UInf (50 0 0))' % tag)
+    check(re.search(r'sigma\s+0\.1;', e) is not None, '%s: a velocity inlet keeps sigma 0.1' % tag)
+    files(case, S.set_value(case, m, 'physics.time', 'transient'))
+    check(re.search(r'sigma\s+0\.1;', patch_entry(case, 'p', 'outlet')) is not None,
+          '%s: a time-accurate run: sigma 0.1 at the pressure outlet' % tag)
     files(case, S.set_value(case, m, 'numerics.densityOpenBoundaries', 'fixed'))
     check(re.search(r'type\s+totalPressure;', patch_entry(case, 'p', 'inlet')) is not None
           and re.search(r'type\s+fixedValue;', patch_entry(case, 'p', 'outlet')) is not None,
           '%s: fixed writes totalPressure and a fixed outlet pressure' % tag)
+    # (2026-11-27: inletOutlet on the outlet's U ran away with returning flow in densityFluid; run.py case backflow)
+    check(re.search(r'type\s+pressureInletOutletVelocity;', patch_entry(case, 'U', 'outlet')) is not None,
+          '%s: fixed, densityFluid: U of the pressure outlet pressureInletOutletVelocity (backflow prevent)' % tag)
+    check(re.search(r'type\s+pressureInletOutletVelocity;', patch_entry(case, 'U', 'inlet')) is not None,
+          '%s: fixed, densityFluid, stationary: U of the total-pressure inlet pressureInletOutletVelocity' % tag)
     files(case, S.set_value(case, m, 'numerics.densityFlux', 'central'))
     check('characteristic' not in (case / '0' / 'p').read_text() and 'characteristic' not in (case / '0' / 'U').read_text(),
           '%s: central flux (shockFluid): the usual conditions' % tag)
+    check(re.search(r'type\s+inletOutlet;', patch_entry(case, 'U', 'outlet')) is not None,
+          '%s: central flux (shockFluid): U of the pressure outlet inletOutlet as before' % tag)
     files(case, S.set_value(case, S.set_value(case, m, 'physics.rotation', True), 'physics.rotationRpm', 3000.0))
     check('characteristic' not in (case / '0' / 'p').read_text(), '%s: rotating frame: the usual conditions' % tag)
     if hasattr(S, 'form'):

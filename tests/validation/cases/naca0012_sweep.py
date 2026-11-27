@@ -461,8 +461,14 @@ STUDY += [
     _study('_R500_L4_bte', 500, mesh=_te2d(_band(L4, 0.1 * C), C / 1280), note='as a10_R500_L4_band, cells c/1280 round the trailing edge'),
 ]
 VARIANTS += STUDY
+# 2026-11-27 (decided with the user): the 2D wall-resolved variants in the large domain with the TMR inflow, at
+# 8 and 10 degrees, are judged (k-omega SST, wall resolved, pressure gradient cell-limited: at 10 degrees lift
+# +4.3 %, drag +0.9 % against the measurements on one core). The study variants stay without a verdict; the case
+# notes say that the 2D forces did not converge with surface refinement in the study (made with the earlier
+# pressure gradient).
+JUDGED_2D = ('a08_twod_res_far_tu', 'a10_twod_res_far_tu')
 for _v2 in VARIANTS:
-    if _v2.get('twoD'):
+    if _v2.get('twoD') and _v2['name'] not in JUDGED_2D:
         _v2['verdict'] = False
         _v2['verdictReason'] = NO_VERDICT_2D
 EXPECTED = {'Cl': (None, 0.05, '-'), 'Cd': (None, 0.10, '-')}

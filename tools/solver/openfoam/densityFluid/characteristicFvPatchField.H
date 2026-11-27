@@ -67,11 +67,27 @@ License
 
     Old values are the fields' old-time boundary values (the condition is
     on both p and U, so those are the characteristic state of the last
-    step); dt is the local time step with localEuler, else deltaT. Use on p
-    and U of the same patch with the same entries; T: zeroGradient at an
-    outlet, fixedValue at a velocity inlet, totalTemperature at a
-    total-pressure inlet. Supersonic outflow (u.n >= c): p and U from the
-    cell.
+    step); dt is deltaT, or with localEuler (a steady run) the largest local
+    time step of the patch's cells: the faces of thin cells (wall layers,
+    whose step is set by their wall-normal size) then relax with the rest of
+    the patch instead of hundreds of times slower. Use on p and U of the
+    same patch with the same entries; T: zeroGradient at an outlet,
+    fixedValue at a velocity inlet, totalTemperature at a total-pressure
+    inlet. Supersonic outflow (u.n >= c): p and U from the cell. Flow coming
+    back in at an outlet (impose pressure, u.n < 0): p = pInf and the cell's
+    velocity (the characteristic form froze a face flowing in at the speed
+    of sound or faster: neither invariant moves there).
+
+    sigma in a steady run: 1/K is 1/(sigma (1 - M^2)) times the time a sound
+    wave needs to cross L, so with sigma 0.1 the boundary's mean level takes
+    about 15 crossings per e-fold: a run started far from the set state
+    drifts for tens of thousands of steps (Sajben diffuser, 2026-11-27). For
+    a steady run the setup writes sigma 1 at pressure outlets and
+    total-pressure inlets and 0.1 at velocity inlets (a time-accurate run:
+    0.1 everywhere): one end of a duct must absorb the lowest
+    acoustic mode, and a total-pressure inlet absorbs much of it even when
+    held tightly (it reflects (1 - M)/(1 + M)), a velocity inlet held
+    tightly reflects all of it (docs/design/density_based_solver.md 9.6).
 
     Usage
         outlet

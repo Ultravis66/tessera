@@ -36,7 +36,7 @@
      speed in the files, a record per back pressure with the station mass flow of the starting field against
      the annulus area. The case's geometry check (volume, flat patch areas, wall faces in a periodic plane) on
      the throwaway mesh. With ROTOR37_OLD_RUN=<an old run> also the old station numbers at its time 12000.
-  8. Least-squares gradients (2026-11-26): the pressure's gradient is written Gauss linear (steady, transient,
+  8. Least-squares gradients (2026-11-26, 27): the pressure's gradient is written cell-limited least squares (steady, transient,
      pseudo-time; automatic or chosen, with or without the limiter; compressible with least squares chosen), U and
      the turbulence keep least squares; with Gauss linear chosen, and compressible flow on automatic, no grad(p)
      entry is written (files as before). Least squares for p diverged in the wall-resolved layers round the blunt
@@ -669,7 +669,7 @@ def backward_step_checks(runner, work):
 
 
 def gradient_checks(work):
-    print('8. least-squares gradients: the pressure\'s stays Gauss linear')
+    print('8. least-squares gradients: the pressure\'s is cell-limited')
     import shutil
     import setup as SETUP
     src = work / 'cylinder_re40' / 'twod_small'
@@ -690,25 +690,25 @@ def gradient_checks(work):
     g = grads([])
     check(g.get('default') == 'leastSquares' and g.get('limited') == 'cellLimited leastSquares 1' and g.get('grad(U)') == '$limited',
           'incompressible, automatic: least squares, U limited (%s)' % g)
-    check(g.get('grad(p)') == 'Gauss linear', 'incompressible, automatic: grad(p) Gauss linear (before 2026-11-26: least squares, the default)')
+    check(g.get('grad(p)') == 'cellLimited leastSquares 1', 'incompressible, automatic: grad(p) cellLimited leastSquares 1 (2026-11-26 to 27: Gauss linear; before: least squares unlimited)')
     g = grads([('physics.turbulence', 'kOmegaSST')])
-    check(g.get('grad(p)') == 'Gauss linear' and g.get('grad(k)') == '$limited' and g.get('grad(omega)') == '$limited',
-          'k-omega SST: grad(p) Gauss linear, k and omega least squares, limited')
+    check(g.get('grad(p)') == 'cellLimited leastSquares 1' and g.get('grad(k)') == '$limited' and g.get('grad(omega)') == '$limited',
+          'k-omega SST: grad(p) cell-limited least squares, k and omega least squares, limited')
     for time in ('transient', 'pseudo'):
         g = grads([('physics.time', time)])
-        check(g.get('grad(p)') == 'Gauss linear' and g.get('default') == 'leastSquares', '%s: grad(p) Gauss linear' % time)
+        check(g.get('grad(p)') == 'cellLimited leastSquares 1' and g.get('default') == 'leastSquares', '%s: grad(p) cell-limited least squares' % time)
     g = grads([('numerics.gradient', 'leastSquares'), ('numerics.gradientLimiter', 0)])
-    check(g.get('grad(p)') == 'Gauss linear' and g.get('limited') == 'leastSquares', 'least squares chosen, no limiter: grad(p) Gauss linear')
+    check(g.get('grad(p)') == 'cellLimited leastSquares 1' and g.get('limited') == 'leastSquares', 'least squares chosen, no limiter: grad(p) still limited linear')
     g = grads([('numerics.gradient', 'gaussLinear')])
     check('grad(p)' not in g and g.get('default') == 'Gauss linear', 'Gauss linear chosen: no grad(p) entry, as before')
     g = grads([('physics.flow', 'compressible')])
     check('grad(p)' not in g and g.get('default') == 'Gauss linear', 'compressible, automatic (Gauss linear): no grad(p) entry, as before')
     g = grads([('physics.flow', 'compressible'), ('numerics.gradient', 'leastSquares')])
-    check(g.get('grad(p)') == 'Gauss linear', 'compressible with least squares chosen: grad(p) Gauss linear')
+    check(g.get('grad(p)') == 'cellLimited leastSquares 1', 'compressible with least squares chosen: grad(p) cell-limited least squares')
     model = SETUP.load(d)
     info = [x for s in SETUP.form(d, model)['sections'] if s['id'] == 'numerics' for x in s['fields']]
     helptext = next((x.get('help', '') for x in info if x.get('path') == 'numerics.gradient'), '')
-    check('pressure gradient stays Gauss linear' in helptext, 'the gradient field\'s help says so')
+    check('pressure gradient is cell-limited least squares' in helptext, 'the gradient field\'s help says so')
 
 
 def sources_checks(data):

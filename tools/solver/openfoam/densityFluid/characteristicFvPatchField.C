@@ -106,6 +106,11 @@ void Foam::characteristicFvPatchField<Type>::state
         dt = 1.0
            /fv::localEulerDdt::localRDeltaT(mesh).boundaryField()[patchi]
            .patchInternalField();
+        // a steady run's local pseudo-time steps: the patch's largest, so
+        // that faces of thin cells (wall layers, where the step is set by
+        // the wall-normal size) relax as fast as the rest of the patch; the
+        // steady state does not depend on the step
+        dt = gMax(dt);
     }
 
     scalarField Tc;
@@ -125,6 +130,17 @@ void Foam::characteristicFvPatchField<Type>::state
         const scalar rhoc = psic[k]*pc[k];
         const scalar Z = rhoc*cc;
         const scalar unc = Uc[k] & n[k];
+
+        if (impose_ == imposeType::pressure && unc < 0)
+        {
+            // flow coming back in at an outlet: the set pressure and the
+            // cell's velocity (the characteristic form would freeze a face
+            // that flows in at or above the speed of sound: neither
+            // invariant then moves)
+            pb[k] = pInf_;
+            Ub[k] = Uc[k];
+            continue;
+        }
 
         if (unc >= cc)
         {

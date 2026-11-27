@@ -1012,10 +1012,10 @@ characteristic condition turns a run that never settles into one that settles in
 
 ### 9.4 The setup
 
-`numerics.densityOpenBoundaries` = `characteristic` (default) | `fixed`; the form shows it as "Open boundaries" for
+`numerics.densityOpenBoundaries` = `characteristic` | `fixed` (characteristic was the default from 2026-11-26 to 2026-11-27; fixed again since, see 9.6); the form shows it as "Open boundaries" for
 densityFluid. Characteristic writes the condition on p and U of every pressure outlet, velocity inlet (a vector, or
 normal to a flat patch) and total-pressure inlet, with the role's values, relaxationLength = the mesh's largest extent
-(checkMesh's bounding box, else the points) and sigma 0.1; not for shockFluid/shockFluidMRF (central flux, explicit:
+(checkMesh's bounding box, else the points) and sigma 0.1 (since 2026-11-27: see 9.6); not for shockFluid/shockFluidMRF (central flux, explicit:
 the condition is in libdensityFluid), not in a rotating frame, with a sliding mesh or a moved body (not tested
 there), not for a velocity normal to a patch that is not flat. Far fields and supersonic boundaries are unchanged.
 
@@ -1031,6 +1031,145 @@ on 13 and 14.
 ### 9.5 Not tested
 
 A rotating frame (the setup does not write the condition there; the face's frame velocity is not taken off u.n);
-moving meshes; turbulence quantities at the boundary (unchanged: inletOutlet / the inlet's values); backflow at an
-outlet (the formula holds while |u.n| < c; the tangential velocity is then the cell's); 3D validation cases (nozzle,
-Sajben diffuser: their written files change, to be re-run by the validation queue).
+moving meshes; turbulence quantities at the boundary (unchanged: inletOutlet / the inlet's values); 3D validation
+cases (nozzle, Sajben diffuser: their written files change, to be re-run by the validation queue). Flow back at an
+outlet: since 2026-11-27 the set pressure and the cell's velocity (9.6), seen on the Sajben mesh only by its absence
+(no face flowing back at step 8772), not by a test of its own.
+
+
+### 9.6 The Sajben diffuser: why the characteristic boundaries drifted, and what changed (2026-11-27)
+
+Failed on the first internal flow: Sajben diffuser (139 395 cells, AUSM+-up, 30 000 steps, started at half the inlet's
+total pressure), exit pressure 0.726 (explicit) and 0.833 (implicit) of p0 for 0.82 set, mass flow 9.88 and 9.66
+kg/s per m against 13.16 with the fixed conditions. Neither had settled. Measured on the saved fields at step
+30 000 (face means): explicit, inlet total pressure 107 935 Pa for 135 000 set (-20 %: the mass flow deficit),
+outlet 95 759 Pa for 110 661 with a spread of 81 to 100 kPa across the outlet, both still moving (mass flow rising
+by 0.4 % per 1000 steps); implicit, inlet total pressure right (134 720) but 44 of the outlet's 345 faces flowing
+back, 6 of them faster than sound (u.n down to -1.2 c), outlet pressure up to 166 kPa, the residual at 0.85 of its
+largest and density changing by 12 % per step.
+
+Small reproduction (tests/solver/density_based/run.py case `diffuser`: the Sajben shape at 120 x 24 cells, slip
+walls, AUSM+-up, the same start), explicit two-stage steps at Courant number 0.5, 20 000 steps; one change at a time
+(exit pressure / p0 for 0.82 set, mass flow kg/s per m, change of the mass flow over the last fifth):
+
+| run | exit p/p0 | mass flow | settled? |
+|---|---|---|---|
+| fixed conditions | 0.8200 | 14.386 | by 8000 steps |
+| characteristic both ends, sigma 0.1 (as it was) | 0.8337 | 13.740 | no (3.9 % over the last fifth) |
+| characteristic outlet only | 0.8030 | 14.386 | no: the outlet floats (1.2 % of p0 over the last fifth) |
+| characteristic inlet only (total pressure) | 0.8200 | 12.927 | no: the mass flow lags (7.8 %) |
+| both, sigma 0.3 | 0.8204 | 14.384 | not quite (0.13 %) |
+| both, sigma 1 | 0.8200 | 14.386 | by 8000 to 12 000 steps, as fixed |
+| both, sigma 3 | 0.8200 | 14.386 | as sigma 1 |
+| implicit (Courant number to 20), sigma 0.1, 0.3, 1, 3, and fixed | 0.8200 | 14.386 | all by about 2400 steps |
+| walls graded 30 towards each side (thin cells), sigma 0.1 | 0.8182 | 13.544 | no |
+| the same, the patch's largest step (below) | 0.8355 | 14.084 | no |
+| the same, sigma 1 | 0.8201 | 14.372 | nearly (0.06 %) |
+| the same, sigma 1 and the patch's largest step | 0.8200 | 14.385 | yes (mass flow 1e-6) |
+
+Cause. The steady state of the condition is exact (every run that settled returned the set pressure to 1e-7 and the
+fixed run's mass flow to 1e-8; the inlet faces carry the set total pressure and temperature to 1e-7): it does not
+admit a wrong state, and it does not depend on the pseudo-time step. What fails is how fast the boundary's mean level
+gets there. The relaxation K = sigma c (1 - M^2)/L pulls R- to its target with a time constant of 1/(sigma (1 - M^2))
+sound crossings of the domain: with sigma 0.1 about 15 crossings per e-fold. In a steady run the time is the local
+pseudo-time step of the boundary cell. On the small duct the outlet's deficit fell by e every 8000 steps (predicted
+from K dt: 7000). On the Sajben mesh the steps at the outlet are 1e-7 to 5.6e-7 s (local steps, smoothing, wall
+layers whose step is set by their 0.1 mm wall-normal size): K dt = 1.5e-5 per step in the core and 5e-6 in the wall
+layers, 70 000 to 200 000 steps per e-fold; 30 000 steps were about one. Started at half the total pressure, the run
+was still on its way. Nothing else was needed to explain the explicit run.
+
+The implicit run additionally had faces flowing back at the outlet. The characteristic form freezes such a face once
+it flows in at the speed of sound or faster: the outgoing invariant's speed u.n + c is then 0 (no update from the
+cell) and the relaxation's factor 1 - M^2 is 0 (no pull to the set pressure), so neither invariant moves and the
+face keeps whatever inflow it had.
+
+Fix (characteristicFvPatchField.C, setup.py):
+1. sigma in a steady run by what the boundary imposes: 1 at pressure outlets and total-pressure inlets, 0.1 at
+   velocity inlets; a time-accurate run keeps 0.1 everywhere. One end of a duct must absorb the lowest acoustic mode:
+   a total-pressure inlet held tightly still reflects only (1 - M)/(1 + M) of it, a velocity inlet held tightly all
+   of it. Bump (Mach 0.1, implicit, Courant 20, velocity inlet and pressure outlet): sigma 1 at both ends never
+   settled (residual 1e-3 at 6000 steps, outlet off by 4e-3 q); 1 at the outlet and 0.1 at the inlet settles in 1685
+   steps (HLLC) and 3921 (AUSM+-up), 0.1 at both took 1867 and 4425; the answer within 0.17 % of waveTransmissive's.
+   Pulse in the duct (time-accurate): with sigma 1 the reflection rose to 5 % and the boundary was still 3 % of the
+   pulse off its set value 1 ms after it passed (limit 2 %), hence 0.1 there (1.4 %, 0.5 %, as before).
+2. In a steady run (localEuler) the relaxation and the outgoing invariant use the patch's largest local step, so the
+   faces of thin cells relax with the rest of the patch (the steady state does not depend on the step).
+3. Flow coming back in at an outlet (impose pressure, u.n < 0): p = pInf and the cell's velocity, no frozen faces.
+
+Small duct after the fix (case `diffuser`, limits fixed before the fix was run): explicit exit pressure off by 3e-5,
+mass flow equal to the fixed run's to 8e-8, settled to 3e-5 (p) and 1e-8 (mass flow); implicit to 2e-8 / 2e-9.
+
+Full diffuser after the fix (weak_h00125_bl_ausm with numerics.densityOpenBoundaries characteristic, two cores
+beside the validation queue, 200 minutes: 8772 of the 30 000 steps; mass flow through inlet / outlet from the
+monitors, kg/s per m of the 5 mm slab):
+
+| step | 2000 | 4000 | 6000 | 8772 | 30 000 |
+|---|---|---|---|---|---|
+| characteristic as it was (saved run) | 7.34 / 6.86 | 8.04 / 7.56 | 8.69 / 7.69 | 9.24 / 8.46 | 10.59 / 9.96 |
+| after the fix | 9.97 / 4.10 | 11.86 / 5.59 | 13.11 / 8.10 | 13.93 / 11.36 | not run |
+| fixed conditions, central flux (saved run) | | | | | 14.00 / 13.64 (report: 13.16, the outlet's mean over its last 100 steps) |
+
+At step 8772: inlet faces' total pressure 128 473 Pa (-4.8 %, rising; it was -20 % at step 30 000 before), total
+temperature exact, no outlet face flowing back, the outlet's mean pressure 0.865 p0 (above the set 0.82 and
+coming down: the duct, started at half the total pressure, was still filling, outflow 18 % below inflow, the outlet's
+total temperature 314 K from the compressed starting gas). Not settled: the boundary is no longer what holds it
+back (inflow within 0.5 % of the fixed run's final inflow and rising 0.06 % per 250 steps), the filling of the duct
+at local steps of 1e-7 to 5.6e-7 s is (the case's own estimate: 26 000 steps). A settled comparison needs the whole
+30 000 steps on more cores (the queue).
+
+Recommendation. Do not make it the default for steady runs. Its steady state is exact and with this change it no
+longer drifts, but a total-pressure inlet with a pressure outlet (every internal-flow case of the validation set)
+converges with the fixed conditions at least as fast: the fixed total-pressure inlet already absorbs most of a wave
+((1 - M)/(1 + M) reflected) and imposes p0 at once, while the characteristic one reaches it at a rate of about one
+e-fold per crossing. It earns its place (a) in time-accurate runs, where waves must leave (1.4 % reflected against
+92 to 100 %), and (b) in steady runs with a velocity inlet and a pressure outlet at low Mach number, where the fixed
+pair never settles (bump: never against 1685 steps). Both are what the choice is for; the default stays fixed.
+
+## 10. Flow coming back at a pressure outlet with the fixed conditions (2026-11-27)
+
+The validation queue's shocked nozzle with Roe and the implicit step (`nozzle_shock h010_bl_roe_cfl`, 172 959 cells)
+settled at 14.54 kg/s (reference 14.66) by step 2000 and then ran away: from step 2400 the outlet's flux fell to
+zero and turned negative within 150 steps, the inlet's followed, and at step 8000 both carried 93 to 104 kg/s the
+wrong way (861 of the outlet's 1749 faces flowing in faster than sound, up to Mach 8), the Courant number at its
+lowest with changes held back every step. The explicit twin (`h010_bl_roe`) ran to the end with 9 outlet faces
+flowing back in a wall layer.
+
+What the setup writes for densityFluid with the fixed open boundaries (numerics.densityOpenBoundaries fixed, the
+default): at a total-pressure inlet p `totalPressure`, T `totalTemperature`, U `pressureInletOutletVelocity` in a
+stationary frame with the inlet's normal as the direction, `totalConditionsInletVelocity` (libshockFluidMRF) with a
+given direction or in a rotating frame; the same for explicit and implicit steps (the characteristic choice writes
+`characteristic` on p and U instead, in a stationary frame). At a pressure outlet p `fixedValue`, T `inletOutlet`
+and, until now, U `inletOutlet` (inlet value 0) unless backflow was allowed.
+
+Not the inlet. Reproduced on the small Sajben-shaped duct (tests/solver/density_based/run.py case `backflow`:
+no-slip walls, viscosity 5e-3 Pa s, 120 x 40 cells graded towards the walls, Roe, start p0/2), one change at a time:
+
+| inlet U | outlet U | explicit | implicit |
+|---|---|---|---|
+| pressureInletOutletVelocity (setup) | inletOutlet (setup until now) | runs away, step 5600 (outlet -69 kg/s per m) | runs away, step 1100 (outlet -1e7) |
+| totalConditionsInletVelocity | inletOutlet | | runs away, step 1000 |
+| pressureInletOutletVelocity | pressureInletOutletVelocity | 11.069 kg/s per m, settled | 11.079, settled |
+| totalConditionsInletVelocity | pressureInletOutletVelocity | 11.069 | 11.079 |
+| pressureInletOutletVelocity | zeroGradient | | no runaway (3000 steps) |
+
+(The inviscid duct, Roe, HLLC and AUSM+-up, implicit: the stock inlet pair and totalConditionsInletVelocity give
+the same mass flow to 5 digits, 14.386 to 14.393 kg/s per m.) The outlet's inletOutlet sets the whole face
+velocity to 0 or to the cell's by the sign of the face flux, and this solver computes that flux from the boundary
+velocity itself: a face of a wall layer flowing back flips between the two, and the flips grow. The stock inlet's
+`pressureInletOutletVelocity` takes its normal component from the cell, not from the flux, and is not the cause
+(the stock condition that takes its speed from the flux is `pressureDirectedInletOutletVelocity`, which the setup
+already replaces for densityFluid).
+
+The setup now writes U `pressureInletOutletVelocity` at pressure outlets for densityFluid (upwind flux or implicit
+step; with or without backflow allowed): the normal component follows the cell, the tangential ones are held at 0
+for returning flow. The central flux (shockFluid, shockFluidMRF) and the pressure-based solvers keep inletOutlet.
+Of the 80 setup combinations of tests/solver/run_matrix.py (conjugate heat transfer left out) one file of one
+changes (`sup_mrf_implicit_central` 0/U); the rest are byte-identical. Case `backflow` checks (limits fixed before
+the change): explicit and implicit with the setup's conditions run to the end, the implicit mass flow is the
+explicit one within 0.5 % (measured 0.09 %), inlet and outlet agree within 0.5 % and the mass flow moves by less
+than 0.1 % over the last fifth of the steps; with inletOutlet both runs stop (shown).
+
+To re-run: every validation variant with densityFluid and a pressure outlet, at least nozzle_shock h010_bl_roe_cfl,
+h010_bl_ausm_cfl, h010_bl_roe, h010_bl_ausm and sajben_diffuser weak_h00125_bl_ausm, weak_h00125_bl_ausm_cfl,
+strong_h00125_bl_ausm, weak_h0009_bl_ausm, and every rotor37 variant (HLLC, implicit, pressure outlet in the
+rotating frame).

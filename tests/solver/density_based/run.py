@@ -5,7 +5,7 @@ on problems with known answers, under OpenFOAM 14 and 13.
 
     tests/solver/density_based/run.py [--of 14 13] [--out DIR] [case ...]
 
-cases: sod sonic contact oblique ramp violent lowmach duct openbump plate frame parallel periodic blunt (default: all). Each case builds its own small mesh with
+cases: sod sonic contact oblique ramp violent lowmach duct openbump diffuser backflow plate frame parallel periodic blunt (default: all). Each case builds its own small mesh with
 blockMesh and runs foamRun on one core (each under about two minutes). The add-on libraries are
 taken from $MESHER_OF_MODELS (default <repo>/work/of_models), lib-of<version>; build them first
 with tools/solver/openfoam/build.sh. Output: <out>/of<version>/<case>/<scheme>, default
@@ -929,13 +929,16 @@ def lowmach(of, bashrc, out, iters=6000, M=0.1):
 # ------------------------------------------------- open boundaries that do not reflect --
 DUCT_N, DUCT_M, DUCT_A, DUCT_SIG = 200, 0.2, 100.0, 0.03
 DUCT_REFLECT, DUCT_BACK, DUCT_BACK_MS = 0.10, 0.02, 1.0
-# the relaxation of the characteristic condition as the setup writes it (setup.py CHARACTERISTIC_SIGMA)
-CHAR_SIGMA = 0.1
+# the relaxation of the characteristic condition as the setup writes it (setup.py characteristic_sigma): in a steady
+# run by what the boundary imposes, in a time-accurate run 0.1 (until 2026-11-27: 0.1 for all)
+CHAR_SIGMA = {'pressure': 1.0, 'totalPressure': 1.0, 'velocity': 0.1}
+CHAR_SIGMA_TRANSIENT = 0.1
 
 
-def characteristic_entries(impose, values, L, sigma=CHAR_SIGMA):
+def characteristic_entries(impose, values, L, sigma=None, steady=True):
     """The entries of densityFluid's open boundary (type characteristic) for p and U: impose pressure (values pInf),
-    velocity (UInf, a vector) or totalPressure (p0, T0)."""
+    velocity (UInf, a vector) or totalPressure (p0, T0); sigma as the setup writes it for a steady or a
+    time-accurate run unless given."""
     e = ['type characteristic', 'impose %s' % impose]
     if impose == 'pressure':
         e.append('pInf %r' % values)
@@ -943,6 +946,8 @@ def characteristic_entries(impose, values, L, sigma=CHAR_SIGMA):
         e.append('UInf (%r %r %r)' % tuple(values))
     else:
         e += ['p0 %r' % values[0], 'T0 %r' % values[1]]
+    if sigma is None:
+        sigma = CHAR_SIGMA[impose] if steady else CHAR_SIGMA_TRANSIENT
     return e + ['relaxationLength %r' % L, 'sigma %r' % sigma, 'gamma %r' % GAMMA]
 
 
@@ -1002,17 +1007,17 @@ def duct(of, bashrc, out):
         'outlet': {
             'fixed': (fixp, zg, zg),
             'waveTransmissive': (wt('p', repr(p1)) + [vp], zg, zg),
-            'characteristic': (characteristic_entries('pressure', p1, L) + [vp],
-                               characteristic_entries('pressure', p1, L) + [vu], zg)},
+            'characteristic': (characteristic_entries('pressure', p1, L, steady=False) + [vp],
+                               characteristic_entries('pressure', p1, L, steady=False) + [vu], zg)},
         'inlet': {
             'fixed': (zg, fixu, fixT),
             'waveTransmissive': (zg, wt('U', '(%r 0 0)' % U1) + [vu], fixT),
-            'characteristic': (characteristic_entries('velocity', (U1, 0, 0), L) + [vp],
-                               characteristic_entries('velocity', (U1, 0, 0), L) + [vu], fixT),
+            'characteristic': (characteristic_entries('velocity', (U1, 0, 0), L, steady=False) + [vp],
+                               characteristic_entries('velocity', (U1, 0, 0), L, steady=False) + [vu], fixT),
             'total': (['type totalPressure', 'p0 uniform %r' % p0, 'psi psi', 'gamma %r' % GAMMA, vp],
                       ['type totalConditionsInletVelocity', 'T0 %r' % T0, 'gamma %r' % GAMMA, vu], totT),
-            'characteristic_total': (characteristic_entries('totalPressure', (p0, T0), L) + [vp],
-                                     characteristic_entries('totalPressure', (p0, T0), L) + [vu], totT)}}
+            'characteristic_total': (characteristic_entries('totalPressure', (p0, T0), L, steady=False) + [vp],
+                                     characteristic_entries('totalPressure', (p0, T0), L, steady=False) + [vu], totT)}}
 
     def setup(case, end, name, long):
         shutil.rmtree(case, ignore_errors=True)
@@ -1190,6 +1195,205 @@ def openbump(of, bashrc, out, M=0.1):
             for k in a:
                 row(of, 'openbump', '%s_Vr_characteristic' % flux, '%s against waveTransmissive (rel.)' % k,
                     abs(a[k] / b[k] - 1), 0.01)
+
+
+# the small converging-diverging duct with a shock (cases diffuser, backflow): the Sajben diffuser's top wall (the
+# archive's points, tests/validation/data/sajben_diffuser/upper.pts, inches; flat bottom wall), throat height HT,
+# total conditions and back pressure of its weak-shock case
+DIFF_HT = 1.7322 * 0.0254
+DIFF_P0, DIFF_T0, DIFF_R = 19.58 * 6894.757293168, 500.0 / 1.8, 0.82
+DIFF_STEPS = {'explicit': 20000, 'implicit': 6000}
+# limits of the case diffuser, fixed before the condition was changed (with today's condition and the fixed run seen
+# only): the outlet's mean pressure on the set one within DIFF_P (relative), the mass flow on the fixed-condition
+# run's within DIFF_MDOT (relative), inlet and outlet mass flow equal within DIFF_MDOT, settled (over the last fifth
+# of the steps the outlet pressure moves by less than DIFF_SETTLE p0, the mass flow by less than DIFF_SETTLE of
+# itself), and the inlet faces' mean total pressure and total temperature on the set ones within DIFF_P
+DIFF_P, DIFF_MDOT, DIFF_SETTLE = 1e-3, 2e-3, 2e-4
+# limits of the case backflow, fixed before the setup's outlet was changed: the implicit run's mass flow on the
+# explicit run's within BACK_MDOT, inlet and outlet within BACK_MDOT, settled to BACK_SETTLE over the last fifth
+BACK_MDOT, BACK_SETTLE = 5e-3, 1e-3
+
+
+def diffuser_run(of, bashrc, case, flux, mode, pin, uin, pout, uout, mu=0.0, ny=24, grade=1.0, addon_inlet=False):
+    """One run of the small Sajben-shaped duct (120 x ny cells, one deep; walls graded towards both sides by
+    grade, slip if mu = 0 else no-slip), started as the setup starts it (p0/2, 150 m/s), with the given p and U
+    entries of inlet and outlet (T: totalTemperature in, inletOutlet out). Returns the measures (outlet p / p0,
+    mass flows in kg/s per m, their change over the last fifth, the inlet faces' total pressure and temperature
+    over the set ones) or the log's tail (str) when the run failed."""
+    import scipy.interpolate
+    up = np.loadtxt(REPO / 'tests' / 'validation' / 'data' / 'sajben_diffuser' / 'upper.pts') / 1.7322
+    top = scipy.interpolate.PchipInterpolator(up[:, 0], up[:, 1])
+    x_in, x_out = float(up[0, 0]), float(up[-1, 0])
+    H, P0, T0, dz = DIFF_HT, DIFF_P0, DIFF_T0, 0.1 * DIFF_HT
+    U1, nx = 150.5, 120
+    steps = DIFF_STEPS[mode]
+    shutil.rmtree(case, ignore_errors=True)
+    if mode == 'explicit':
+        case_files(case, flux, mu=mu, steady=True, end=steps, dt=1, write_every=steps, two_stage=True, mach_ref=0.45,
+                   max_co=0.5, extra_pimple={'rDeltaTSmoothingCoeff': 0.5})
+    else:
+        case_files(case, flux, mu=mu, steady=True, end=steps, dt=1, write_every=steps, mach_ref=0.45, max_co=1.0,
+                   extra_pimple={'implicit': 'yes', 'cflStart': 2, 'cflMin': 1, 'cflMax': 20, 'maxUpdate': 0.2,
+                                 'rDeltaTSmoothingCoeff': 0.5})
+    fo = ''.join('  %s { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); select patch; patch %s; '
+                 'fields (%s); operation %s; writeFields no; writeControl timeStep; writeInterval %d; log no; }\n'
+                 % (n, pt, f, op, steps // 400) for n, pt, f, op in
+                 (('flow_inlet', 'inlet', 'phi', 'sum'), ('flow_outlet', 'outlet', 'phi', 'sum'),
+                  ('p_outlet', 'outlet', 'p', 'areaAverage')))
+    cdict = case / 'system' / 'controlDict'
+    text = cdict.read_text() + 'functions\n{\n' + fo + '}\n'
+    if addon_inlet:
+        text = text.replace('libdensityFluid.so");', 'libdensityFluid.so" "%s/lib-of$WM_PROJECT_VERSION/libshockFluidMRF.so");' % ADDONS)
+    cdict.write_text(text)
+    xs = np.linspace(x_in, x_out, 61)[1:-1][::-1]
+    v = [(x_in * H, 0), (x_out * H, 0), (x_out * H, float(top(x_out)) * H), (x_in * H, float(top(x_in)) * H)]
+    pts = [' '.join('(%r %r %r)' % (x * H, float(top(x)) * H, z) for x in xs) for z in (0.0, dz)]
+    gy = '1' if grade == 1 else '((0.5 0.5 %r) (0.5 0.5 %r))' % (grade, 1.0 / grade)
+    write(case / 'system' / 'blockMeshDict', header('dictionary', 'system', 'blockMeshDict')
+          + 'convertToMeters 1;\nvertices ( %s );\n' % ' '.join(['(%r %r 0)' % q for q in v] + ['(%r %r %r)' % (q[0], q[1], dz) for q in v])
+          + 'blocks ( hex (0 1 2 3 4 5 6 7) (%d %d 1) simpleGrading (1 %s 1) );\n' % (nx, ny, gy)
+          + 'edges ( polyLine 2 3 (%s) polyLine 6 7 (%s) );\n' % tuple(pts)
+          + 'boundary (\n inlet { type patch; faces ((3 0 4 7)); }\n outlet { type patch; faces ((1 2 6 5)); }\n'
+          ' bottom { type wall; faces ((0 1 5 4)); }\n top { type wall; faces ((2 3 7 6)); }\n'
+          ' frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }\n);\n')
+    zg = ['type zeroGradient']
+    wall = ['type noSlip'] if mu > 0 else ['type slip']
+
+    def init(case, C):
+        field_file(case, 'p', 'volScalarField', '[1 -1 -2 0 0 0 0]', repr(0.5 * P0),
+                   {'inlet': pin, 'outlet': pout, 'bottom': zg, 'top': zg})
+        field_file(case, 'U', 'volVectorField', '[0 1 -1 0 0 0 0]', '(%r 0 0)' % U1,
+                   {'inlet': uin, 'outlet': uout, 'bottom': wall, 'top': wall})
+        field_file(case, 'T', 'volScalarField', '[0 0 0 1 0 0 0]', repr(T0),
+                   {'inlet': ['type totalTemperature', 'T0 uniform %r' % T0, 'gamma %r' % GAMMA, 'value uniform %r' % T0],
+                    'outlet': ['type inletOutlet', 'inletValue uniform %r' % T0, 'value uniform %r' % T0],
+                    'bottom': zg, 'top': zg})
+    ok, sec, tail = run_case(case, bashrc, init)
+    if not ok:
+        return tail.replace('\n', ' | ')[-200:]
+
+    def series(name):
+        rows = [l.split() for f in sorted((case / 'postProcessing' / name).glob('*/*.dat'))
+                for l in f.read_text().splitlines() if l and not l.startswith('#')]
+        return np.array([[float(r[0]), float(r[1])] for r in rows])
+    po, fi, fo_ = series('p_outlet'), series('flow_inlet'), series('flow_outlet')
+    k = int(0.8 * len(po)) - 1
+    m = {'p': po[-1, 1] / P0, 'mdot': -fi[-1, 1] / dz, 'mdot_out': fo_[-1, 1] / dz,
+         'dp': abs(po[-1, 1] - po[k, 1]) / P0, 'dm': abs(fi[-1, 1] - fi[k, 1]) / abs(fi[-1, 1]), 'sec': sec}
+    tdir = latest(case)
+    pf, uf, tf = (boundary_values(tdir / f, 'inlet') for f in ('p', 'U', 'T'))
+    mach2 = np.sum(uf * uf, axis=1) / (GAMMA * RGAS * tf)
+    m['p0'] = float(np.mean(pf * (1 + 0.5 * (GAMMA - 1) * mach2) ** (GAMMA / (GAMMA - 1)))) / P0
+    m['T0'] = float(np.mean(tf * (1 + 0.5 * (GAMMA - 1) * mach2))) / T0
+    return m
+
+
+def fixed_entries(outlet_u='pressureInletOutletVelocity'):
+    """p and U of inlet and outlet as the setup writes them for densityFluid with the fixed open boundaries:
+    totalPressure / pressureInletOutletVelocity in, fixedValue / outlet_u out (pressureInletOutletVelocity since
+    2026-11-27; inletOutlet before)."""
+    vp, vu = 'value uniform %r' % (0.5 * DIFF_P0), 'value uniform (150.5 0 0)'
+    uout = ['type pressureInletOutletVelocity', vu] if outlet_u == 'pressureInletOutletVelocity' else \
+        ['type inletOutlet', 'inletValue uniform (0 0 0)', vu]
+    return (['type totalPressure', 'p0 uniform %r' % DIFF_P0, 'psi psi', 'gamma %r' % GAMMA, vp],
+            ['type pressureInletOutletVelocity', vu], ['type fixedValue', 'value uniform %r' % (DIFF_R * DIFF_P0)], uout)
+
+
+def diffuser(of, bashrc, out):
+    """The characteristic open boundaries in a choked duct with a shock: the Sajben diffuser's shape (its top wall,
+    flat bottom wall, 12.7 throat heights long) at a cell size of a tenth of the throat (120 x 24 cells, one cell
+    deep, slip walls, inviscid), total pressure and temperature at the inlet, the exit pressure 0.82 of the inlet's
+    total pressure (a normal shock behind the throat), started as the setup starts it (p0/2 everywhere, 150 m/s),
+    AUSM+-up. Explicit (two stages, local steps, Courant number 0.5, DIFF_STEPS) and implicit (the automatic
+    Courant number between 1 and 20) runs, each with the fixed conditions the setup writes (fixed_entries) and with
+    the characteristic ones (impose totalPressure at the inlet, pressure at the outlet; relaxationLength the duct's
+    length and the sigma the setup writes).
+
+    The fault this case was made for (2026-11-27): with the relaxation of the characteristic condition as it was
+    (sigma 0.1 per local time step) the explicit run had not settled after 20000 steps: outlet pressure 0.834 p0
+    for 0.82 set, mass flow 4.5 % below the fixed run's (on the full diffuser after 30000 steps: 0.726 and a quarter
+    low). Checked (limits above, fixed before the fix was run): the characteristic runs hold the set exit pressure,
+    give the fixed run's mass flow, have settled, and their inlet faces carry the set total pressure and total
+    temperature."""
+    up = np.loadtxt(REPO / 'tests' / 'validation' / 'data' / 'sajben_diffuser' / 'upper.pts') / 1.7322
+    L = float(up[-1, 0] - up[0, 0]) * DIFF_HT
+    vp, vu = 'value uniform %r' % (0.5 * DIFF_P0), 'value uniform (150.5 0 0)'
+    got = {}
+    for mode in ('explicit', 'implicit'):
+        for kind in ('fixed', 'characteristic'):
+            label = 'ausm_%s_%s' % (mode, kind)
+            if kind == 'fixed':
+                pin, uin, pout, uout = fixed_entries()
+            else:
+                ci = characteristic_entries('totalPressure', (DIFF_P0, DIFF_T0), L)
+                co = characteristic_entries('pressure', DIFF_R * DIFF_P0, L)
+                pin, uin, pout, uout = ci + [vp], ci + [vu], co + [vp], co + [vu]
+            m = diffuser_run(of, bashrc, out / 'diffuser' / label, 'ausm', mode, pin, uin, pout, uout)
+            if isinstance(m, str):
+                row(of, 'diffuser', label, 'run', 0, ok=False, note=m)
+                continue
+            got[label] = m
+            ref = got.get('ausm_%s_fixed' % mode)
+            chk = kind == 'characteristic'
+            row(of, 'diffuser', label, 'outlet p / set - 1', abs(m['p'] / DIFF_R - 1), DIFF_P if chk else None)
+            row(of, 'diffuser', label, 'mass flow [kg/s per m]', m['mdot'])
+            if chk and ref:
+                row(of, 'diffuser', label, 'mass flow / fixed run - 1', abs(m['mdot'] / ref['mdot'] - 1), DIFF_MDOT)
+            row(of, 'diffuser', label, 'mass flow out / in - 1', abs(m['mdot_out'] / m['mdot'] - 1), DIFF_MDOT if chk else None)
+            row(of, 'diffuser', label, 'change of outlet p / p0, last 20%', m['dp'], DIFF_SETTLE if chk else None)
+            row(of, 'diffuser', label, 'change of mass flow, last 20% (rel.)', m['dm'], DIFF_SETTLE if chk else None)
+            row(of, 'diffuser', label, 'inlet faces total pressure / set - 1', abs(m['p0'] - 1), DIFF_P if chk else None)
+            row(of, 'diffuser', label, 'inlet faces total temp. / set - 1', abs(m['T0'] - 1), DIFF_P if chk else None)
+            row(of, 'diffuser', label, 'run time [s]', m['sec'])
+
+
+def backflow(of, bashrc, out):
+    """The fixed open boundaries of densityFluid with flow coming back at the outlet: the duct of the case diffuser
+    with no-slip walls and a viscosity of 5e-3 Pa s (laminar wall layers that separate behind the shock; 9 of the
+    outlet's 40 faces flow back in the settled answer), 120 x 40 cells graded 10 towards each wall, Roe, explicit
+    (DIFF_STEPS) and implicit, with the fixed conditions the setup writes for densityFluid (fixed_entries: the
+    outlet's velocity pressureInletOutletVelocity) and, shown, with the outlet velocity it wrote before
+    (inletOutlet, inlet value 0).
+
+    The fault (2026-11-27): inletOutlet sets the whole face velocity to 0 or to the cell's by the sign of the flux,
+    which this solver computes from the boundary velocity itself; the faces flowing back ran away and reversed the
+    duct (here: explicit and implicit both stopped with the outlet's flux at -1e7 to -1e11; the shocked nozzle of the
+    validation set, Roe and implicit steps, 93 to 104 kg/s the wrong way). Checked (limits fixed before the setup was
+    changed): both runs with what the setup writes complete; the implicit run's mass flow is the explicit run's
+    within BACK_MDOT; inlet and outlet agree within BACK_MDOT and the mass flow moves by less than BACK_SETTLE over
+    the last fifth of the steps."""
+    got = {}
+    for outlet_u in ('pressureInletOutletVelocity', 'inletOutlet'):
+        for mode in ('explicit', 'implicit'):
+            label = 'roe_%s_%s' % (mode, 'setup' if outlet_u == 'pressureInletOutletVelocity' else 'inletOutlet')
+            m = diffuser_run(of, bashrc, out / 'backflow' / label, 'roe', mode, *fixed_entries(outlet_u), mu=5e-3, ny=40,
+                             grade=10.0)
+            chk = outlet_u == 'pressureInletOutletVelocity'
+            if isinstance(m, str):
+                row(of, 'backflow', label, 'run', 0, ok=False if chk else None,
+                    note=('' if chk else '(shown: runs away) ') + m[-120:])
+                continue
+            got[label] = m
+            row(of, 'backflow', label, 'mass flow [kg/s per m]', m['mdot'])
+            row(of, 'backflow', label, 'mass flow out / in - 1', abs(m['mdot_out'] / m['mdot'] - 1), BACK_MDOT if chk else None)
+            row(of, 'backflow', label, 'change of mass flow, last 20% (rel.)', m['dm'], BACK_SETTLE if chk else None)
+            ref = got.get('roe_explicit_setup')
+            if chk and mode == 'implicit' and ref:
+                row(of, 'backflow', label, 'mass flow / explicit run - 1', abs(m['mdot'] / ref['mdot'] - 1), BACK_MDOT)
+            row(of, 'backflow', label, 'run time [s]', m['sec'])
+
+
+def boundary_values(path, patch):
+    """A patch's face values in a field file: an array (n) for a scalar, (n, 3) for a vector."""
+    txt = path.read_text()
+    body = re.search(r'\n\s*%s\s*\{(.*?)\n\s*\}' % patch, txt, re.S).group(1)
+    m = re.search(r'\bvalue\s+nonuniform\s+List<(scalar|vector)>\s*\d+\s*\((.*?)\)\s*;', body, re.S)
+    if m:
+        if m.group(1) == 'scalar':
+            return np.array([float(v) for v in m.group(2).split()])
+        return np.array([[float(x) for x in v.split()] for v in re.findall(r'\(([^()]*)\)', m.group(2))])
+    v = [float(x) for x in re.search(r'\bvalue\s+uniform\s+(\([^)]*\)|[-+0-9.eE]+)', body).group(1).strip('()').split()]
+    return np.array([v]) if len(v) == 3 else np.array(v)
 
 
 def plate(of, bashrc, out, iters=10000, M=0.3, ReL=1e5):
@@ -1733,7 +1937,7 @@ def parallel_one(of, bashrc, out, rk, names, steps, flux='ausm', roe=None, label
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('cases', nargs='*', default=['sod', 'sonic', 'contact', 'oblique', 'ramp', 'violent', 'lowmach', 'duct',
-                                                 'openbump', 'plate', 'frame', 'parallel', 'periodic', 'blunt'])
+                                                 'openbump', 'diffuser', 'backflow', 'plate', 'frame', 'parallel', 'periodic', 'blunt'])
     ap.add_argument('--of', nargs='+', default=['14', '13'])
     ap.add_argument('--recon', nargs='+', default=['face', 'V5', 'Vr'], choices=['face', 'V5', 'Vr'],
                     help='reconstructions: face = the face limiters (vanLeer); Venkatakrishnan with V5 = K 5, '
@@ -1742,7 +1946,7 @@ def main():
                     help='flux schemes (default all: central ausm hllc roe)')
     ap.add_argument('--out', default=str(REPO / 'work' / 'density_based'))
     a = ap.parse_args()
-    funcs = {'blunt': blunt, 'sod': sod, 'sonic': sonic, 'contact': contact, 'oblique': oblique, 'ramp': ramp, 'violent': violent, 'lowmach': lowmach, 'duct': duct, 'openbump': openbump, 'plate': plate,
+    funcs = {'blunt': blunt, 'sod': sod, 'sonic': sonic, 'contact': contact, 'oblique': oblique, 'ramp': ramp, 'violent': violent, 'lowmach': lowmach, 'duct': duct, 'openbump': openbump, 'diffuser': diffuser, 'backflow': backflow, 'plate': plate,
              'frame': frame, 'parallel': parallel, 'periodic': periodic}
     for r in a.recon:
         for sc in a.schemes:
