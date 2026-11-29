@@ -80,6 +80,19 @@ body, give its patches a cell size under Settings, Refinement.
 
 ## Pre-processor
 
+**Opening a geometry.** Type or paste the path of a file and press Open, or press Browse to pick it from
+the folders of the machine that runs the GUI. A Windows-style path of a file inside WSL
+(the share path that starts with two backslashes and `wsl.localhost`) or on a Windows drive (`C:\\...`) is understood as well. "A file from
+this PC" sends a file through the browser. Once a geometry is open, "Add a part" adds another file's
+surface to it.
+
+**CAD files (STEP, IGES, BREP).** These hold exact faces, which are turned into triangles when the file is
+opened: every CAD face becomes a patch of its own, so the parts and sharp edges of the model keep their
+boundaries. "CAD detail" sets how fine the triangles are (edges round a full circle; longest edge in
+percent of the model). This needs the optional Gmsh package (`pip install gmsh`); without it the page
+says so, and every other format opens as before. From a terminal:
+`tools/preprocess/cad.py part.step part.stl`.
+
 The top bar switches between **Mesher** and **Pre-processor**. The pre-processor prepares a
 triangulated surface before meshing; it holds one working surface in the server's memory
 and writes nothing until you export.

@@ -100,6 +100,12 @@ Other parts:
   singleOrifice, multipleOrifices, elbow_90degree
     Tutorial cases of cfMesh.
 
+Optional, not part of this repository and not needed by the mesher: the pre-processor reads CAD
+files (STEP, IGES, BREP) through the Python module of Gmsh (https://gmsh.info, GNU GPL version 2 or
+later, by C. Geuzaine and J.-F. Remacle), which contains the Open CASCADE Technology kernel (LGPL
+2.1 with exception). It is used as a separately installed package (pip install gmsh); without it
+only the opening of CAD files is unavailable.
+
 Trade marks: this offering is not approved or endorsed by OpenCFD Limited, producer and
 distributor of the OpenFOAM software via www.openfoam.com, and owner of the OPENFOAM(R) and
 OpenCFD(R) trade marks. It is not affiliated with The OpenFOAM Foundation or with Creative Fields,

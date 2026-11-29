@@ -105,6 +105,8 @@ def _boolean_child(src, out):
     np.savez(out, **res)
 
 
+CAD_TYPES = ('.step', '.stp', '.iges', '.igs', '.brep')
+
 class Model:
     def __init__(self, P, T, R, patches, source=''):
         self.P = np.asarray(P, float).reshape(-1, 3)
@@ -115,9 +117,20 @@ class Model:
 
     # ------------------------------------------------------------- input ----
     @classmethod
-    def load(cls, path):
+    def load(cls, path, per_circle=48, max_size=0.05):
+        """A surface file, or a CAD file (STEP, IGES, BREP: every CAD face a patch; per_circle and
+        max_size set how fine its triangles are, see cad.read)."""
         path = Path(path)
-        names, V, T = read_any(path)
+        if path.suffix.lower() in CAD_TYPES:
+            import cad
+            try:
+                names, V, T = cad.read(path, per_circle, max_size)
+            except cad.CadUnavailable as e:
+                raise OpError(str(e))
+            except ValueError as e:
+                raise OpError(str(e))
+        else:
+            names, V, T = read_any(path)
         T = np.asarray(T, np.int64).reshape(-1, 4)
         types = _fms_types(path) if path.suffix.lower() == '.fms' else {}
         if not names:
@@ -502,6 +515,206 @@ class Model:
             R[i] = best[1]
         return R
 
+    @staticmethod
+    def _fill_segments(P, segs, normal=None):
+        """Triangles (indices into P) filling the flat region bounded by closed loops of segments; loops
+        inside a loop are holes. Double precision. normal: the region's plane; the points are put exactly
+        into it for the triangulation (points 1e-16 off it made a hole come out filled)."""
+        import vtk
+        ids = sorted({int(v) for sg in segs for v in sg})
+        local = {v: i for i, v in enumerate(ids)}
+        Q = np.asarray(P, float)[ids]
+        if normal is not None:
+            nn = np.asarray(normal, float) / np.linalg.norm(normal)
+            h = Q @ nn
+            Q = Q - np.outer(h - h[0], nn)
+        # about the origin and of size one: the triangulation has tolerances that are plain numbers
+        Q = Q - 0.5 * (Q.max(0) + Q.min(0))
+        Q = Q / (float(np.abs(Q).max()) or 1.0)
+        pts = vtk.vtkPoints()
+        pts.SetDataTypeToDouble()
+        for q in Q:
+            pts.InsertNextPoint(*q)
+        lines = vtk.vtkCellArray()
+        for a, b in segs:
+            lines.InsertNextCell(2)
+            lines.InsertCellPoint(local[int(a)])
+            lines.InsertCellPoint(local[int(b)])
+        pd = vtk.vtkPolyData()
+        pd.SetPoints(pts)
+        pd.SetLines(lines)
+        tri = vtk.vtkContourTriangulator()
+        tri.SetInputData(pd)
+        tri.Update()
+        out = tri.GetOutput()
+        new = []
+        for i in range(out.GetNumberOfCells()):
+            c = out.GetCell(i)
+            if c.GetNumberOfPoints() == 3:
+                new.append([ids[c.GetPointId(k)] for k in range(3)])
+        return np.array(new, np.int64).reshape(-1, 3)
+
+    def _subtract_through_flat_faces(self, partA, partB):
+        """b subtracted from a where b passes through flat faces of a only (a wing or a strut through the
+        end faces of a domain, a pin through a block): b is cut at the planes of those faces, and each
+        face is filled again round b's section. Exact: no triangle is cut except at those planes.
+        Returns points, triangles and their patches, or None where this does not apply (b crosses a
+        face of a that is not flat, or stays clear of it)."""
+        VA, TA, RA = partA
+        VB, TB, RB = partB
+        size = float(np.linalg.norm(np.maximum(VA.max(0), VB.max(0)) - np.minimum(VA.min(0), VB.min(0)))) or 1.0
+        tol = 1e-9 * size
+        q = VA[TA]
+        nA = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
+        area2 = np.linalg.norm(nA, axis=1)
+        ok = area2 > 0
+        nA[ok] /= area2[ok][:, None]
+        dA = np.einsum('ij,ij->i', nA, q[:, 0])
+        key = np.column_stack([np.round(nA / 1e-6), np.round(dA / (1e-7 * size))]).astype(np.int64)
+        _, group = np.unique(key, axis=0, return_inverse=True)
+        group = group.reshape(-1)
+        # b as a surface of its own, a patch per patch of b
+        gids = sorted(set(int(r) for r in RB))
+        b = Model(VB, TB, np.searchsorted(gids, RB), [{'name': 'b%d' % i, 'type': 'wall'} for i in range(len(gids))])
+        P = [VA]                      # points of the result: a's, then what the faces need of b's
+        nP = len(VA)
+        dropA = np.zeros(len(TA), bool)
+        newT, newR = [], []
+        done = 0
+        for g in np.unique(group[ok]):
+            tris = np.flatnonzero((group == g) & ok)
+            n, d = nA[tris[0]], float(dA[tris].mean())
+            sb = b.P @ n - d
+            if not (sb.max() > tol and sb.min() < -tol):
+                continue
+            trial = b.copy()
+            trial.op_cut_plane(normal=-n, origin=n * d, keep='+', cap=True, name='__cap', type='wall')
+            names = [x['name'] for x in trial.patches]
+            if '__cap' not in names:
+                continue
+            capsel = trial.R == names.index('__cap')
+            cap = trial.T[capsel]
+            if not len(cap):
+                continue
+            # b's section must lie within this face: every cap triangle's centre in a triangle of the face
+            u = np.cross(n, (1.0, 0, 0) if abs(n[0]) < 0.9 else (0, 1.0, 0))
+            u /= np.linalg.norm(u)
+            w = np.cross(n, u)
+            c2 = np.column_stack([trial.P[cap].mean(1) @ u, trial.P[cap].mean(1) @ w])
+            f2 = np.stack([VA[TA[tris]] @ u, VA[TA[tris]] @ w], axis=2)          # triangles x 3 x 2
+            a0, a1, a2 = f2[:, 0], f2[:, 1], f2[:, 2]
+            den = (a1[:, 0] - a0[:, 0]) * (a2[:, 1] - a0[:, 1]) - (a1[:, 1] - a0[:, 1]) * (a2[:, 0] - a0[:, 0])
+
+            def in_face(pts2):
+                res = np.zeros(len(pts2), bool)
+                for k in range(0, len(pts2), 2000):
+                    c = pts2[k:k + 2000, None, :]
+                    l1 = ((c[..., 0] - a0[:, 0]) * (a2[:, 1] - a0[:, 1]) - (c[..., 1] - a0[:, 1]) * (a2[:, 0] - a0[:, 0])) / den
+                    l2 = ((a1[:, 0] - a0[:, 0]) * (c[..., 1] - a0[:, 1]) - (a1[:, 1] - a0[:, 1]) * (c[..., 0] - a0[:, 0])) / den
+                    res[k:k + 2000] = ((l1 >= -1e-9) & (l2 >= -1e-9) & (l1 + l2 <= 1 + 1e-9)).any(1)
+                return res
+            inside = in_face(c2)
+            if not inside.any():
+                continue                      # the face's plane meets b, the face does not
+            if not inside.all():
+                return None                   # b passes over the rim of the face
+            if len(np.unique(RA[tris])) != 1:
+                return None
+            # the face again: its outline and b's section as a hole
+            def rim(T):
+                e = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+                es, inv, cnt = np.unique(np.sort(e, axis=1), axis=0, return_inverse=True, return_counts=True)
+                return e[cnt[inv.reshape(-1)] == 1]
+            capRim = rim(cap)
+            used, inv = np.unique(capRim, return_inverse=True)
+            P.append(trial.P[used])
+            inner = [tuple(x) for x in (inv.reshape(-1, 2) + nP)]
+            nP += len(used)
+            # The triangulation's tolerances go with the size of what it is given: a section a thousandth
+            # of its face lost its thin parts. So the face is filled in rings: square frames round the
+            # section, each 30 times the one before, as long as they lie within the face.
+            sec = trial.P[used]
+            s2 = np.column_stack([sec @ u, sec @ w])
+            mid, half = 0.5 * (s2.max(0) + s2.min(0)), 0.5 * float((s2.max(0) - s2.min(0)).max())
+            faceSize = float(np.linalg.norm(f2.reshape(-1, 2).max(0) - f2.reshape(-1, 2).min(0)))
+            h0 = float(n @ sec[0])
+            pieces = []
+            half *= 3
+            while half * 30 < faceSize:
+                sq = mid + half * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]], float)
+                if not in_face(sq).all():
+                    break
+                P.append(np.outer(sq[:, 0], u) + np.outer(sq[:, 1], w) + h0 * n)
+                frame = [(nP + k, nP + (k + 1) % 4) for k in range(4)]
+                nP += 4
+                pieces.append(inner + frame)
+                inner = frame
+                half *= 30
+            pieces.append([tuple(x) for x in rim(TA[tris])] + inner)
+            allP = np.vstack(P)
+            fill = [self._fill_segments(allP, sg, n) for sg in pieces]
+            if not all(len(x) for x in fill):
+                return None
+            fill = np.vstack(fill)
+            qf = allP[fill]
+            nf = np.cross(qf[:, 1] - qf[:, 0], qf[:, 2] - qf[:, 0])
+            fill[(nf @ n) < 0] = fill[(nf @ n) < 0][:, [0, 2, 1]]
+            capArea = 0.5 * np.linalg.norm(np.cross(trial.P[cap[:, 1]] - trial.P[cap[:, 0]], trial.P[cap[:, 2]] - trial.P[cap[:, 0]]), axis=1).sum()
+            faceArea = 0.5 * area2[tris].sum()
+            if abs(0.5 * np.linalg.norm(nf, axis=1).sum() - (faceArea - capArea)) > 1e-6 * faceArea:
+                return None
+            dropA[tris] = True
+            newT.append(fill)
+            newR.append(np.full(len(fill), RA[tris[0]]))
+            # b goes on without the cap
+            trial.T, trial.R = trial.T[~capsel], trial.R[~capsel]
+            trial._drop_empty_patches()
+            trial._drop_unused_points()
+            b = trial
+            done += 1
+        if not done or not len(b.T):
+            return None
+        # what is left of b must lie inside a (it may not leave through another face)
+        import vtk
+        from vtk.util.numpy_support import numpy_to_vtk
+        pa = vtk.vtkPolyData()
+        pts = vtk.vtkPoints()
+        pts.SetData(numpy_to_vtk(np.ascontiguousarray(VA), deep=True))
+        pa.SetPoints(pts)
+        ca = vtk.vtkCellArray()
+        for t in TA:
+            ca.InsertNextCell(3)
+            for v in t:
+                ca.InsertCellPoint(int(v))
+        pa.SetPolys(ca)
+        probe = b.P[b.T].mean(1)[:: max(1, len(b.T) // 400)]
+        pq = vtk.vtkPolyData()
+        pp = vtk.vtkPoints()
+        pp.SetData(numpy_to_vtk(np.ascontiguousarray(probe), deep=True))
+        pq.SetPoints(pp)
+        enc = vtk.vtkSelectEnclosedPoints()
+        enc.SetInputData(pq)
+        enc.SetSurfaceData(pa)
+        enc.SetTolerance(1e-9)
+        enc.Update()
+        if not all(enc.IsInside(i) for i in range(len(probe))):
+            return None
+        # the result: a with its faces renewed, and b turned round (it bounds the hole now)
+        bR = np.asarray(gids, np.int64)[[int(x['name'][1:]) for x in b.patches]][b.R]
+        V = np.vstack(P + [b.P])
+        T = np.vstack([TA[~dropA]] + newT + [b.T[:, [0, 2, 1]] + nP])
+        R = np.r_[RA[~dropA], np.concatenate(newR), bR]
+        # the same point twice (b's section, in the face and in b) is one point: the very same numbers, so no
+        # tolerance, which in a domain of kilometres would join the two sides of a sharp trailing edge. Then
+        # every edge must have two triangles
+        _, first, same = np.unique(V + 0.0, axis=0, return_index=True, return_inverse=True)
+        V, T = V[first], same.reshape(-1)[T]
+        e = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+        _, cnt = np.unique(e, axis=0, return_counts=True)
+        if (cnt != 2).any():
+            return None
+        return V, T, R
+
     def op_boolean(self, operation, a, b, name=None):
         """Unite two closed bodies, subtract b from a, or keep what they share. a and b: the patches
         of each body. The result's triangles keep the patch they came from (or all go to `name`).
@@ -532,6 +745,28 @@ class Model:
         vols = [volume(V, T) for V, T, _ in parts]
         code = ops[operation]
         label = {0: 'unite', 1: 'intersect', 2: 'subtract'}[code]
+        # b through flat faces of a (a wing through the end faces of its domain): done exactly, at those
+        # planes only; VTK's filter fails on such pairs when b is fine and a is large
+        if code == 2:
+            flat = self._subtract_through_flat_faces(parts[0], parts[1])
+            if flat is not None:
+                V, T, R = flat
+                vol = abs(volume(V, T))
+                if not (0 < vol < vols[0]):
+                    flat = None
+            if flat is not None:
+                if name:
+                    R = np.full(len(T), self._new_patch(name, 'wall'), np.int64)
+                keep = ~(selA | selB)
+                self.T, self.R = self.T[keep], self.R[keep]
+                m = len(self.P)
+                self.P = np.vstack([self.P, V + shift])
+                self.T = np.vstack([self.T, T + m])
+                self.R = np.r_[self.R, R]
+                self._drop_empty_patches()
+                self._drop_unused_points()
+                return 'subtract %s minus %s: %d triangles, volume %g (cut at the flat faces it passes through)' % (
+                    ' + '.join(namesA), ' + '.join(namesB), len(T), vol)
         # The operation and its check (union + intersection = a + b, difference = a - intersection)
         # run in a process of their own: VTK's filter breaks off (a crash, not an error) on some
         # inputs, a coarse box cut by a fine sphere for one, and that must not take the caller along.
@@ -587,11 +822,12 @@ class Model:
         self.T = np.vstack([self.T, T[:, :3] + n])
         self.R = np.r_[self.R, ids[T[:, 3]]]
 
-    def op_add_file(self, path, prefix=None, type=None):
+    def op_add_file(self, path, prefix=None, type=None, per_circle=48, max_size=0.05):
         """The surface of another file, added to this one: its patches keep their names (with
         prefix_ in front if given; a name already in use gets _2, _3, ...) and their types
-        (or all get `type`). Nothing is trimmed: parts that overlap are meshed as their union."""
-        other = Model.load(path)
+        (or all get `type`). Nothing is trimmed: parts that overlap are meshed as their union.
+        A CAD file is triangulated first (per_circle, max_size: see cad.read)."""
+        other = Model.load(path, per_circle, max_size)
         if not len(other.T):
             raise OpError('%s holds no triangles' % Path(path).name)
         used = {q['name'] for q in self.patches}
@@ -812,6 +1048,7 @@ class Model:
             ids = sorted({v for s in segs for v in s})
             local = {v: i for i, v in enumerate(ids)}
             pts = vtk.vtkPoints()
+            pts.SetDataTypeToDouble()        # single precision loses thin parts (a sharp trailing edge in a far field)
             for v in ids:
                 pts.InsertNextPoint(*self.P[v])
             lines = vtk.vtkCellArray()

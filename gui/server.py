@@ -720,16 +720,100 @@ geometry_info = mcp.geometry_info
 api_new_case = mcp.new_case
 
 
+def read_meshdict(case):
+    """The case's meshDict; a file that cannot be read gives an error that says where and what to do."""
+    from foamdict import load
+    f = case / 'system' / 'meshDict'
+    try:
+        return load(f)
+    except (ValueError, KeyError, IndexError) as e:
+        hint = ''
+        try:
+            lines = f.read_text(errors='replace').splitlines()
+            for i, line in enumerate(lines[:-1]):
+                m = re.match(r'^\s*([A-Za-z_][\w.:-]*(?:\s+[A-Za-z_][\w.:-]*)+)\s*$', line)
+                if m and lines[i + 1].strip() == '{':
+                    hint = ' Line %d: the block "%s" has spaces in its name; give each name a block of its own.' % (i + 1, m.group(1))
+                    break
+            if not hint and (sum(x.count('{') for x in lines) != sum(x.count('}') for x in lines)):
+                hint = ' It has %d opening and %d closing braces.' % (sum(x.count('{') for x in lines), sum(x.count('}') for x in lines))
+        except OSError:
+            pass
+        baks = sorted(q.name for q in f.parent.glob('meshDict.*.bak'))
+        raise mcp.ToolError('system/meshDict of this case cannot be read (%s).%s%s' % (
+            e, hint, ' The last saved copy before it is system/%s.' % baks[-1] if baks else ''))
+
+
+def physical_cores():
+    """The machine's cores (not its hardware threads: the mesher gains nothing from those)."""
+    try:
+        seen, phys = set(), '0'
+        for line in open('/proc/cpuinfo'):
+            if line.startswith('physical id'):
+                phys = line.split(':')[1].strip()
+            elif line.startswith('core id'):
+                seen.add((phys, line.split(':')[1].strip()))
+        if seen:
+            return len(seen)
+    except OSError:
+        pass
+    return os.cpu_count() or 4
+
+
+def local_path(text):
+    """A path as typed or pasted into the page. The Windows forms of a path on this machine (the WSL share
+    path, which starts with two backslashes and wsl.localhost or wsl$, and a drive path such as C:\\...) become
+    the path as this machine has it; quotes round it are dropped."""
+    import re as _re
+    t = str(text or '').strip().strip('"').strip("'").strip()
+    m = _re.match(r'^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/][^\\/]+(.*)$', t, _re.I)
+    if m:
+        return m.group(1).replace('\\', '/') or '/'
+    m = _re.match(r'^([A-Za-z]):[\\/](.*)$', t)
+    if m:
+        return '/mnt/%s/%s' % (m.group(1).lower(), m.group(2).replace('\\', '/'))
+    return t
+
+
+def api_prep_browse(where):
+    """The folders and geometry files in a folder of this machine, for the page's Open dialog.
+    where: a folder, or a file (its folder is listed), in any form local_path takes; empty: the work folder."""
+    d = Path(local_path(where) or str(mcp.WORK_ROOT)).expanduser()
+    if d.is_file():
+        d = d.parent
+    if not d.is_dir():
+        raise prep.PrepError('no such folder: %s' % d)
+    d = d.resolve()
+    folders, files = [], []
+    try:
+        entries = sorted(d.iterdir(), key=lambda e: e.name.lower())
+    except OSError as e:
+        raise prep.PrepError('cannot read %s: %s' % (d, e.strerror or e))
+    for e in entries:
+        if e.name.startswith('.'):
+            continue
+        try:
+            if e.is_dir():
+                folders.append(e.name)
+            elif e.suffix.lower() in prep.OPEN_TYPES:
+                files.append({'name': e.name, 'size': e.stat().st_size, 'cad': e.suffix.lower() in prep.CAD_TYPES})
+        except OSError:
+            continue
+    return {'dir': str(d), 'parent': str(d.parent) if d.parent != d else None, 'folders': folders, 'files': files,
+            'work': str(mcp.WORK_ROOT), 'cadImport': prep.cad_available()}
+
+
 def api_prep_post(action, body):
     """The pre-processor's actions: open a geometry (a path on this machine, an
     upload, or a case's surface), apply an operation, undo, export."""
     if action == 'open':
+        fine = {'per_circle': int(body.get('perCircle') or 48), 'max_size': float(body.get('maxSize') or 0.05)}
         if body.get('upload'):
             src = (mcp.WORK_ROOT / '.uploads' / body['upload']).resolve()
             if (mcp.WORK_ROOT / '.uploads') not in src.parents or not src.is_file():
                 raise prep.PrepError('upload not found; send the file again')
             try:
-                return prep.open_file(src)
+                return prep.open_file(src, **fine)
             finally:
                 # the surface is in memory now; the uploaded copy is not kept
                 import shutil
@@ -740,7 +824,7 @@ def api_prep_post(action, body):
             md = load(case / 'system' / 'meshDict')
             return prep.open_file(case / str(md.get('surfaceFile', '')).strip('"'))
         if body.get('path'):
-            return prep.open_file(body['path'])
+            return prep.open_file(local_path(body['path']), **fine)
         raise prep.PrepError('choose a geometry file')
     if action == 'op':
         args = dict(body.get('args') or {})
@@ -756,11 +840,11 @@ def api_prep_post(action, body):
                 finally:
                     import shutil
                     shutil.rmtree(src.parent, ignore_errors=True)
-            src = Path(str(args.get('path', ''))).expanduser().resolve()
+            src = Path(local_path(args.get('path', ''))).expanduser().resolve()
             if not src.is_file():
                 raise prep.PrepError('no such file: %s' % src)
-            if src.suffix.lower() not in GEOMETRY_TYPES:
-                raise prep.PrepError('geometry must be one of %s' % ', '.join(GEOMETRY_TYPES))
+            if src.suffix.lower() not in prep.OPEN_TYPES:
+                raise prep.PrepError('geometry must be one of %s' % ', '.join(prep.OPEN_TYPES))
             args['path'] = str(src)
         return prep.apply(body.get('op'), args)
     if action == 'undo':
@@ -1397,8 +1481,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorised(q):
             return self.send_json({'error': 'access token required'}, 403)
         name = re.sub(r'[^A-Za-z0-9_.-]', '_', Path(q.get('name', ['geometry'])[0]).name) or 'geometry'
-        if Path(name).suffix.lower() not in GEOMETRY_TYPES:
-            return self.send_json({'error': 'geometry must be one of %s' % ', '.join(GEOMETRY_TYPES)}, 400)
+        if Path(name).suffix.lower() not in prep.OPEN_TYPES:
+            return self.send_json({'error': 'geometry must be one of %s' % ', '.join(prep.OPEN_TYPES)}, 400)
         n = int(self.headers.get('Content-Length', 0))
         if n <= 0 or n > 4 << 30:
             return self.send_json({'error': 'file is empty or larger than 4 GB'}, 400)
@@ -1428,7 +1512,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/guide':
             return api_guide(arg('search'))
         if path == '/api/info':
-            return {'workRoot': str(mcp.WORK_ROOT), 'workRoots': [str(r) for r in mcp.WORK_ROOTS],
+            return {'cores': physical_cores(), 'workRoot': str(mcp.WORK_ROOT), 'workRoots': [str(r) for r in mcp.WORK_ROOTS],
                     'ai': ai_public(), 'build': str(mcp.BUILD), 'builds': mcp.builds()}
         if path == '/api/ai':
             return ai_public()
@@ -1436,6 +1520,8 @@ class Handler(BaseHTTPRequestHandler):
             return api_ai_models()
         if path == '/api/prep/state':
             return prep.state()
+        if path == '/api/prep/browse':
+            return api_prep_browse(arg('dir', ''))
         if path == '/api/prep/geometry':
             return prep.geometry()
         case = mcp.case_dir(arg('case', ''))
@@ -1470,8 +1556,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/settings':
             return mcp.t_get_settings({'case': str(case)})
         if path == '/api/meshdict':
-            from foamdict import load
-            return load(case / 'system' / 'meshDict')
+            return read_meshdict(case)
         if path == '/api/validate':
             return mcp.t_validate({'case': str(case)})
         if path == '/api/layers':

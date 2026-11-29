@@ -35,8 +35,8 @@
     <button id="runMesh" class="btn primary" disabled title="Open a case first">Run mesher</button>
     <button id="stopMesh" class="btn danger" hidden title="Stop the mesher now. Use it when a run is going wrong or eating the machine's memory; the mesh of this run is not usable.">Stop mesher</button>
     <button id="partsBtn" class="btn" title="Mesh the geometry part by part: each part (a region that turns, a solid body, the rest) is a case of its own that is meshed by itself; the parts are then joined">Parts…</button>
-    <button id="exportMesh" class="btn" disabled title="Write the finished mesh for another solver: Fluent, STAR-CCM+, SU2, VTK, EnSight">Export mesh…</button>
-    <button id="nextStep" class="btn primary" hidden title="The mesh passed its checks: go on to set up and run the simulation on it">Continue to Solver &#8594;</button>
+    <button id="exportMesh" class="btn" disabled title="Write the finished mesh for another solver: Fluent, STAR-CCM+, SU2, VTK, EnSight">Export…</button>
+    <button id="nextStep" class="btn primary" hidden title="The mesh passed its checks: go on to set up and run the simulation on it">To Solver &#8594;</button>
     <span id="runMemory" class="small muted" hidden title="Memory the mesher holds, of the machine's total"></span>
     <input id="runThreads" type="number" min="1" max="64" value="24" title="Threads the mesher uses"> <span class="muted small">threads</span>
     <select id="runBuild" hidden title="The build (OpenFOAM version) the run uses"></select>
@@ -58,36 +58,35 @@
 
       <details class="group" open><summary>Geometry</summary><div class="body">
         <p class="small" id="prepInfo">No geometry open.</p>
-        <div class="row"><input id="prepPath" class="wide" placeholder="File on this machine (.stl .fms .obj .vtk)" spellcheck="false"><button class="btn" id="prepOpenPath">Open</button></div>
-        <div class="row buttons">
-          <label class="btn" for="prepFile">Upload from this PC…</label><input id="prepFile" type="file" accept=".stl,.fms,.obj,.vtk,.ftr" hidden>
-          <button class="btn" id="prepFromCase" title="The surface of the case open in the Mesher">From the open case</button>
-        </div>
-        <div class="row buttons" title="Another part for the same model: its patches are added to the open geometry. Parts that overlap are meshed as their union.">
-          <button class="btn" id="prepAddPath" disabled>Add the file above to this geometry</button>
-          <label class="btn" for="prepFileAdd" id="prepAddUpload">Add from this PC…</label><input id="prepFileAdd" type="file" accept=".stl,.fms,.obj,.vtk,.ftr" hidden>
-        </div>
-        <div class="row"><label>Name prefix</label><input id="prepAddPrefix" placeholder="none" spellcheck="false" style="width:110px" title="Put in front of the added patches' names (prefix_name), to tell the parts apart"></div>
+        <div class="row"><input id="prepPath" class="wide" placeholder="Path of a geometry file (STL, STEP, IGES, …)" spellcheck="false" title="A file on this machine. A Windows path works too: the WSL share path as the Explorer shows it, or C:\…"></div>
+        <div class="row buttons"><button class="btn primary" id="prepOpenPath">Open</button><button class="btn" id="prepBrowse">Browse…</button></div>
+        <div class="row" id="prepCadRow" hidden title="A CAD file holds exact faces; they are turned into triangles when it is opened."><label title="How finely a CAD file's curved faces are turned into triangles">CAD detail</label><input id="prepCadCircle" type="number" value="48" min="6" max="720" step="1" style="width:64px" title="Triangle edges round a full circle on curved faces: more is finer"> <span class="muted small">per circle</span> <input id="prepCadMax" type="number" value="5" min="0.01" max="100" step="any" style="width:56px" title="Longest triangle edge, in percent of the model's size"> <span class="muted small">% max</span></div>
+        <p class="small" id="prepCadNote" hidden></p>
+        <p class="small muted">or <label class="linkish" for="prepFile">a file from this PC</label><input id="prepFile" type="file" accept=".stl,.fms,.obj,.vtk,.ftr,.step,.stp,.iges,.igs,.brep" hidden> · <a href="#" class="linkish" id="prepFromCase" title="The surface of the case open in the Mesher">the open case's surface</a></p>
+        <div class="row buttons" id="prepAddRow" hidden><button class="btn" id="prepAddPart" title="Another part for the same model (a body into a domain, a second body): its patches are added to the open geometry.">Add a part…</button></div>
         <p class="small muted" id="prepChecks"></p>
       </div></details>
 
       <details class="group" open><summary>Patches</summary><div class="body">
         <p class="small muted">Click a patch in the view to tick it; hold Ctrl to tick several. Right-click a face to name it, or to rename, merge or split patches.</p>
         <div id="prepPatches" class="list"><p class="muted small">Open a geometry to see its patches.</p></div>
-        <div class="row"><label>Name</label><input id="prepName" class="wide" placeholder="new name" spellcheck="false"></div>
-        <div class="row"><label>Edge angle</label><input id="prepAngle" type="number" value="30" min="1" max="180" step="1" style="width:70px"> <span class="muted small">degrees: sharper edges bound a region</span></div>
+        <p class="small muted" style="margin-top:8px"><b>With the ticked patches:</b></p>
         <div class="row buttons">
-          <button class="btn" id="prepRename" title="Rename the one ticked patch to Name">Rename</button>
-          <button class="btn" id="prepMerge" title="Merge the ticked patches into Name">Merge</button>
           <button class="btn" id="prepSplit" title="Split each ticked patch into its smooth pieces at the edge angle">Split at edges</button>
           <button class="btn" id="prepFlip" title="Turn the normals of the ticked patches">Flip</button>
           <button class="btn ghost" id="prepDelete" title="Delete the ticked patches">Delete</button>
         </div>
-        <div class="row"><label><input type="checkbox" id="prepPick"> Pick</label><span class="small muted">click a face in the view: its smooth region moves to patch Name</span></div>
+        <div class="row"><label>Edge angle</label><input id="prepAngle" type="number" value="30" min="1" max="180" step="1" style="width:70px"> <span class="muted small">degrees: Split at edges and Pick stop at edges sharper than this</span></div>
+        <div class="row"><label>Name</label><input id="prepName" class="wide" placeholder="name for Merge or Pick" spellcheck="false"></div>
+        <div class="row buttons">
+          <button class="btn" id="prepMerge" title="Merge the ticked patches into one patch called Name (empty: the first ticked patch's name)">Merge into Name</button>
+          <button class="btn ghost" id="prepRename" title="Rename the one ticked patch to Name (each row also has its own rename button)">Rename to Name</button>
+        </div>
+        <div class="row"><label><input type="checkbox" id="prepPick"> Pick</label><span class="small muted">then click a face in the view: its smooth region becomes the patch called Name</span></div>
       </div></details>
 
-      <details class="group"><summary>Units and position</summary><div class="body">
-        <div class="row"><label>Scale</label><input id="prepScale" type="number" value="0.001" step="any" style="width:90px">
+      <details class="group"><summary>Units, scale, move, rotate</summary><div class="body">
+        <div class="row"><label>Scale</label><input id="prepScale" type="text" placeholder="1 number, or x y z" spellcheck="false" style="width:130px" title="One factor for all directions (0.001), or three: 1 1 2 doubles the size along z only. About the origin.">
           <button class="btn" id="prepDoScale">Scale</button>
           <button class="btn ghost" data-scale="0.001" title="millimetres to metres">mm → m</button>
           <button class="btn ghost" data-scale="0.0254" title="inches to metres">in → m</button></div>
@@ -109,7 +108,8 @@
         <div class="row" id="prepEncRRow" hidden><label>Radius</label><input id="prepEncR" type="number" step="any" style="width:110px"></div>
         <div class="row"><label>Patch name</label><input id="prepEncName" class="wide" value="farfield" spellcheck="false"></div>
         <div class="row"><label>Type</label><select id="prepEncType" title="A far field or enclosure is a flow boundary (patch); a wall makes the shape a solid body or a duct"><option value="patch">patch (flow boundary)</option><option value="wall">wall (a body, or a duct)</option></select></div>
-        <div class="row" id="prepEncFacesRow"><label></label><label class="small"><input type="checkbox" id="prepEncFaces"> six patches: xMin xMax yMin yMax zMin zMax</label></div>
+        <div class="row" id="prepEncFacesRow"><label></label><label class="small"><input type="checkbox" id="prepEncFaces"> a patch for each face</label></div>
+        <div class="row" id="prepEncEndsRow" hidden><label>Their names</label><input id="prepEncEndNames" class="wide" spellcheck="false" title="Names of the faces, separated by spaces"></div>
         <div class="row buttons"><button class="btn" id="prepEncAdd">Add enclosure</button></div>
       </div></details>
 
@@ -126,10 +126,12 @@
         <div class="row" id="prepPatLineRow" hidden><label>Step</label><input id="prepPatVector" class="wide" placeholder="dx dy dz" spellcheck="false" title="From one copy to the next"></div>
         <div class="row"><label></label><label class="small"><input type="checkbox" id="prepPatSeparate"> each copy its own patch</label></div>
         <div class="row buttons"><button class="btn" id="prepDoPattern">Make copies</button></div>
-        <div class="row"><label>Combine</label><select id="prepBoolOp" title="The ticked patches are the first body"><option value="union">unite with</option><option value="difference">subtract</option><option value="intersection">intersect with</option></select>
-          <select id="prepBoolWith" title="The second body: a patch that is not ticked"></select></div>
+        <p class="small"><b>Unite, subtract, intersect.</b> <span class="muted">Tick all patches of a body in the list above, then press its button.</span></p>
+        <div class="row"><label>First body</label><span id="prepBoolAText" class="small muted wide">not set</span><button class="btn" id="prepBoolSetA" title="The ticked patches become the first body">Use ticked</button></div>
+        <div class="row"><label>Second body</label><span id="prepBoolBText" class="small muted wide">not set</span><button class="btn" id="prepBoolSetB" title="The ticked patches become the second body">Use ticked</button></div>
+        <div class="row"><label>Combine</label><select id="prepBoolOp"><option value="difference">first minus second</option><option value="union">first united with second</option><option value="intersection">what both share</option></select></div>
         <div class="row"><label>Result patch</label><input id="prepBoolName" placeholder="keep the patches" spellcheck="false" style="width:130px" title="Empty: every triangle keeps the patch it came from">
-          <button class="btn" id="prepDoBool" title="Both bodies must be closed. The result is checked and refused if it is not a clean closed surface.">Apply</button></div>
+          <button class="btn primary" id="prepDoBool" title="Both bodies must be closed. The result is checked and refused if it is not a clean closed surface.">Apply</button></div>
         <p class="small muted">Bodies that merely overlap need no uniting: the mesher meshes them as one. Uniting and subtracting cut the triangles, so the patches meet in a clean edge.</p>
       </div></details>
 
@@ -165,19 +167,19 @@
       </div></details>
     </section>
     <nav id="tabs">
-      <button data-tab="geometry">Geometry</button>
-      <button data-tab="mesh" class="active">Mesh</button>
-      <button data-tab="quality">Quality</button>
-      <button data-tab="settings">Settings</button>
-      <button data-tab="experimental" class="exp">Experimental</button>
-      <button data-tab="debug">Debug</button>
-      <button data-tab="runs">Runs</button>
+      <button data-tab="settings" title="Cell sizes, where layers grow, refinement regions: what the mesher is asked to make">Setup</button>
+      <button data-tab="geometry" title="The input surface and its patches">Geometry</button>
+      <button data-tab="mesh" class="active" title="The mesh that was made: its patches, and slices through it">Mesh</button>
+      <button data-tab="quality" title="How the last run went: checks, quality numbers, warnings">Quality</button>
+      <button data-tab="debug" title="Find the cells and faces that failed a check, and look at them one by one">Problems</button>
+      <button data-tab="runs" title="All cases, and two of them side by side">Cases</button>
+      <button data-tab="experimental" class="exp" title="Settings that may change or go">Experimental</button>
     </nav>
 
     <section id="tab-geometry" class="tab">
       <h3>Input surface</h3>
-      <p class="muted small" id="geomFile">Open a case, then load its surface.</p>
-      <button id="loadGeometry" class="btn">Load surface</button>
+      <p class="muted small" id="geomFile">The surface the mesher works from. It is shown when a case is open.</p>
+      <button id="loadGeometry" class="btn" title="Show the input surface in the view (beside the mesh, if there is one)">Show the surface</button>
       <div id="geomList" class="list"></div>
     </section>
 
@@ -231,8 +233,8 @@
     </section>
 
     <section id="tab-debug" class="tab">
-      <h3>Failed checks</h3>
-      <p class="muted small">checkMesh's problem sets (from the extended check) and face-tet / skewness failures, worst first. Click an element to isolate it.</p>
+      <h3>Cells and faces that failed a check</h3>
+      <p class="muted small">Press Find problems: the faces and cells OpenFOAM's checkMesh objects to are listed, worst first. Click one to see it alone, with its neighbours (rings: how many rows of neighbours).</p>
       <div class="row buttons">
         <button id="loadCatalog" class="btn">Find problems</button>
         <label class="small muted">rings <select id="dbgRings"><option>1</option><option>2</option><option>3</option></select></label>
@@ -240,16 +242,18 @@
       </div>
       <div id="catalog" class="list"></div>
       <div id="inspector"></div>
-      <h3>Pinned for Claude</h3>
-      <p class="muted small">Pinned elements are saved in the case (debug/pins.json); Claude reads them with their geometry through the debug_pins tool.</p>
+      <h3>Pinned for the assistant</h3>
+      <p class="muted small">Pin a cell or face you want looked at: the assistant can then read it with its geometry. Pins are kept in the case (debug/pins.json).</p>
       <div id="pins" class="list"></div>
     </section>
 
     <section id="tab-runs" class="tab">
       <h3>Cases</h3>
-      <input id="runFilter" placeholder="Filter…" class="wide">
+      <p class="muted small">Every case in the case folders, with how its last run ended. Click one to open it.</p>
+      <input id="runFilter" placeholder="Type part of a name…" class="wide">
       <div id="runList" class="list"></div>
-      <h3>Compare</h3>
+      <h3>Compare two cases</h3>
+      <p class="muted small">Settings and results of two cases side by side: what changed, and what it did to the mesh.</p>
       <div class="row"><label>A</label><input id="cmpA" list="caseList" class="wide"></div>
       <div class="row"><label>B</label><input id="cmpB" list="caseList" class="wide"></div>
       <button id="compareRuns" class="btn">Compare</button>

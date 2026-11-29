@@ -466,6 +466,13 @@ def t_run_mesh(args):
     if md.exists() and re.search(r'^\s*assembledFrom\b', md.read_text(errors='replace'), re.M):
         raise ToolError('this case was assembled from other meshed cases (a sliding mesh, or a solid added for heat transfer) '
                         'and is not meshed itself: re-mesh the cases it was made from and assemble it again')
+    if md.exists():
+        lines = md.read_text(errors='replace').splitlines()
+        for i, line in enumerate(lines[:-1]):
+            m = re.match(r'^\s*([A-Za-z_][\w.:-]*(?:\s+[A-Za-z_][\w.:-]*)+)\s*$', line)
+            if m and lines[i + 1].strip() == '{':
+                raise ToolError('system/meshDict, line %d: the block "%s" has spaces in its name, which the mesher cannot read. '
+                                'Give every patch a block of its own (%s).' % (i + 1, m.group(1), ', '.join(m.group(1).split())))
     if (p / 'constant' / 'polyMesh').exists() and not args.get('overwrite'):
         raise ToolError('case already has a mesh; apply a change to get a new case '
                         'folder, or pass overwrite=true')
@@ -625,6 +632,16 @@ def t_run_status(args):
     if log.exists():
         lines = log.read_text(errors='replace').splitlines()
         out['logTail'] = lines[-5:]
+        # why a run broke off: the mesher's own words (the last fatal error, up to where it names its source)
+        if not out['running']:
+            at = [i for i, x in enumerate(lines) if 'FOAM FATAL' in x]
+            if at:
+                why = []
+                for x in lines[at[-1] + 1:at[-1] + 40]:
+                    if x.strip().startswith('From function') or x.startswith('FOAM aborting') or x.startswith('FOAM exiting'):
+                        break
+                    why.append(x)
+                out['reason'] = '\n'.join(why).strip()[:2000]
     return out
 
 

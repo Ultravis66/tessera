@@ -184,10 +184,96 @@ _run = _sp.run
 _sp.run = lambda *a, **k: _sp.CompletedProcess(a, -11, b'', b'')          # as if the child had crashed
 m = pair()
 before = (m.P.copy(), m.T.copy())
-msg = refused(m, 'boolean', operation='difference', a=['block'], b=['pin'])
+msg = refused(m, 'boolean', operation='union', a=['block'], b=['pin'])
 _sp.run = _run
 check(msg is not None and 'broke off' in msg and np.array_equal(before[0], m.P) and np.array_equal(before[1], m.T),
       'the geometry library breaking off: refused with the reason, geometry unchanged')
+
+# a wing through a disk-shaped domain: a far-field cylinder 100 chords across, cut at two planes. The caps are
+# the disks less the section (a sharp trailing edge 1e-5 thick in a 100 m cap: lost in single precision)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools' / 'validation'))
+import wing_solid
+m = wing_solid.wing(-0.6, 0.6, dz=0.0213)
+check(sum(m.checks().values()) == 0, 'the wing solid is closed and clean')
+m.apply('add_cylinder', p0=[0.5, 0, -0.6], p1=[0.5, 0, 0.6], radius=50, name='freestream', type='patch', segments=180)
+m.apply('cut_plane', axis='z', position=0.5, keep='-', cap=True, name='sym1', type='symmetryPlane')
+m.apply('cut_plane', axis='z', position=-0.5, keep='+', cap=True, name='sym2', type='symmetryPlane')
+st = m.state()
+areas = {q['name']: q['area'] for q in st['patches']}
+disk = 0.5 * 180 * 2500 * np.sin(2 * np.pi / 180) - 0.0817
+check(sum(st['checks'].values()) == 0 and sorted(areas) == ['freestream', 'lower', 'sym1', 'sym2', 'upper']
+      and abs(areas['sym1'] - disk) < 1e-3 and abs(areas['sym2'] - disk) < 1e-3,
+      'a wing in a disk domain by two plane cuts: closed, the disks less the section (%.4f, %.4f; %.4f)'
+      % (areas.get('sym1', 0), areas.get('sym2', 0), disk))
+
+# the same by subtracting the wing from the cylinder: done exactly at the flat faces the wing passes through
+# (VTK's filter gives "do not cut each other" for this pair); with the ends as patches, as one patch, and with
+# a ring of the wing's points lying in the end planes
+for what, ends, dz in (('ends as patches', ['s1', 's2'], 0.0213), ('one patch', None, 0.0213), ('points in the planes', ['s1', 's2'], 0.02)):
+    m = wing_solid.wing(-0.6, 0.6, dz=dz)
+    m.apply('add_cylinder', p0=[0.5, 0, -0.5], p1=[0.5, 0, 0.5], radius=50, name='freestream', ends=ends, type='patch', segments=180)
+    msg = refused(m, 'boolean', operation='difference', a=['freestream'] + (ends or []), b=['upper', 'lower', 'tip'])
+    st = m.state()
+    areas = {q['name']: q['area'] for q in st['patches']}
+    good = msg is None and sum(st['checks'].values()) == 0 and 'tip' not in areas and abs(m.P[:, 2]).max() < 0.5 + 1e-9
+    if ends:
+        good = good and abs(areas['s1'] - disk) < 1e-3 and abs(areas['s2'] - disk) < 1e-3
+    check(good, 'the wing subtracted from the disk domain (%s): closed, the tips gone, the disks less the section' % what)
+# whatever the size: domains of 2 m to 10 km, a 1 mm wing in a 1 m domain, a box, far from the origin, turned
+def through(label, m, a, b):
+    msg = refused(m, 'boolean', operation='difference', a=a, b=b)
+    check(msg is None and sum(m.checks().values()) == 0, 'subtract, %s: closed and clean' % label)
+for R in (2, 10, 1000, 10000):
+    m = wing_solid.wing(-0.6, 0.6)
+    m.apply('add_cylinder', p0=[0.5, 0, -0.5], p1=[0.5, 0, 0.5], radius=R, name='ff', ends=['s1', 's2'], type='patch', segments=180)
+    through('a wing in a disk domain of radius %g' % R, m, ['ff', 's1', 's2'], ['upper', 'lower', 'tip'])
+m = wing_solid.wing(-0.6, 0.6)
+m.apply('scale', factor=0.001)
+m.apply('add_cylinder', p0=[0.0005, 0, -0.0005], p1=[0.0005, 0, 0.0005], radius=1, name='ff', ends=['s1', 's2'], type='patch', segments=180)
+through('a wing of 1 mm chord in a disk of radius 1', m, ['ff', 's1', 's2'], ['upper', 'lower', 'tip'])
+m = wing_solid.wing(-0.6, 0.6)
+m.apply('add_box', min=[-1000, -1000, -0.5], max=[2000, 1000, 0.5], name='box', type='patch')
+through('a wing in a box of 3000 x 2000', m, ['box'], ['upper', 'lower', 'tip'])
+m = wing_solid.wing(-0.6, 0.6)
+m.apply('add_cylinder', p0=[0.5, 0, -0.5], p1=[0.5, 0, 0.5], radius=50, name='ff', ends=['s1', 's2'], type='patch', segments=180)
+m.apply('rotate', axis='x', angle=20)
+m.apply('rotate', axis='y', angle=33)
+m.apply('translate', vector=[5000, -3000, 800])
+through('the wing and its disk turned and 6 km from the origin', m, ['ff', 's1', 's2'], ['upper', 'lower', 'tip'])
+m = empty()
+m.op_add_box((-5, -5, 0), (5, 5, 5), name='room')
+m.op_add_sphere((0.1, 0.2, 0.05), 1, name='bump', type='wall')
+through('a sphere half through the floor of a box', m, ['room'], ['bump'])
+m = empty()
+m.op_add_box((-5, -5, -5), (5, 5, 5), name='room')
+m.op_add_sphere((5, 5, 0.1), 1, name='ball', type='wall')
+through('a sphere over an edge of a box (by the geometry library)', m, ['room'], ['ball'])
+# a pin through a block the same way, against the volume
+m = pair()
+msg = refused(m, 'boolean', operation='difference', a=['block'], b=['pin'])
+check(msg is None and sum(m.checks().values()) == 0, 'the pin through the block still subtracts to a closed body')
+
+# a CAD file (needs the optional Gmsh package; without it the refusal names the command)
+import cad
+step = Path(__file__).resolve().parent / 'data' / 'cylinder.step'
+if cad.available():
+    m = S.Model.load(step, per_circle=24)
+    e = {}
+    for t in m.T:
+        for u, v in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+            e[(min(u, v), max(u, v))] = e.get((min(u, v), max(u, v)), 0) + 1
+    check(len(m.patches) == 3 and all(n == 2 for n in e.values()),
+          'a STEP cylinder: three faces as three patches, closed (%d triangles)' % len(m.T))
+    fine = S.Model.load(step, per_circle=96)
+    check(len(fine.T) > 2 * len(m.T), 'more per circle gives more triangles (%d against %d)' % (len(fine.T), len(m.T)))
+    lo, hi = m.P.min(0), m.P.max(0)
+    check(np.allclose(hi - lo, [1, 1, 2], atol=0.02), 'its size is that of the cylinder (%s)' % np.round(hi - lo, 3))
+else:
+    try:
+        S.Model.load(step)
+        check(False, 'without the CAD import a STEP file is refused')
+    except S.OpError as ex:
+        check('pip install gmsh' in str(ex), 'without the CAD import a STEP file is refused with the command to install it')
 
 print('%d checks failed' % len(FAILED) if FAILED else 'all checks passed')
 sys.exit(1 if FAILED else 0)

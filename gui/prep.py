@@ -18,6 +18,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools' / 'preproce
 from surface import Model, OpError  # noqa: E402
 
 GEOMETRY_TYPES = ('.stl', '.fms', '.ftr', '.obj', '.vtk')
+# CAD files (exact geometry): read through the optional CAD import (tools/preprocess/cad.py)
+CAD_TYPES = ('.step', '.stp', '.iges', '.igs', '.brep')
+OPEN_TYPES = GEOMETRY_TYPES + CAD_TYPES
+
+
+def cad_available():
+    """Whether CAD files can be read here (the optional Gmsh package is found)."""
+    try:
+        import cad
+        return cad.available()
+    except Exception:
+        return False
 UNDO_LEVELS = 15
 
 
@@ -53,15 +65,18 @@ def state(st=None):
     return s
 
 
-def open_file(path, st=None):
+def open_file(path, st=None, per_circle=48, max_size=0.05):
+    """per_circle, max_size: how fine a CAD file's triangles are (tools/preprocess/cad.py)."""
     st = STATE if st is None else st
     path = Path(path).expanduser().resolve()
     if not path.is_file():
         raise PrepError('no such file: %s' % path)
-    if path.suffix.lower() not in GEOMETRY_TYPES:
-        raise PrepError('geometry must be one of %s' % ', '.join(GEOMETRY_TYPES))
+    if path.suffix.lower() not in OPEN_TYPES:
+        raise PrepError('geometry must be one of %s' % ', '.join(OPEN_TYPES))
     try:
-        m = Model.load(path)
+        m = Model.load(path, per_circle, max_size)
+    except OpError as e:
+        raise PrepError(str(e))
     except Exception as e:
         raise PrepError('could not read %s: %s' % (path.name, e))
     if not len(m.T):

@@ -47,17 +47,21 @@ export async function run(ctx, app) {
     await add('box', '100 100 100', '101 101 101', null, 'block');
     await add('cylinder', '100.53 100.52 99.5', '100.53 100.52 101.5', '0.2', 'pin');
     t.check(names().includes('block') && names().includes('pin'), 'a block and a pin are added as walls');
-    const withSel = t.one('#prepBoolWith');
-    t.check(t.all('option', withSel).map((o) => o.value).join() === names().join(), 'the second body can be any patch');
-
-    // subtract
-    untickAll(); tick('block');
-    t.change(t.one('#prepBoolOp'), 'difference'); t.change(withSel, 'block');
+    // subtract: both bodies come from the ticks
+    t.change(t.one('#prepBoolOp'), 'difference');
     const n0 = history().length;
     t.click('#prepDoBool');
     await t.sleep(400);
-    t.check(history().length === n0 && /untick/.test(t.one('#toast').textContent), 'the same patch as both bodies is refused in the page');
-    t.change(withSel, 'pin');
+    t.check(history().length === n0 && /set both bodies/.test(t.one('#toast').textContent), 'Apply without the bodies says how to set them');
+    untickAll(); tick('block'); t.click('#prepBoolSetA');
+    await t.sleep(200);
+    t.check(t.one('#prepBoolAText').textContent === 'block', 'the first body is the ticked patch');
+    tick('block'); t.click('#prepBoolSetB');
+    await t.sleep(400);
+    t.check(t.one('#prepBoolBText').textContent === 'not set' && /other body/.test(t.one('#toast').textContent), 'the same patch as both bodies is refused in the page');
+    untickAll(); tick('pin'); t.click('#prepBoolSetB');
+    await t.sleep(200);
+    t.check(t.one('#prepBoolBText').textContent === 'pin', 'the second body is the ticked patch');
     if (await step('#prepDoBool', 'subtract')) {
       t.note(history()[history().length - 1]);
       const m = /volume ([0-9.eE+-]+)/.exec(history()[history().length - 1]);

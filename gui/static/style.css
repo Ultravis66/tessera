@@ -304,11 +304,22 @@ textarea.sfile { width: 100%; height: 52vh; background: var(--bg); border: 1px s
 #runMemory.high { color: var(--danger); font-weight: 600; }
 
 /* top bar: the four mode tabs keep their width; the case picker gives way first */
-#topbar { grid-template-columns: auto auto minmax(0, 1fr) !important; }
+/* the case picker gives way first; the buttons on the right always keep their room */
+#topbar { grid-template-columns: minmax(0, 1fr) auto auto !important; }
+#topbar .tb-right { flex: none; white-space: nowrap; }
 #topbar .brand { white-space: nowrap; flex: none; }
 #modeTabs { flex: none; }
 #modeTabs button { white-space: nowrap; }
-#topbar .tb-left .casepick { flex: 1 1 300px; min-width: 150px; }
+#topbar .tb-left .casepick { flex: 1 1 520px; min-width: min-content; max-width: 640px; }
+#topbar .tb-left .casepick input { min-width: 64px; width: 64px; }
+#topbar .tb-left .casepick .btn { flex: none; }
+#topbar .tb-left #statusChip { flex: none; }
+#topbar .tb-left #caseMsg:empty { display: none; }
+#topbar .tb-center { padding: 0 8px; gap: 5px; }
+#topbar .tb-center #runMesher { width: 58px; }
+#topbar .tb-center #runBuild { width: 122px; }
+#topbar .tb-center #runMesh { min-width: 0; }
+#topbar { gap: 6px; }
 #topbar .tb-center { padding: 0 10px; }
 /* results: rows with several controls */
 #resultsPanel .row.timerow > label { width: auto; }
@@ -377,3 +388,45 @@ details.subgroup > summary { cursor: pointer; padding: 2px 0; }
 /* mesh export dialog */
 .exportRow { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; cursor: pointer; }
 .exportRow input { margin-top: 3px; }
+
+.linkish { color: var(--accent, #6aa9ff); cursor: pointer; text-decoration: underline; }
+.browse { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; }
+.browse div { padding: 4px 8px; cursor: pointer; display: flex; justify-content: space-between; gap: 12px; }
+.browse div:hover { background: rgba(127,127,127,.18); }
+.browse .dir { font-weight: 600; }
+.browse .off { opacity: .55; }
+
+#prepPatches .item { flex-wrap: wrap; row-gap: 2px; }
+#prepPatches .item .name { flex: 1 1 calc(100% - 90px); cursor: pointer; }
+#prepPatches .item .count { margin-left: 26px; min-width: 52px; }
+#prepPatches .item select { flex: 1; }
+
+.layerpick { margin: 6px 0 8px 8px; }
+.layerpick .pickrow { display: block; padding: 2px 0; cursor: pointer; }
+details.layerplan > summary { cursor: pointer; }
+
+.setup { margin-bottom: 10px; }
+.setup .shead { margin: 14px 0 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.setup .shead:first-child { border-top: 0; margin-top: 2px; padding-top: 0; }
+.setup .shead .num { display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 9px; background: var(--line); font-size: 11px; margin-right: 6px; }
+.setup .srow { display: grid; grid-template-columns: 1fr 110px; gap: 2px 8px; align-items: center; margin: 5px 0; }
+.setup .srow .hint { grid-column: 1 / -1; }
+.setup .srow input, .setup .srow select { width: 100%; }
+.setup .snote { margin: 4px 0 6px; }
+.setup .ptable { border-collapse: collapse; width: 100%; font-size: 12px; margin: 4px 0; }
+.setup .ptable th { text-align: left; color: var(--muted); font-weight: 600; padding: 2px 4px 4px 0; }
+.setup .ptable td { padding: 3px 4px 3px 0; vertical-align: middle; }
+.setup .ptable td.pn { max-width: 150px; }
+.setup .ptable .nm { overflow-wrap: anywhere; }
+.setup .ptable .uses { font-size: 11px; }
+.setup .ptable input[type=text] { width: 84px; }
+.setup .ptable td.lay { text-align: center; }
+.setup input.changed { border-color: var(--accent, #6aa9ff); }
+.setup .sderived { margin: 2px 0 6px; }
+.setting.keyrow .lbl { font-weight: 600; }
+details.allsettings { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 8px; }
+details.allsettings > summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
+
+/* setting names are shown whole, on two lines when they must (they were cut to "boundaryLayerArchite…") */
+.setting { align-items: start; }
+.setting .lbl { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.25; padding-top: 4px; }
