@@ -349,6 +349,171 @@ void cutCellMesher::cutLinePoints
         std::unordered_map<unsigned long long, label> junctionOf;
         std::vector<std::pair<label, poly*>> secondParts;
         for( auto& kv : clipped2 ) secondParts.push_back(std::make_pair(kv.first, &kv.second));
+        // What a cut line from cut point u to cut point v across face fI
+        // needs: the corners where it crosses sharp edges, or the junction
+        // point where it passes from one patch to another. This is the work
+        // of the stage (surface searches, a few per line), and it reads only
+        // what is there before the loop below: it is done for all lines at
+        // once on the threads there are, and the loop then puts the points
+        // in, face by face in its order, so that the points get the numbers
+        // they always had. (The loop used to do both, on one thread: 7 of 66
+        // seconds of a Rotor 37 mesh on 16 threads.)
+        struct junctionCounts { label noPlane = 0, notOnSurface = 0, parallel = 0, tooFar = 0, outsideFace = 0, recovered = 0; };
+        struct lineItem
+        {
+            bool follow = false, traced = false, junction = false;
+            std::vector<std::pair<point, unsigned long long>> corners;
+            point xJ;
+            junctionCounts d;
+        };
+        // (the region of every cut point on a cut line, found once here: the
+        // look-up keeps what it finds, which only one thread may do)
+        {
+            std::vector<label> ask;
+            std::vector<char> seen(P.size(), 0);
+            for( label k = 0; k < nFaces + label(secondParts.size()); ++k )
+            {
+                const poly& pf = k < nFaces ? clipped[k] : *secondParts[k - nFaces].second;
+                for( size_t i = 0; i < pf.size(); ++i )
+                {
+                    const label u = pf[i], v = pf[(i + 1) % pf.size()];
+                    if( u < nPoints || v < nPoints ) continue;
+                    for( const label w : {u, v} )
+                        if( !seen[w] ) { seen[w] = 1; if( !cutLines.regionOfPoint.count(w) ) ask.push_back(w); }
+                }
+            }
+            std::vector<label> found(ask.size(), -1);
+            const label nAsk = ask.size();
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 256)
+            # endif
+            for( label i = 0; i < nAsk; ++i ) found[i] = surface.regionAt(P[ask[i]]);
+            for( label i = 0; i < nAsk; ++i ) cutLines.regionOfPoint[ask[i]] = found[i];
+        }
+        const std::unordered_map<label, label>& regionOfPoint = cutLines.regionOfPoint;
+        auto junctionPoint = [&](const label fI, const label u, const label v, const label ru, const label rv, junctionCounts& d) -> point
+        {
+            // bisection on the nearest patch along the segment
+            scalar a = 0, b = 1;
+            for( label it2 = 0; it2 < 12; ++it2 )
+            {
+                const scalar m = 0.5*(a + b);
+                (surface.regionAt(P[u] + m*(P[v] - P[u])) == ru ? a : b) = m;
+            }
+            const scalar m = min(max(0.5*(a + b), scalar(0.05)), scalar(0.95));
+            point xJ = P[u] + m*(P[v] - P[u]);
+            // Recover the sharp edge. The straight cut line from u
+            // to v cuts the corner off (a chamfer one cell wide along
+            // every edge between two patches). Where both ends lie on
+            // the surface itself, the junction point goes to where
+            // the two patches meet in the plane of this face: the
+            // point on the tangent planes of both patches and on the
+            // face plane, found in a few steps (curved patches).
+            // Smooth junctions (planes nearly parallel) and points
+            // that would leave the face stay on the straight line.
+            {
+                const face& of = faces[fI];
+                poly ofp(of.begin(), of.end());
+                vector nF; point cF;
+                polyGeometry(ofp, P, nF, cF);
+                const scalar L = mag(P[v] - P[u]);
+                point pu, pv; vector nu, nv; scalar du = GREAT, dv = GREAT;
+                const bool haveU = surface.regionPlane(ru, P[u], pu, nu, du);
+                const bool haveV = surface.regionPlane(rv, P[v], pv, nv, dv);
+                // (an end may sit off its surface by the distance cuts are
+                // kept away from the ends of a grid edge)
+                const scalar tol = max(0.02*L, 0.75*snapFraction_*max(hP[of[0]], L));
+                if( !(haveU && haveV) ) ++d.noPlane;
+                else if( !(du < tol && dv < tol) ) ++d.notOnSurface;
+                if
+                (
+                    mag(nF) > VSMALL && L > VSMALL
+                 && haveU && haveV && du < tol && dv < tol
+                )
+                {
+                    nF /= mag(nF);
+                    const point x0 = xJ;
+                    point x = xJ;
+                    bool ok = true;
+                    for( label it3 = 0; it3 < 4 && ok; ++it3 )
+                    {
+                        point pa, pb; vector na, nb; scalar da, db;
+                        if( !surface.regionPlane(ru, x, pa, na, da) || !surface.regionPlane(rv, x, pb, nb, db) ) { ok = false; ++d.noPlane; break; }
+                        // na.x = na.pa, nb.x = nb.pb, nF.x = nF.x0
+                        // Where the line the two surfaces meet in runs
+                        // along the grid face (no single crossing), the
+                        // third plane is the one across that line through
+                        // the straight-line point: the nearest point of
+                        // the line.
+                        vector nT = nF;
+                        scalar det = na & (nb ^ nT);
+                        if( mag(det) < 0.17 )
+                        {
+                            nT = na ^ nb;
+                            if( mag(nT) < 0.17 ) { ok = false; ++d.parallel; break; }
+                            nT /= mag(nT);
+                            det = na & (nb ^ nT);
+                        }
+                        const scalar ra = na & pa, rb = nb & pb, rf = nT & x0;
+                        x = (ra*(nb ^ nT) + rb*(nT ^ na) + rf*(na ^ nb))/det;
+                    }
+                    if( ok && mag(x - x0) <= L )
+                    {
+                        // inside the (convex) face it lies in
+                        bool inside = true;
+                        forAll(of, i)
+                        {
+                            const point& q0 = P[of[i]];
+                            const point& q1 = P[of.nextLabel(i)];
+                            if( (((q1 - q0) ^ (x - q0)) & nF) < -1e-3*L*mag(q1 - q0) ) { inside = false; break; }
+                        }
+                        if( inside ) { xJ = x; ++d.recovered; }
+                        else ++d.outsideFace;
+                    }
+                    else if( ok ) ++d.tooFar;
+                }
+            }
+            return xJ;
+        };
+        const label nLineFaces = nFaces + label(secondParts.size());
+        std::vector<std::vector<lineItem>> lineItems(nLineFaces);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64)
+        # endif
+        for( label k = 0; k < nLineFaces; ++k )
+        {
+            const label fI = k < nFaces ? k : secondParts[k - nFaces].first;
+            const poly& pf = k < nFaces ? clipped[fI] : *secondParts[k - nFaces].second;
+            if( pf.empty() ) continue;
+            std::vector<lineItem>& items = lineItems[k];
+            for( size_t i = 0; i < pf.size(); ++i )
+            {
+                const label u = pf[i], v = pf[(i + 1) % pf.size()];
+                if( u < nPoints || v < nPoints ) continue;
+                if( items.empty() ) items.resize(pf.size());
+                lineItem& R = items[i];
+                const label ru = regionOfPoint.at(u), rv = regionOfPoint.at(v);
+                if( sharpEdges )
+                {
+                    R.follow = cutMesh.thinPair(u, v);
+                    if( !R.follow ) R.follow = ru != rv;
+                    if( !R.follow )
+                    {
+                        const vector nu = normalAt(u), nv = normalAt(v);
+                        R.follow = (nu & nv) < 0.94;
+                    }
+                    if( R.follow )
+                    {
+                        R.traced = traceCorners(fI, u, v, R.corners);
+                        if( R.traced ) continue;
+                    }
+                }
+                if( cutMesh.thinPair(u, v) ) continue;          // along a grid edge, through the solid
+                if( ru < 0 || rv < 0 || ru == rv ) continue;
+                R.junction = true;
+                R.xJ = junctionPoint(fI, u, v, ru, rv, R.d);
+            }
+        }
         for( label k = 0; k < nFaces + label(secondParts.size()); ++k )
         {
             const label fI = k < nFaces ? k : secondParts[k - nFaces].first;
@@ -362,124 +527,33 @@ void cutCellMesher::cutLinePoints
                 out.push_back(u);
                 // cut lines join two cut points (new points)
                 if( u < nPoints || v < nPoints ) continue;
-                if( sharpEdges )
+                const lineItem& R = lineItems[k][i];
+                if( sharpEdges && R.follow )
                 {
-                    // worth following: the surface faces another way at the
-                    // two ends or is another patch, or the line runs through
-                    // a thin part
-                    bool follow = cutMesh.thinPair(u, v);
-                    if( !follow ) follow = cutLines.pointRegion(u) != cutLines.pointRegion(v);
-                    if( !follow )
+                    if( R.traced )
                     {
-                        const vector nu = normalAt(u), nv = normalAt(v);
-                        follow = (nu & nv) < 0.94;
-                    }
-                    if( follow )
-                    {
-                        std::vector<std::pair<point, unsigned long long>> corners;
-                        if( traceCorners(fI, u, v, corners) )
+                        ++nTraced;
+                        for( const auto& cr : R.corners )
                         {
-                            ++nTraced;
-                            for( const auto& cr : corners )
-                            {
-                                sharpEdgeOfPoint[P.size()] = cr.second;
-                                out.push_back(P.size());
-                                P.push_back(cr.first);
-                                ++nTraceCorners;
-                            }
-                            if( !corners.empty() ) changed = true;
-                            continue;
+                            sharpEdgeOfPoint[P.size()] = cr.second;
+                            out.push_back(P.size());
+                            P.push_back(cr.first);
+                            ++nTraceCorners;
                         }
-                        ++nTraceFailed;
+                        if( !R.corners.empty() ) changed = true;
+                        continue;
                     }
+                    ++nTraceFailed;
                 }
-                if( cutMesh.thinPair(u, v) ) continue;          // along a grid edge, through the solid
-                const label ru = cutLines.pointRegion(u), rv = cutLines.pointRegion(v);
-                if( ru < 0 || rv < 0 || ru == rv ) continue;
+                if( !R.junction ) continue;                     // a thin pair, or one region
                 const unsigned long long k = edgeKey(u, v);
                 auto it = junctionOf.find(k);
                 if( it == junctionOf.end() )
                 {
-                    // bisection on the nearest patch along the segment
-                    scalar a = 0, b = 1;
-                    for( label it2 = 0; it2 < 12; ++it2 )
-                    {
-                        const scalar m = 0.5*(a + b);
-                        (surface.regionAt(P[u] + m*(P[v] - P[u])) == ru ? a : b) = m;
-                    }
-                    const scalar m = min(max(0.5*(a + b), scalar(0.05)), scalar(0.95));
-                    point xJ = P[u] + m*(P[v] - P[u]);
-                    // Recover the sharp edge. The straight cut line from u
-                    // to v cuts the corner off (a chamfer one cell wide along
-                    // every edge between two patches). Where both ends lie on
-                    // the surface itself, the junction point goes to where
-                    // the two patches meet in the plane of this face: the
-                    // point on the tangent planes of both patches and on the
-                    // face plane, found in a few steps (curved patches).
-                    // Smooth junctions (planes nearly parallel) and points
-                    // that would leave the face stay on the straight line.
-                    {
-                        const face& of = faces[fI];
-                        poly ofp(of.begin(), of.end());
-                        vector nF; point cF;
-                        polyGeometry(ofp, P, nF, cF);
-                        const scalar L = mag(P[v] - P[u]);
-                        point pu, pv; vector nu, nv; scalar du = GREAT, dv = GREAT;
-                        const bool haveU = surface.regionPlane(ru, P[u], pu, nu, du);
-                        const bool haveV = surface.regionPlane(rv, P[v], pv, nv, dv);
-                        // (an end may sit off its surface by the distance cuts are
-                        // kept away from the ends of a grid edge)
-                        const scalar tol = max(0.02*L, 0.75*snapFraction_*max(hP[of[0]], L));
-                        if( !(haveU && haveV) ) ++nJNoPlane;
-                        else if( !(du < tol && dv < tol) ) ++nJNotOnSurface;
-                        if
-                        (
-                            mag(nF) > VSMALL && L > VSMALL
-                         && haveU && haveV && du < tol && dv < tol
-                        )
-                        {
-                            nF /= mag(nF);
-                            const point x0 = xJ;
-                            point x = xJ;
-                            bool ok = true;
-                            for( label it3 = 0; it3 < 4 && ok; ++it3 )
-                            {
-                                point pa, pb; vector na, nb; scalar da, db;
-                                if( !surface.regionPlane(ru, x, pa, na, da) || !surface.regionPlane(rv, x, pb, nb, db) ) { ok = false; ++nJNoPlane; break; }
-                                // na.x = na.pa, nb.x = nb.pb, nF.x = nF.x0
-                                // Where the line the two surfaces meet in runs
-                                // along the grid face (no single crossing), the
-                                // third plane is the one across that line through
-                                // the straight-line point: the nearest point of
-                                // the line.
-                                vector nT = nF;
-                                scalar det = na & (nb ^ nT);
-                                if( mag(det) < 0.17 )
-                                {
-                                    nT = na ^ nb;
-                                    if( mag(nT) < 0.17 ) { ok = false; ++nJParallel; break; }
-                                    nT /= mag(nT);
-                                    det = na & (nb ^ nT);
-                                }
-                                const scalar ra = na & pa, rb = nb & pb, rf = nT & x0;
-                                x = (ra*(nb ^ nT) + rb*(nT ^ na) + rf*(na ^ nb))/det;
-                            }
-                            if( ok && mag(x - x0) <= L )
-                            {
-                                // inside the (convex) face it lies in
-                                bool inside = true;
-                                forAll(of, i)
-                                {
-                                    const point& q0 = P[of[i]];
-                                    const point& q1 = P[of.nextLabel(i)];
-                                    if( (((q1 - q0) ^ (x - q0)) & nF) < -1e-3*L*mag(q1 - q0) ) { inside = false; break; }
-                                }
-                                if( inside ) { xJ = x; ++nJunctionRecovered; }
-                                else ++nJOutsideFace;
-                            }
-                            else if( ok ) ++nJTooFar;
-                        }
-                    }
+                    // (the first face of the two at this line gives the point)
+                    point xJ = R.xJ;
+                    nJNoPlane += R.d.noPlane; nJNotOnSurface += R.d.notOnSurface; nJParallel += R.d.parallel;
+                    nJTooFar += R.d.tooFar; nJOutsideFace += R.d.outsideFace; nJunctionRecovered += R.d.recovered;
                     // a junction point that lands on an end of its cut line
                     // (the end already lies on the edge between the patches)
                     // is that end: a second point there leaves faces without

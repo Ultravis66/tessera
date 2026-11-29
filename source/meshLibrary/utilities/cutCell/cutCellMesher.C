@@ -42,6 +42,10 @@ License
 #include "threadBudget.H"
 #include "scopeTimer.H"
 #include <chrono>
+#include <array>
+# ifdef USE_OMP
+#include <omp.h>
+# endif
 #include "OStringStream.H"
 
 #include <algorithm>
@@ -432,7 +436,7 @@ void cutCellMesher::cut()
 
     cutPart_.next("cut cells: planes and repair");
     cutPlanesAndRepair(surface, grid, cutMesh);
-    cutPart_.next("cut cells: layers, patches, writing");
+    cutPart_.next("cut cells: layer columns");
 
     // ---- offset layers: every face on the layers' outer edge is extruded
     // back to the wall and split. Each of its points is sent to its nearest
@@ -444,6 +448,7 @@ void cutCellMesher::cut()
     {
         cutLayerColumns(surface, cutMesh);
     }
+    cutPart_.next("cut cells: patches and their check");
 
     // what the rest of cut() uses: the patches, the new mesh
     const triSurf& surf = surface.surf;
@@ -548,6 +553,7 @@ void cutCellMesher::cut()
                     << " the layer thickness." << endl;
         }
     }
+    cutPart_.next("cut cells: writing the mesh");
     writeMesh(mesh_, P, nf, nfOwn, nfNei, nfBoundary, nfPatch, nNewCells, patchNames,
               nNewPoints, nInternal, nBnd);
     // patch types of the surface (wall, patch, ...), as the standard path

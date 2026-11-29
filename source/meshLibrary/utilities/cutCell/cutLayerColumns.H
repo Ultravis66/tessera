@@ -20,6 +20,9 @@
 
 void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cutMesh)
 {
+    // (CFMESH_TIMINGS=1 lists the time of each part)
+    sectionTimer colPart_;
+    colPart_.next("layer columns: hairs to the wall");
     // reads
     const triSurf& surf = surface.surf;
     const label nSurfPatches = surface.nSurfPatches;
@@ -379,6 +382,30 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
         // 1 column in 10 lost its layers). The feet are evened out over the
         // wall: each moves towards the mean of its neighbours' feet and
         // back onto the wall.
+        // The sweeps below move one foot after the other, each to the mean of
+        // its neighbours as they stand at that moment (the lower-numbered ones
+        // already moved in this sweep) and back onto the wall: one surface
+        // search per foot and sweep, 20 sweeps, on one thread 5 of the 66
+        // seconds of a Rotor 37 mesh. The same result comes from moving
+        // together all the feet that do not wait for one another: a foot
+        // waits for its lower-numbered neighbours that move. levelsOf sorts
+        // the moving feet into such sets, in the order they have to go.
+        auto levelsOf = [&](const std::vector<char>& moves)
+        {
+            std::vector<label> level(nCap, -1);
+            label nLevels = 0;
+            for( label i = 0; i < nCap; ++i )
+            {
+                if( !moves[i] ) continue;
+                label l = 0;
+                for( const label j : capNbr[i] ) if( j < i && moves[j] ) l = max(l, level[j] + 1);
+                level[i] = l;
+                nLevels = max(nLevels, l + 1);
+            }
+            std::vector<std::vector<label>> sets(nLevels);
+            for( label i = 0; i < nCap; ++i ) if( level[i] >= 0 ) sets[level[i]].push_back(i);
+            return sets;
+        };
         {
             const label nSweeps = layerFootSweeps_;
             const scalar maxTurn = layerFootMaxTurn_;
@@ -416,10 +443,23 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                         for( const label j : capNbr[i] ) if( !held[j] ) ring.push_back(j);
                 for( const label j : ring ) held[j] = 1;
             }
+            std::vector<std::vector<label>> sets;
+            if( nSweeps > 0 )
+            {
+                std::vector<char> moves(nCap, 0);
+                for( label i = 0; i < nCap; ++i ) moves[i] = !held[i];
+                sets = levelsOf(moves);
+            }
             for( label sweep = 0; sweep < nSweeps; ++sweep )
-                for( label i = 0; i < nCap; ++i )
+            for( const std::vector<label>& set : sets )
+            {
+                const label nSet = set.size();
+                # ifdef USE_OMP
+                # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static) if( nSet > 64 )
+                # endif
+                for( label k = 0; k < nSet; ++k )
                 {
-                    if( held[i] ) continue;
+                    const label i = set[k];
                     point avg = Zero;
                     for( const label j : capNbr[i] ) avg += W[j];
                     avg /= scalar(capNbr[i].size());
@@ -440,6 +480,10 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                         W[i] = intoPlane(flatOf[i], W[i]);
                     }
                 }
+            }
+            if( nSweeps > 0 )
+                Info<< "Offset layers: the feet are evened out in " << label(sets.size())
+                    << " sets of feet that move together" << endl;
         }
         std::vector<char> fanPoint(nCap, 0);
         label nFanPoints = 0, nFanFaces = 0;
@@ -815,6 +859,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
         // ---- points along the hairs: level 0 on the wall, level nLay is the
         // cap point itself; made when a face first uses them
         std::vector<label> levelPoint(size_t(nCap)*(nLay + 1), -1);
+        colPart_.next("layer columns: groups, fit of the layer cells");
         auto levelX = [&](const label v, const label j) -> point
         {
             if( j == nLay ) return P[v];
@@ -1779,6 +1824,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
         // Where it stands over a wall without layers (in a roll over the
         // rim of the layered walls), it is a face of that wall's patch: over
         // a slip floor it must not be a piece of no-slip wall.
+        colPart_.next("layer columns: building the cells");
         label nNoColumnOnBare = 0;
         for( label f = 0; f < nF0; ++f )
         {

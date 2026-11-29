@@ -18,6 +18,9 @@ bool cutCellMesher::finalRepair(polyMeshGen& mesh, const dictionary& settings, c
 {
     if( !settings.lookupOrDefault<bool>("finalRepair", true) ) return false;
     scopeTimer timer_("cutCellMesher::finalRepair");
+    // (CFMESH_TIMINGS=1 lists the time of each part)
+    sectionTimer part_;
+    part_.next("final repair: the mesh into lists, settings");
     if( Pstream::parRun() )
         FatalErrorInFunction
             << "the cut-cell repair runs in serial (OpenMP) only" << exit(FatalError);
@@ -207,6 +210,7 @@ bool cutCellMesher::finalRepair(polyMeshGen& mesh, const dictionary& settings, c
 
     const label nCells0 = nCells;
     repairStats st;
+    part_.next("final repair: the repair");
     repairCutMeshLocal(P, nf, nfOwn, nfNei, nfBoundary, nCells, maxMove, rs, st, &nfPatch, &slide,
                   anyWall ? &wallPatch : nullptr);
     Info<< "Final repair: " << st.merges << " merges of two cells, " << st.groupMerges
@@ -235,6 +239,7 @@ bool cutCellMesher::finalRepair(polyMeshGen& mesh, const dictionary& settings, c
         return true;
     }
     label nNewPoints = 0, nInternal = 0, nBnd = 0;
+    part_.next("final repair: writing the mesh");
     writeMesh(mesh, P, nf, nfOwn, nfNei, nfBoundary, nfPatch, nCells, patchNames,
               nNewPoints, nInternal, nBnd);
     return true;
