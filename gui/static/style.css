@@ -430,3 +430,6 @@ details.allsettings > summary { cursor: pointer; font-weight: 600; margin-bottom
 /* setting names are shown whole, on two lines when they must (they were cut to "boundaryLayerArchite…") */
 .setting { align-items: start; }
 .setting .lbl { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.25; padding-top: 4px; }
+
+/* a field with help: its name is underlined with dots (the help shows on resting the pointer there) */
+#solvePanel .sfield label[title], #solvePanel .sfield .subhead[title] { text-decoration: underline dotted rgba(127,127,127,.7); text-underline-offset: 3px; cursor: help; }

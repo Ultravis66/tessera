@@ -2832,14 +2832,26 @@ $('#prepEncFaces').addEventListener('change', () => { $('#prepEncEndsRow').hidde
 $('#prepEncAdd').onclick = prepTry(async () => {
   const shape = $('#prepEncShape').value; const name = $('#prepEncName').value.trim() || 'farfield'; const split = $('#prepEncFaces').checked;
   const type = $('#prepEncType').value;
+  const before = (PREP.state && PREP.state.patches || []).map((p) => ({ name: p.name, type: p.type }));
   if (shape === 'box') {
-    await prepOp('add_box', { min: prepNumbers($('#prepEncA').value, 3), max: prepNumbers($('#prepEncB').value, 3), name,
+    await prepOpRaw('add_box', { min: prepNumbers($('#prepEncA').value, 3), max: prepNumbers($('#prepEncB').value, 3), name,
       faces: split ? prepEndNames(6) : null, type }, true);
   } else if (shape === 'sphere') {
-    await prepOp('add_sphere', { centre: prepNumbers($('#prepEncA').value, 3), radius: +$('#prepEncR').value, name, type }, true);
+    await prepOpRaw('add_sphere', { centre: prepNumbers($('#prepEncA').value, 3), radius: +$('#prepEncR').value, name, type }, true);
   } else {
-    await prepOp('add_cylinder', { p0: prepNumbers($('#prepEncA').value, 3), p1: prepNumbers($('#prepEncB').value, 3), radius: +$('#prepEncR').value, name,
+    await prepOpRaw('add_cylinder', { p0: prepNumbers($('#prepEncA').value, 3), p1: prepNumbers($('#prepEncB').value, 3), radius: +$('#prepEncR').value, name,
       ends: split ? prepEndNames(2) : null, segments: type === 'patch' ? 180 : 64, type }, true);
+  }
+  // a body that passes through the enclosure's faces is cut off there (the enclosure less the body)
+  if ($('#prepEncCut').checked) {
+    const was = new Set(before.map((p) => p.name));
+    const added = PREP.state.patches.map((p) => p.name).filter((n) => !was.has(n));
+    const body = before.filter((p) => p.type === 'wall').map((p) => p.name);
+    if (!body.length) toast('The enclosure is added. Nothing was cut: no patch of the geometry is a wall (set the body\'s patches to wall first).', 8000);
+    else {
+      try { await prepOpRaw('boolean', { operation: 'difference', a: added, b: body, name: null }, true); }
+      catch (e) { toast('The enclosure is added, but the body was not cut at its faces: ' + e.message + ' Undo (under History) takes the enclosure away again.', 12000); }
+    }
   }
   // the enclosure is a patch now: the drawn shape goes until the numbers change
   groups.prepPreview.clear(); fitView();

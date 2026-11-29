@@ -235,6 +235,35 @@ def guess_role(patch, names=()):
 
 
 # -------------------------------------------------------------- the model --
+def suggested_cores(case):
+    """Processor cores for a first run: the machine's cores (not its hardware threads), but no more than one
+    per 30 000 cells: a small mesh on many cores runs slower, not faster."""
+    phys = set()
+    try:
+        pid = '0'
+        for line in open('/proc/cpuinfo'):
+            if line.startswith('physical id'):
+                pid = line.split(':')[1].strip()
+            elif line.startswith('core id'):
+                phys.add((pid, line.split(':')[1].strip()))
+    except OSError:
+        pass
+    n = len(phys) or (os.cpu_count() or 4)
+    cells = 0
+    # the cell count: the mesher's status line, the mesh check's log, or the note OpenFOAM writes into owner
+    for name, pat, limit in (('STATUS', rb'cells=(\d+)', 4000), ('log.checkMesh', rb'cells:\s+(\d+)', 200000),
+                             ('constant/polyMesh/owner', rb'nCells:\s*(\d+)', 2000)):
+        try:
+            with open(Path(case) / name, 'rb') as f:
+                m = re.search(pat, f.read(limit))
+            if m:
+                cells = int(m.group(1))
+                break
+        except OSError:
+            pass
+    return max(1, min(n, cells // 30000)) if cells else min(n, 4)
+
+
 def defaults(case):
     patches = read_patches(case)
     return {
@@ -347,6 +376,9 @@ def defaults(case):
             'accuracy': 'balanced',             # robust | balanced | accurate
             'gradient': 'auto',                 # auto | gaussLinear | leastSquares; auto: least squares for incompressible flow (p: Gauss linear)
             'gradientLimiter': 1.0,             # cellLimited coefficient: 1 strongest, 0 none
+            # not in the form: leastSquaresLimited is kept for experiments only (it broke the cylinder, the propeller
+            # and the laminar airfoil; see the gradient schemes below). Set it in the saved model by hand.
+            'pressureGradient': 'gaussLinear',
             # the density-based solver (physics.flow supersonic): its face flux and, for AUSM+-up, the reference
             # Mach number (0: from the free stream). central writes the same files as before (shockFluid,
             # shockFluidMRF); ausm, hllc and roe use the add-on densityFluid (tools/solver/openfoam/densityFluid).
@@ -392,7 +424,7 @@ def defaults(case):
             'endTime': 1.0, 'deltaT': 1e-3, 'adjustTimeStep': True, 'maxCo': 1.0, 'writeInterval': 0.1,
             # flow 'vof': the largest Courant number of the interface (the flow through the cells the interface is in)
             'maxAlphaCo': 1.0,
-            'cores': 4, 'keepLast': 0, 'writeFormat': 'binary',
+            'cores': suggested_cores(case), 'keepLast': 0, 'writeFormat': 'binary',
         },
         'monitors': {
             'forcePatches': [], 'forceOrigin': [0.0, 0.0, 0.0],
@@ -640,8 +672,90 @@ class Ctx:
 
 
 # ------------------------------------------------- boundary inputs per role --
+
+# Help shown with a field that has none of its own (by the field's path in the form, or by the key and
+# label of a boundary field): every field says what it is for.
+FIELD_HELP = {
+    'physics.rho': 'Mass per volume of the fluid, kg/m3. Air at 15 C: 1.225; water at 20 C: 998.',
+    'physics.mu': 'How thick the fluid is, Pa s. Air: 1.8e-5; water: 1.0e-3. With the density and a speed it sets the Reynolds number.',
+    'physics.molWeight': 'Mass of one mole of the gas, g/mol. Air: 28.96. It sets the density through the ideal-gas law.',
+    'physics.Cp': 'Heat needed to warm 1 kg by 1 K at constant pressure, J/(kg K). Air: 1005.',
+    'physics.Pr': 'Ratio of momentum to heat diffusion. Air: 0.71; water: 7.',
+    'physics.viscosityLaw': 'Constant, or Sutherland\'s law, which makes a gas thicker as it gets hotter (use it for high-speed or heated flow).',
+    'physics.inviscid': 'Leaves out viscosity: walls slip and no boundary layer forms. For a first look at a supersonic flow.',
+    'physics.rotationZone': 'The cell zone that turns: the cells inside the part of the mesh made for it.',
+    'physics.rotationOrigin': 'A point on the axis of rotation, x y z in metres.',
+    'physics.rotationAxis': 'The direction of the axis. The part turns counter-clockwise seen from the tip of this arrow for a positive speed.',
+    'physics.rotationFrequency': 'Swings per second.',
+    'physics.rotationTravelAmplitude': 'How far the part travels each way, x y z in metres.',
+    'physics.rotationTravelFrequency': 'Trips to and fro per second.',
+    'physics.rotationInertia': 'Resistance of the part to being spun up about its axis, kg m2.',
+    'physics.bodyMass': 'Mass of the body, kg.',
+    'physics.bodyCentre': 'Where the body\'s mass is centred, x y z in metres.',
+    'physics.bodyVelocity': 'The body\'s velocity at the start, m/s.',
+    'physics.bodyAngularVelocity': 'The body\'s rate of turning at the start, rad/s about x, y, z.',
+    'physics.bodySpringRestLength': 'Length at which the spring pulls with no force, m.',
+    'physics.bodyTurnSpringDamping': 'Resistance of the turning spring to the rate of turning, N m s/rad.',
+    'initial.U': 'The velocity every cell starts with, x y z in m/s. A value near the inflow speed shortens the start; zero is safe.',
+    'initial.p': 'The pressure every cell starts with.',
+    'initial.T': 'The temperature every cell starts with, K.',
+    'initial.intensity': 'Strength of the turbulence the cells start with, as a share of the reference speed (0.05 is 5 %). It matters little for the end result of a steady run.',
+    'initial.viscosityRatio': 'Turbulent over molecular viscosity at the start. 1 to 10 for an external flow, 10 to 100 inside ducts and machines.',
+    'numerics.residualTarget': 'The run stops when every equation\'s residual (how far it is from being satisfied, scaled) is below this. 1e-5 is usual; the monitored values being steady is the better sign.',
+    'numerics.relaxU': 'Share of each new velocity that is taken per iteration (0 to 1). Lower is steadier and slower; 0.7 is usual, 0.5 for a difficult start.',
+    'numerics.relaxP': 'Share of each new pressure that is taken per iteration. 0.3 is usual; lower it if the pressure swings.',
+    'numerics.relaxTurbulence': 'Share of each new turbulence value that is taken per iteration. 0.7 is usual.',
+    'numerics.pseudoRampAfter': 'Iterations at the starting step before it is raised.',
+    'numerics.pressureCorrectors': 'Pressure solves per time step. 2 is usual; 3 for large time steps.',
+    'numerics.timeScheme': 'Euler is first order in time and robust; backward and Crank-Nicolson are second order (needed for vortex shedding and other unsteady flow to be accurate).',
+    'run.iterations': 'The most iterations the run makes. A steady case usually needs a few hundred to a few thousand; the run stops earlier when it is steady (below).',
+    'run.writeEvery': 'The whole solution is saved every this many iterations. Each save takes disk space: the last one is what Results shows.',
+    'run.endTime': 'The simulated time at which the run ends, s.',
+    'run.deltaT': 'The time step, s. With "adjust" below it is only the first step.',
+    'run.adjustTimeStep': 'Lets the solver choose each time step so that the Courant number stays below the limit: robust, and usually faster.',
+    'run.maxCo': 'How many cells the flow may cross in one step. 1 is accurate; 5 to 10 is faster where only the settled state matters.',
+    'run.writeInterval': 'Simulated time between saved solutions, s.',
+    'monitors.dragDirection': 'The direction counted as drag: the direction of the oncoming flow, x y z. At an angle of attack a: cos a, sin a, 0.',
+    'monitors.liftDirection': 'The direction counted as lift: at right angles to the oncoming flow. At an angle of attack a: -sin a, cos a, 0.',
+    'monitors.forceOrigin': 'The point the moment is taken about, x y z in metres (an airfoil: the quarter chord).',
+    'monitors.referenceArea': 'Area the force coefficients are divided by, m2. A wing: chord times span.',
+    'monitors.referenceLength': 'Length the moment coefficient is divided by, m. A wing: the chord.',
+    'monitors.flowRates': 'Writes the mass flow through every inlet and outlet as the run goes: they must settle and balance.',
+    'monitors.yPlus': 'Writes y+ on the walls with each saved solution: it tells whether the first cell suits the wall treatment (about 1 for resolved layers, 30 to 300 for wall functions).',
+}
+BOUNDARY_HELP = {
+    ('p0', 'Total pressure'): 'The pressure the flow would have if brought to rest: static pressure plus dynamic pressure. The flow rate follows from it.',
+    ('p', 'Static pressure'): 'The pressure at this boundary. Zero gauge at the outlet is usual for incompressible flow: only pressure differences matter there.',
+    ('p', 'Free-stream pressure'): 'The pressure far from the body.',
+    ('p', 'Pressure at the reference height'): 'The pressure at the height where the hydrostatic part is zero.',
+    ('velocity', 'Velocity'): 'The velocity at this boundary, x y z in m/s.',
+    ('velocity', 'Free-stream velocity'): 'The velocity far from the body, x y z in m/s. For an angle of attack a at speed V: V cos a, V sin a, 0. The boundary lets flow in where this points inward and out where it points outward.',
+    ('velocity', 'Wall velocity'): 'The velocity of the wall itself, x y z in m/s (a moving belt or lid).',
+    ('specify', 'Velocity given as'): 'A speed at right angles to the boundary, or the three components (for a flow that enters at an angle).',
+    ('intensity', 'Turbulence intensity'): 'Strength of the turbulence in the incoming flow as a share of its speed. 0.001 for a quiet wind tunnel or free air, 0.05 for a duct.',
+    ('lengthScale', 'Turbulence length scale'): 'Size of the eddies in the incoming flow, m. About 7 % of a duct\'s diameter.',
+    ('viscosityRatio', 'Eddy viscosity ratio'): 'Turbulent over molecular viscosity in the incoming flow.',
+    ('T', 'Temperature'): 'Temperature of the flow at this boundary, K.',
+    ('T', 'Wall temperature'): 'Temperature the wall is held at, K.',
+    ('T', 'Static temperature'): 'Temperature of the flow as it moves, K.',
+    ('T', 'Free-stream temperature'): 'Temperature far from the body, K.',
+    ('T', 'Temperature of returning flow'): 'Temperature given to flow that comes back in through the outlet, K.',
+    ('T0', 'Total temperature'): 'Temperature the flow would have if brought to rest, K.',
+    ('massFlow', 'Mass flow'): 'Mass entering per second, kg/s, spread evenly over the boundary.',
+    ('direction', 'Flow direction'): 'At right angles to the boundary, or along a direction you give.',
+    ('vector', 'Direction'): 'The direction of the incoming flow, x y z.',
+    ('origin', 'Axis point'): 'A point on the axis the wall turns about, x y z in metres.',
+    ('axis', 'Axis direction'): 'The direction of the axis the wall turns about.',
+    ('rpm', 'Speed'): 'Turns per minute of the wall.',
+    ('thermal', 'Heat'): 'Insulated (no heat through the wall), a fixed temperature, or a fixed heat flux.',
+    ('contactAngle', 'Angle'): 'Angle at which the liquid surface meets the wall, degrees. Below 90: the liquid wets the wall.',
+    ('level', 'Height of fluid 1 at the inlet'): 'Up to this height the inlet lets in fluid 1, above it fluid 2.',
+}
+
+
 def F(key, label, type, default, unit=None, help=None, options=None, when=None, min=None):
     d = {'key': key, 'label': label, 'type': type, 'default': default}
+    help = help or BOUNDARY_HELP.get((key, label))
     if unit:
         d['unit'] = unit
     if help:
@@ -772,7 +886,16 @@ def one_fluid_boundary_fields(ctx, role):
         ] + ([F('T', 'Temperature of returning flow', 'number', 288.15, 'K', min=0)] if comp else [])
     if role == 'farField':
         return [
-            F('velocity', 'Free-stream velocity', 'vector', [1.0, 0.0, 0.0], 'm/s'),
+            F('given', 'Free stream given as', 'choice', 'vector', options=[['vector', 'Velocity vector'], ['angle', 'Speed and angle of attack']],
+              help='A vector, or a speed and an angle of attack: the same mesh then serves every angle (the body stays where it is, the stream turns).'),
+            F('velocity', 'Free-stream velocity', 'vector', [1.0, 0.0, 0.0], 'm/s', when=lambda b: b.get('given', 'vector') != 'angle'),
+            F('speed', 'Speed', 'number', 1.0, 'm/s', when=lambda b: b.get('given') == 'angle', help='The speed of the free stream.', min=0),
+            F('alpha', 'Angle of attack', 'number', 0.0, 'deg', when=lambda b: b.get('given') == 'angle',
+              help='The stream comes along x at 0 degrees and turns towards the second axis of the plane below as the angle grows: at an angle a the velocity is speed times (cos a, sin a).'),
+            F('alphaPlane', 'Plane of the angle', 'choice', 'xy', options=[['xy', 'x towards y'], ['xz', 'x towards z']], when=lambda b: b.get('given') == 'angle',
+              help='The plane the stream turns in: the plane of the wing section.'),
+            F('forcesFollow', 'Drag and lift follow the stream', 'choice', 'yes', options=[['yes', 'Yes: drag along the stream, lift across it'], ['no', 'No: keep the directions under Monitors']], when=lambda b: b.get('given') == 'angle',
+              help='With yes, the drag and lift directions under Monitors are set from the angle whenever it changes, so the coefficients are the usual ones at every angle.'),
             F('p', 'Free-stream pressure', 'number', 101325.0 if absp else 0.0, pres_unit),
         ] + ([F('T', 'Free-stream temperature', 'number', 288.15, 'K', min=0)] if comp else []) + ([
             F('intensity', 'Turbulence intensity', 'number', 0.01, '-', min=0),
@@ -2501,7 +2624,21 @@ def fv_schemes(ctx):
         # wall-resolved airfoil at 10 degrees converges (lift +4.3 %, drag +0.9 % against the test data; with Gauss
         # linear +7.2 % / +18 %). The limiter is applied even where none is asked for (gradientLimiter 0): without
         # it least squares for p is the setting that diverged.
-        grad['grad(p)'] = 'cellLimited leastSquares 1'
+        # 2026-11-29: Gauss linear again unless asked for (numerics.pressureGradient leastSquaresLimited). The
+        # cell-limited least-squares gradient of p, the default for two days, was run on the other validation
+        # cases, same meshes, against their runs with Gauss linear:
+        #   cylinder Re 40, 2D            drag  +1.0 % -> -50.8 %  (never settles: 122 000 iterations against 29 000;
+        #                                                            the viscous force along the flow comes out negative)
+        #   the same, larger domain       drag  -0.5 % -> -762 %
+        #   propeller, coarse, MRF        thrust -17.7 % -> -65.6 %; with offset layers +5.6 % -> -86.1 %
+        #                                 (no steady state in 4000 iterations; before: at iteration 770 and 822)
+        #   NACA 0012 at Re 1000, snapped drag  -0.2 % -> -8.1 %;  cut cells -0.3 % -> -0.9 %
+        #   turbulent pipe, three meshes  unchanged
+        # A limiter on the pressure gradient takes the pressure force out of the momentum balance wherever it acts.
+        # The user's decision the same day: a setting that makes one airfoil case right and four other cases wrong
+        # is not offered. It is no field of the form; the airfoil cases at Re 6 million run with Gauss linear like
+        # everything else and report the drag they get.
+        grad['grad(p)'] = 'cellLimited leastSquares 1' if n.get('pressureGradient') == 'leastSquaresLimited' else 'Gauss linear'
     body = {
         'ddtSchemes': {'default': ddt},
         'gradSchemes': grad,
@@ -3542,6 +3679,8 @@ def write(case, model):
 def _field(path, label, type, value, **kw):
     d = {'path': path, 'label': label, 'type': type, 'value': value}
     d.update({k: v for k, v in kw.items() if v is not None})
+    if 'help' not in d and type != 'info' and path in FIELD_HELP:
+        d['help'] = FIELD_HELP[path]
     return d
 
 
@@ -3879,7 +4018,7 @@ def form(case, model):
                 ]
     numerics += [
         _field('numerics.gradient', 'Gradient scheme', 'choice', nm.get('gradient', 'auto'), options=[['auto', 'Automatic (least squares for incompressible flow)'], ['gaussLinear', 'Gauss linear'], ['leastSquares', 'Least squares']],
-               help='Gauss linear is only first-order accurate where cells change size or shape (cut cells, refinement steps); least squares stays second order there (airfoil drag error halved on the same mesh). Automatic: least squares for incompressible flow, Gauss linear for compressible flow. The pressure gradient is cell-limited least squares (unlimited least squares diverged in thin wall cells round a blunt corner; Gauss linear doubled the pressure drag of an airfoil).'),
+               help='Gauss linear is only first-order accurate where cells change size or shape (cut cells, refinement steps); least squares stays second order there (airfoil drag error halved on the same mesh). Automatic: least squares for incompressible flow, Gauss linear for compressible flow. The pressure gradient itself is always Gauss linear.'),
         _field('numerics.gradientLimiter', 'Gradient limiter', 'number', nm.get('gradientLimiter', 1.0), min=0, max=1,
                help='cellLimited coefficient: 1 limits most (robust, smears), 0 switches the limiter off.'),
         _field('numerics.nonOrthCorrectors', 'Non-orthogonal correctors', 'number', nm['nonOrthCorrectors'], min=-1, integer=True,
@@ -4091,6 +4230,22 @@ def _coerce(fld, value):
     return value
 
 
+def freestream_from_angle(model, patch):
+    """A far field given by speed and angle of attack: its velocity vector, and (if asked) the drag and lift
+    directions of the monitors, follow from them."""
+    b = model['boundaries'].get(patch) or {}
+    if b.get('given') != 'angle':
+        return
+    V, a = float(b.get('speed', 1.0)), math.radians(float(b.get('alpha', 0.0)))
+    c, sn = math.cos(a), math.sin(a)
+    c, sn = (0.0 if abs(c) < 1e-15 else c), (0.0 if abs(sn) < 1e-15 else sn)
+    xz = b.get('alphaPlane', 'xy') == 'xz'
+    b['velocity'] = [V * c, 0.0, V * sn] if xz else [V * c, V * sn, 0.0]
+    if b.get('forcesFollow', 'yes') == 'yes':
+        model['monitors']['dragDirection'] = [c, 0.0, sn] if xz else [c, sn, 0.0]
+        model['monitors']['liftDirection'] = [-sn, 0.0, c] if xz else [-sn, c, 0.0]
+
+
 def set_value(case, model, path, value):
     """Change one value (path as in the form). Returns the new model; the old one is not changed."""
     model = copy.deepcopy(model)
@@ -4116,6 +4271,8 @@ def set_value(case, model, path, value):
         node = node.setdefault(k, {})
     node[parts[-1]] = v
     # consequences
+    if parts[0] == 'boundaries' and len(parts) == 3 and parts[2] in ('given', 'speed', 'alpha', 'alphaPlane', 'forcesFollow'):
+        freestream_from_angle(model, parts[1])
     if path == 'physics.fluid' and v in FLUIDS and v != 'custom':
         for k in ('rho', 'mu', 'Cp', 'Pr', 'molWeight'):
             model['physics'][k] = FLUIDS[v][k]

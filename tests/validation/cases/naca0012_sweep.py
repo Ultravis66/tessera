@@ -122,6 +122,11 @@ BASE_SETUP = {
     'monitors.forcePatches': ['upper', 'lower'], 'monitors.referenceArea': C * T, 'monitors.dragDirection': [1, 0, 0],
     'monitors.liftDirection': [0, 1, 0], 'monitors.referenceLength': C,
     'numerics.residualTarget': 1e-5, 'run.iterations': 3000, 'run.writeEvery': 3000,
+    # 2026-11-29: the pressure gradient is Gauss linear, as for every case. From 2026-11-27 to 29 the solver setup
+    # wrote a cell-limited least-squares gradient of p, and the numbers of this case from those days were made with
+    # it (3D, 8 degrees, wall-function offset layers: drag +10.6 %; with Gauss linear +35 %). That setting broke the
+    # cylinder at Re 40, the propeller and the airfoil at Re 1000 and was taken out (tools/solver/setup.py); a result
+    # that needs it is not a pass. What makes this case's pressure drag too high with Gauss linear is open.
 }
 
 

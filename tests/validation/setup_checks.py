@@ -690,25 +690,55 @@ def gradient_checks(work):
     g = grads([])
     check(g.get('default') == 'leastSquares' and g.get('limited') == 'cellLimited leastSquares 1' and g.get('grad(U)') == '$limited',
           'incompressible, automatic: least squares, U limited (%s)' % g)
-    check(g.get('grad(p)') == 'cellLimited leastSquares 1', 'incompressible, automatic: grad(p) cellLimited leastSquares 1 (2026-11-26 to 27: Gauss linear; before: least squares unlimited)')
+    check(g.get('grad(p)') == 'Gauss linear', 'incompressible, automatic: grad(p) Gauss linear (2026-11-27 to 29: cell-limited least squares, which broke the cylinder, the propeller and the laminar airfoil)')
     g = grads([('physics.turbulence', 'kOmegaSST')])
-    check(g.get('grad(p)') == 'cellLimited leastSquares 1' and g.get('grad(k)') == '$limited' and g.get('grad(omega)') == '$limited',
-          'k-omega SST: grad(p) cell-limited least squares, k and omega least squares, limited')
+    check(g.get('grad(p)') == 'Gauss linear' and g.get('grad(k)') == '$limited' and g.get('grad(omega)') == '$limited',
+          'k-omega SST: grad(p) Gauss linear, k and omega least squares, limited')
     for time in ('transient', 'pseudo'):
         g = grads([('physics.time', time)])
-        check(g.get('grad(p)') == 'cellLimited leastSquares 1' and g.get('default') == 'leastSquares', '%s: grad(p) cell-limited least squares' % time)
-    g = grads([('numerics.gradient', 'leastSquares'), ('numerics.gradientLimiter', 0)])
-    check(g.get('grad(p)') == 'cellLimited leastSquares 1' and g.get('limited') == 'leastSquares', 'least squares chosen, no limiter: grad(p) still limited linear')
+        check(g.get('grad(p)') == 'Gauss linear' and g.get('default') == 'leastSquares', '%s: grad(p) Gauss linear' % time)
+    try:
+        grads([('numerics.pressureGradient', 'leastSquaresLimited')])
+        check(False, 'the limited pressure gradient cannot be set through the form')
+    except SETUP.SetupError:
+        check(True, 'the limited pressure gradient cannot be set through the form')
     g = grads([('numerics.gradient', 'gaussLinear')])
     check('grad(p)' not in g and g.get('default') == 'Gauss linear', 'Gauss linear chosen: no grad(p) entry, as before')
     g = grads([('physics.flow', 'compressible')])
     check('grad(p)' not in g and g.get('default') == 'Gauss linear', 'compressible, automatic (Gauss linear): no grad(p) entry, as before')
     g = grads([('physics.flow', 'compressible'), ('numerics.gradient', 'leastSquares')])
-    check(g.get('grad(p)') == 'cellLimited leastSquares 1', 'compressible with least squares chosen: grad(p) cell-limited least squares')
+    check(g.get('grad(p)') == 'Gauss linear', 'compressible with least squares chosen: grad(p) Gauss linear')
+    # a far field by speed and angle of attack: the velocity vector and the force directions follow
+    model = SETUP.load(d)
+    ff = None
+    for q in SETUP.read_patches(d):
+        try:
+            model = SETUP.set_value(d, model, 'boundaries.%s.role' % q['name'], 'farField')
+            ff = q['name']
+            break
+        except SETUP.SetupError:
+            continue
+    if check(ff is not None, 'a patch can be made a far field'):
+        for path, value in (('given', 'angle'), ('speed', 50.0), ('alpha', 10.0)):
+            model = SETUP.set_value(d, model, 'boundaries.%s.%s' % (ff, path), value)
+        v, dr, li = model['boundaries'][ff]['velocity'], model['monitors']['dragDirection'], model['monitors']['liftDirection']
+        check(abs(v[0] - 49.2404) < 1e-3 and abs(v[1] - 8.6824) < 1e-3 and v[2] == 0, 'speed 50 at 10 degrees: velocity %s' % [round(x, 4) for x in v])
+        check(abs(dr[0] - 0.9848) < 1e-3 and abs(dr[1] - 0.1736) < 1e-3 and abs(li[0] + 0.1736) < 1e-3 and abs(li[1] - 0.9848) < 1e-3,
+              'drag along the stream, lift across it: %s %s' % ([round(x, 4) for x in dr], [round(x, 4) for x in li]))
+        u = SETUP.generate(d, model)['0/U']
+        check('freestreamVelocity' in u and '49.24' in u and '8.68' in u, 'the velocity file carries the turned free stream')
+        model = SETUP.set_value(d, model, 'boundaries.%s.alphaPlane' % ff, 'xz')
+        v = model['boundaries'][ff]['velocity']
+        check(v[1] == 0 and abs(v[2] - 8.6824) < 1e-3, 'in the x-z plane: %s' % [round(x, 4) for x in v])
+        model = SETUP.set_value(d, model, 'boundaries.%s.forcesFollow' % ff, 'no')
+        model = SETUP.set_value(d, model, 'boundaries.%s.alpha' % ff, 4.0)
+        check(abs(model['monitors']['dragDirection'][2] - 0.1736) < 1e-3 and abs(model['boundaries'][ff]['velocity'][2] - 3.4878) < 1e-3,
+              'with "follow" off the force directions stay and the velocity still turns')
     model = SETUP.load(d)
     info = [x for s in SETUP.form(d, model)['sections'] if s['id'] == 'numerics' for x in s['fields']]
     helptext = next((x.get('help', '') for x in info if x.get('path') == 'numerics.gradient'), '')
-    check('pressure gradient is cell-limited least squares' in helptext, 'the gradient field\'s help says so')
+    check('always Gauss linear' in helptext, 'the gradient field\'s help says the pressure gradient is always Gauss linear')
+    check(not any(x.get('path') == 'numerics.pressureGradient' for x in info), 'the limited pressure gradient is no field of the form')
 
 
 def sources_checks(data):

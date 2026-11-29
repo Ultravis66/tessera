@@ -16,9 +16,10 @@ base's stack. Until 2026-11-26 the setup wrote least-squares gradients for every
 the pressure included; the explicit non-orthogonal part of the pressure equation takes the pressure's cell gradient,
 and least squares in those corner cells made it unstable: the continuity error passed 1 at iteration 39 here (48 245
 cells and the full resolution of the validation variant a08_twod_res: iteration 45 to 70) and the run ended with a
-floating-point exception. The pressure's gradient is now cell-limited least squares (2026-11-26 to 27: Gauss linear).
+floating-point exception. The pressure's gradient is Gauss linear (2026-11-27 to 29: cell-limited least squares,
+which was taken out when it broke the forces of other cases).
 
-Checks, per build: the mesh passes its check; the setup writes grad(p) cellLimited leastSquares 1 (and least squares for U); the
+Checks, per build: the mesh passes its check; the setup writes grad(p) Gauss linear (and least squares for U); the
 run ends normally after its iterations; the continuity error ("sum local") stays below 0.1 in every iteration (it
 starts at 0.07); the last pressure residual is below 1e-2; lift and drag are finite and positive. Exits 1 on a
 failure.
@@ -76,8 +77,8 @@ def run(build):
     print('%s: %s, %s cells, %s iterations, solver exit %s' % (tag, r.get('mesh'), r.get('cells'), r.get('steps'), r.get('solverExit')))
     check(str(r.get('mesh', '')).startswith('PASS'), '%s: the mesh passes its check' % tag)
     sch = (d / 'system' / 'fvSchemes').read_text() if (d / 'system' / 'fvSchemes').exists() else ''
-    check(re.search(r'grad\(p\)\s+cellLimited leastSquares 1;', sch) is not None and re.search(r'limited\s+cellLimited leastSquares', sch) is not None,
-          '%s: fvSchemes has grad(p) cell-limited least squares, the limited gradients (U, k, omega) least squares' % tag)
+    check(re.search(r'grad\(p\)\s+Gauss linear;', sch) is not None and re.search(r'limited\s+cellLimited leastSquares', sch) is not None,
+          '%s: fvSchemes has grad(p) Gauss linear, the limited gradients (U, k, omega) least squares' % tag)
     log = (d / 'log.foamRun').read_text(errors='replace') if (d / 'log.foamRun').exists() else ''
     cont = [float(x) for x in re.findall(r'sum local = ([\deE.+-]+)', log)]
     check(r.get('solverExit') == 0 and r.get('steps') == a.iterations,

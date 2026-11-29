@@ -54,7 +54,7 @@
     <section id="solvePanel" hidden></section>
     <section id="resultsPanel" hidden></section>
     <section id="prepPanel" hidden>
-      <p class="muted small">Prepare a surface for meshing: name its patches, set units, add a far field, repair it, cut a symmetry half. Nothing is written until you export.</p>
+      <p class="muted small">Prepare a surface for meshing, top to bottom: open it, set its units, name its patches, add the flow domain round it, then export it as a case. Nothing is written until you export; Undo (under History) takes back the last step.</p>
 
       <details class="group" open><summary>Geometry</summary><div class="body">
         <p class="small" id="prepInfo">No geometry open.</p>
@@ -65,6 +65,19 @@
         <p class="small muted">or <label class="linkish" for="prepFile">a file from this PC</label><input id="prepFile" type="file" accept=".stl,.fms,.obj,.vtk,.ftr,.step,.stp,.iges,.igs,.brep" hidden> · <a href="#" class="linkish" id="prepFromCase" title="The surface of the case open in the Mesher">the open case's surface</a></p>
         <div class="row buttons" id="prepAddRow" hidden><button class="btn" id="prepAddPart" title="Another part for the same model (a body into a domain, a second body): its patches are added to the open geometry.">Add a part…</button></div>
         <p class="small muted" id="prepChecks"></p>
+      </div></details>
+
+      <details class="group"><summary>Units, scale, move, rotate</summary><div class="body">
+        <div class="row"><label>Scale</label><input id="prepScale" type="text" placeholder="1 number, or x y z" spellcheck="false" style="width:130px" title="One factor for all directions (0.001), or three: 1 1 2 doubles the size along z only. About the origin.">
+          <button class="btn" id="prepDoScale">Scale</button>
+          <button class="btn ghost" data-scale="0.001" title="millimetres to metres">mm → m</button>
+          <button class="btn ghost" data-scale="0.0254" title="inches to metres">in → m</button></div>
+        <div class="row"><label>Move by</label><input id="prepMove" class="wide" placeholder="dx dy dz" spellcheck="false"><button class="btn" id="prepDoMove">Move</button></div>
+        <div class="row"><label>Rotate</label><select id="prepRotAxis"><option>x</option><option>y</option><option selected>z</option></select>
+          <input id="prepRotAngle" type="number" value="90" step="any" style="width:70px"> <span class="muted small">deg</span><button class="btn" id="prepDoRotate">Rotate</button></div>
+        <div class="row"><label>Mirror</label><select id="prepMirAxis"><option>x</option><option>y</option><option>z</option></select>
+          <span class="muted small">=</span><input id="prepMirPos" type="number" value="0" step="any" style="width:70px">
+          <label class="small"><input type="checkbox" id="prepMirKeep"> keep original</label><button class="btn" id="prepDoMirror">Mirror</button></div>
       </div></details>
 
       <details class="group" open><summary>Patches</summary><div class="body">
@@ -85,19 +98,6 @@
         <div class="row"><label><input type="checkbox" id="prepPick"> Pick</label><span class="small muted">then click a face in the view: its smooth region becomes the patch called Name</span></div>
       </div></details>
 
-      <details class="group"><summary>Units, scale, move, rotate</summary><div class="body">
-        <div class="row"><label>Scale</label><input id="prepScale" type="text" placeholder="1 number, or x y z" spellcheck="false" style="width:130px" title="One factor for all directions (0.001), or three: 1 1 2 doubles the size along z only. About the origin.">
-          <button class="btn" id="prepDoScale">Scale</button>
-          <button class="btn ghost" data-scale="0.001" title="millimetres to metres">mm → m</button>
-          <button class="btn ghost" data-scale="0.0254" title="inches to metres">in → m</button></div>
-        <div class="row"><label>Move by</label><input id="prepMove" class="wide" placeholder="dx dy dz" spellcheck="false"><button class="btn" id="prepDoMove">Move</button></div>
-        <div class="row"><label>Rotate</label><select id="prepRotAxis"><option>x</option><option>y</option><option selected>z</option></select>
-          <input id="prepRotAngle" type="number" value="90" step="any" style="width:70px"> <span class="muted small">deg</span><button class="btn" id="prepDoRotate">Rotate</button></div>
-        <div class="row"><label>Mirror</label><select id="prepMirAxis"><option>x</option><option>y</option><option>z</option></select>
-          <span class="muted small">=</span><input id="prepMirPos" type="number" value="0" step="any" style="width:70px">
-          <label class="small"><input type="checkbox" id="prepMirKeep"> keep original</label><button class="btn" id="prepDoMirror">Mirror</button></div>
-      </div></details>
-
       <details class="group" id="prepEncGroup"><summary>Far field / enclosure</summary><div class="body">
         <p class="small muted">The shape is drawn in the view while this section is open and follows the numbers as you type. Nothing is added until you press Add enclosure.</p>
         <div class="row"><label>Shape</label><select id="prepEncShape"><option value="box">box</option><option value="sphere">sphere</option><option value="cylinder">cylinder</option></select>
@@ -110,7 +110,8 @@
         <div class="row"><label>Type</label><select id="prepEncType" title="A far field or enclosure is a flow boundary (patch); a wall makes the shape a solid body or a duct"><option value="patch">patch (flow boundary)</option><option value="wall">wall (a body, or a duct)</option></select></div>
         <div class="row" id="prepEncFacesRow"><label></label><label class="small"><input type="checkbox" id="prepEncFaces"> a patch for each face</label></div>
         <div class="row" id="prepEncEndsRow" hidden><label>Their names</label><input id="prepEncEndNames" class="wide" spellcheck="false" title="Names of the faces, separated by spaces"></div>
-        <div class="row buttons"><button class="btn" id="prepEncAdd">Add enclosure</button></div>
+        <div class="row"><label></label><label class="small" title="For a body that is longer than the enclosure (a wing between two side planes, a strut through a duct): the part outside is cut off and the enclosure's faces get the body's outline as a hole. Leave it off for a body that lies wholly inside."><input type="checkbox" id="prepEncCut"> the body sticks out through it: cut it off there</label></div>
+        <div class="row buttons"><button class="btn primary" id="prepEncAdd">Add enclosure</button></div>
       </div></details>
 
       <details class="group" id="prepBodyGroup"><summary>Bodies: copies, unite, subtract</summary><div class="body">
