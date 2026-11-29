@@ -166,25 +166,38 @@ scalarField gapFill::triangleGaps
 )
 {
     scalarField gap(surf.size(), GREAT);
-    label ia = -1, ib = -1;
+    // The surface's patches of a side: the patch of that name, and the pieces the mesher made of it
+    // (name_<number>: a surface read from an .fms file has its patches under such names). Looked up
+    // by the plain name only, the gap of such a surface was not found ("no gap ... nothing to fill"),
+    // it was not refined, and a blade tip under a casing was lost from the mesh.
+    auto isSide = [](const word& patch, const word& asked) -> bool
+    {
+        if (patch == asked) return true;
+        const std::string::size_type us = patch.rfind('_');
+        return us != std::string::npos && us + 1 < patch.size()
+            && patch.find_first_not_of("0123456789", us + 1) == std::string::npos
+            && patch.compare(0, us, asked) == 0 && us == asked.size();
+    };
+    std::vector<char> inA(surf.patches().size(), 0), inB(surf.patches().size(), 0);
+    bool anyA = false, anyB = false;
     forAll(surf.patches(), pI)
     {
-        if (surf.patches()[pI].name() == a) ia = pI;
-        if (surf.patches()[pI].name() == b) ib = pI;
+        if (isSide(surf.patches()[pI].name(), a)) { inA[pI] = 1; anyA = true; }
+        if (isSide(surf.patches()[pI].name(), b)) { inB[pI] = 1; anyB = true; }
     }
-    if (ia < 0 || ib < 0 || searchRadius <= 0) return gap;
+    if (!anyA || !anyB || searchRadius <= 0) return gap;
 
     const pointField& pts = surf.points();
 
     // one grid per side, cell size = search radius (at least the mean
     // triangle size, so big triangles do not land in thousands of cells)
-    auto build = [&](const label region)
+    auto build = [&](const std::vector<char>& in)
     {
         scalar meanEdge = 0;
         label n = 0;
         forAll(surf, tI)
         {
-            if (surf[tI].region() != region) continue;
+            if (surf[tI].region() < 0 || !in[surf[tI].region()]) continue;
             meanEdge += mag(pts[surf[tI][1]] - pts[surf[tI][0]]);
             ++n;
         }
@@ -192,7 +205,7 @@ scalarField gapFill::triangleGaps
         g.h = max(searchRadius, n ? meanEdge/n : searchRadius);
         forAll(surf, tI)
         {
-            if (surf[tI].region() != region) continue;
+            if (surf[tI].region() < 0 || !in[surf[tI].region()]) continue;
             point lo = pts[surf[tI][0]], hi = lo;
             for (label k = 1; k < 3; ++k)
             {
@@ -206,11 +219,11 @@ scalarField gapFill::triangleGaps
         }
         return g;
     };
-    const triGrid gridA = build(ia), gridB = build(ib);
+    const triGrid gridA = build(inA), gridB = build(inB);
 
     std::vector<label> todo;
     forAll(surf, tI)
-        if (surf[tI].region() == ia || surf[tI].region() == ib) todo.push_back(tI);
+        if (surf[tI].region() >= 0 && (inA[surf[tI].region()] || inB[surf[tI].region()])) todo.push_back(tI);
 
     # ifdef USE_OMP
     # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64)
@@ -218,7 +231,7 @@ scalarField gapFill::triangleGaps
     for (size_t n = 0; n < todo.size(); ++n)
     {
         const label tI = todo[n];
-        const triGrid& g = surf[tI].region() == ia ? gridB : gridA;
+        const triGrid& g = inA[surf[tI].region()] ? gridB : gridA;
         const point c =
             (pts[surf[tI][0]] + pts[surf[tI][1]] + pts[surf[tI][2]])/3;
         scalar best = sqr(searchRadius);

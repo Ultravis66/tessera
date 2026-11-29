@@ -254,10 +254,25 @@ void repairCutMesh
         if( rs.minVolumeFraction <= 0 || !cellRef || VV[c] <= 0 || c >= label(cellRef->size()) ) return 0;
         return rs.minVolumeFraction*(*cellRef)[c]/VV[c];
     };
+    // checkMesh's open cell: the faces' area vectors do not sum to nothing.
+    // Every edge of such a cell can still be shared by two of its faces: a
+    // small face folded over between two cells does it (propeller with
+    // layers of the legacy family, 2026-11-28). The repair did not count
+    // it, so it never merged the two cells, which removes the folded face.
+    auto cellOpen = [&](const label c) -> bool
+    {
+        vector sum = Zero; scalar sumMag = 0;
+        for( const auto& x : cf[c] )
+        {
+            sum += x.second ? fA[x.first] : vector(-fA[x.first]);
+            sumMag += mag(fA[x.first]);
+        }
+        return sumMag > VSMALL && mag(sum) > 1e-6*sumMag;
+    };
     auto cellScore = [&](const label c) -> scalar
     {
         // (checkMesh rejects a cell with fewer than four faces)
-        if( VV[c] <= 0 || cf[c].size() < 4 ) return INVALID;
+        if( VV[c] <= 0 || cf[c].size() < 4 || cellOpen(c) ) return INVALID;
         scalar s = max(aspectScore(cf[c], VV[c]), min(smallScore(c), 0.5*INVALID));
         for( const auto& x : cf[c] ) s = max(s, faceScore(x.first));
         return s;
@@ -271,9 +286,14 @@ void repairCutMesh
     // the topology (a round of point moves keeps them up to date itself)
     bool rebuild = true;
     std::vector<std::vector<label>> pFaces;
+    // where the rounds' time goes (printed when the repair took a while)
+    scalar tLists = 0, tGeometry = 0, tScores = 0, tChanges = 0, tApply = 0;
+    label fewestFailing = labelMax, sinceFewer = 0;
+    auto wall = []() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     for( label round = 0; round < hardRounds && mode != 2; ++round )
     {
-        unresolved.clear();
+        scalar tick = wall();
+        auto lap = [&](scalar& sum) { const scalar now = wall(); sum += now - tick; tick = now; };
         const label nF = nf.size();
         if( rebuild )
         {
@@ -285,6 +305,7 @@ void repairCutMesh
                 cf[nfOwn[f]].push_back({f, true});
                 if( !nfBoundary[f] ) cf[nfNei[f]].push_back({f, false});
             }
+            lap(tLists);
             fA.resize(nF); fC.resize(nF);
             # ifdef USE_OMP
             # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static)
@@ -295,9 +316,11 @@ void repairCutMesh
             # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static)
             # endif
             for( label c = 0; c < nCells; ++c ) cellGeom(cf[c], CC[c], VV[c]);
+            lap(tGeometry);
             pFaces.resize(P.size());
             for( size_t v = 0; v < P.size(); ++v ) pFaces[v].clear();
             for( label f = 0; f < nF; ++f ) for( const label v : nf[f] ) pFaces[v].push_back(f);
+            lap(tLists);
         }
 
         std::vector<std::pair<scalar, label>> bad;
@@ -322,7 +345,7 @@ void repairCutMesh
             {
                 if( frozenByTag && frozenCell(c) ) continue;
                 // (a cell of fewer than four faces is no cell, whatever its volume: checkMesh calls it illegal)
-                if( VV[c] <= 0 || cf[c].size() < 4 ) mine.push_back({2*INVALID, -1 - c});
+                if( VV[c] <= 0 || cf[c].size() < 4 || cellOpen(c) ) mine.push_back({2*INVALID, -1 - c});
                 else
                 {
                     const scalar a = max(aspectScore(cf[c], VV[c]), min(smallScore(c), 0.5*INVALID));
@@ -334,6 +357,7 @@ void repairCutMesh
             # endif
             bad.insert(bad.end(), mine.begin(), mine.end());
         }
+        lap(tScores);
         // (sorted below by score, then label: the same order at any thread count)
         if( probeBad && !bad.empty() )
         {
@@ -362,6 +386,19 @@ void repairCutMesh
                 if( skew > 4 || angle >= 90 ) ++nFail;
             }
             if( !nFail ) break;
+            // Beyond the rounds asked for, the repair goes on only for
+            // faces checkMesh would reject. Where their number has not come
+            // down for ten rounds it will not: what is left is not the
+            // repair's to mend (cells turned inside out by a layer split on
+            // a poor surface, propeller 2026-11-28: 103 rounds of 3.5 s, on
+            // a part of the mesh and again on the whole, changed nothing).
+            if( nFail < fewestFailing ) { fewestFailing = nFail; sinceFewer = 0; }
+            else if( ++sinceFewer >= 10 )
+            {
+                Info<< "Repair: " << nFail << " faces or cells that checkMesh rejects have not become fewer in ten rounds"
+                    << " (round " << round + 1 << "); the repair stops there" << endl;
+                break;
+            }
         }
         st.rounds = round + 1;
         std::sort(bad.rbegin(), bad.rend());
@@ -461,7 +498,7 @@ void repairCutMesh
             for( const label f : fs ) r.add(faceScore(f), INVALID);
             for( const label c : cells )
             {
-                if( VV[c] <= 0 || cf[c].size() < 4 ) ++r.nInv;
+                if( VV[c] <= 0 || cf[c].size() < 4 || cellOpen(c) ) ++r.nInv;
                 else r.add(max(aspectScore(cf[c], VV[c]), min(smallScore(c), 0.5*INVALID)), INVALID);
             }
             return r;
@@ -649,8 +686,12 @@ void repairCutMesh
             }
             const point C = mag(vol) > VSMALL ? point(sumVC/vol) : est;
             rscore r;
+            // (an open cell stays one unless the merge takes the folded face away)
+            vector sumOut = Zero; scalar sumOutMag = 0;
+            for( const vface& x : V ) { sumOut += x.A; sumOutMag += mag(x.A); }
+            const bool openAfter = sumOutMag > VSMALL && mag(sumOut) > 1e-6*sumOutMag;
             // a cell needs four faces (combining can leave fewer)
-            if( vol <= 0 || V.size() < 4 ) ++r.nInv;
+            if( vol <= 0 || V.size() < 4 || openAfter ) ++r.nInv;
             else
             {
                 const scalar mn = min(sm.x(), min(sm.y(), sm.z())), mxc = max(sm.x(), max(sm.y(), sm.z()));
@@ -976,7 +1017,14 @@ void repairCutMesh
             // cells came out at 1e-7 of their neighbour's volume (3.8e-18 m3),
             // which passes checkMesh and wrecks a time-marched solve. Under a
             // hundredth of the cell it is taken from, the split is refused.
-            if( Vp < 0.01*VV[c] ) { r.nInv = 1000000; return r; }
+            // (Down to a thousandth where the face fails checkMesh's skewness
+            // as it stands, above 4: a cell the size of a first layer cell is
+            // the lesser evil then. Propeller with layers of the legacy
+            // family, 2026-11-28: one wall face at 4.1 to 5.3 was all that
+            // stood between the mesh and a pass.)
+            scalar skewNow = 0;
+            boundaryScore(f, fA[f], CC[c], &skewNow);
+            if( Vp < (skewNow > 4 ? 0.001 : 0.01)*VV[c] ) { r.nInv = 1000000; return r; }
             auto aspect = [&](const vector& a, const scalar V)
             {
                 const scalar mn = min(a.x(), min(a.y(), a.z())), mxc = max(a.x(), max(a.y(), a.z()));
@@ -1187,6 +1235,8 @@ void repairCutMesh
                     << ", pieces not in one plane " << dbgPlane << ", no other piece " << dbgNone << endl;
         }
 
+        // (kept from the last round that looked for changes, for the report)
+        unresolved.clear();
         for( const auto& b : bad )
         {
             std::vector<label> I;
@@ -1594,6 +1644,7 @@ void repairCutMesh
             }
             ++changes;
         }
+        lap(tChanges);
         if( !changes ) break;
         rebuild = false;
         // pyramid splits: a new point, a new cell and its side triangles
@@ -1656,7 +1707,12 @@ void repairCutMesh
                 for( label c = 0; c < nCells; ++c ) if( into[c] != c || dropCell[c] ) (*cellTag)[c] = -1;
             st.isolated += remapCells(nf, nfOwn, nfNei, nfBoundary, nCells, newId, n, nfPatch, nfPatch ? &cellPatch : nullptr, cellRef, faceTag, cellTag);
         }
+        lap(tApply);
     }
+    if( tLists + tGeometry + tScores + tChanges + tApply > 5 )
+        Info<< "Repair: time over " << st.rounds << " rounds on " << nCells << " cells: lists of faces per cell and point "
+            << tLists << " s, geometry " << tGeometry << " s, scores " << tScores << " s, choosing changes " << tChanges
+            << " s, applying them " << tApply << " s" << endl;
 
     for( const std::string& u : unresolved ) Info<< "Repair: unresolved " << u.c_str() << endl;
     if( mode == 1 ) return;

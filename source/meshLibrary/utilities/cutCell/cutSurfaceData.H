@@ -560,11 +560,47 @@ void cutCellMesher::cutSurfaceData(surfaceData& surface, gridData& grid)
     // Flat patches that are neither layered nor walls (periodic sides,
     // inlets, outlets) are not walls to keep clear of. Two parts of the same
     // patch that face each other are not seen.
+    // Such an open boundary has the flow on one side of its plane only. A
+    // flat patch with flow on both sides of its plane (by the octree's
+    // inside cells) lies inside the domain, whatever its type says: a
+    // surface read from an STL file has no patch types, and a flat blade
+    // tip under a casing was taken for an open boundary there; the
+    // casing's layers then filled the gap and the tip was not in the mesh.
+    // Such a patch is looked at when gaps are found (gapFacing); for the
+    // layer columns it stays what its type says (gapPartner), as before.
     surface.gapKappa =
         (offsetLayers && layerGapShare_ > 0 && layerGapShare_ < 1) ? layerGapShare_/(1 - layerGapShare_) : 0;
     boolList& gapPartner = surface.gapPartner; gapPartner = boolList(surf.patches().size(), true);
     forAll(gapPartner, r)
         if( flatRegion[r] && !layeredRegion[r] && surf.patches()[r].geometricType() != "wall" ) gapPartner[r] = false;
+    // gapFacing: the patches looked at when the walls that face each other across a gap are found:
+    // the gap partners, and the flat patches left out above that have flow on both sides of their plane
+    boolList& gapFacing = surface.gapFacing; gapFacing = gapPartner;
+    {
+        std::vector<label> open;
+        forAll(gapPartner, r)
+            if( r < nSurfPatches && !gapPartner[r] ) open.push_back(r);
+        if( !open.empty() )
+        {
+            std::vector<char> above(open.size(), 0), below(open.size(), 0);
+            const boundBox& rb = octree_.rootBox();
+            const label nLeaves = octree_.numberOfLeaves();
+            for( label l = 0; l < nLeaves; ++l )
+            {
+                const meshOctreeCubeBasic& leaf = octree_.returnLeaf(l);
+                if( !(leaf.cubeType() & meshOctreeCubeBasic::INSIDE) ) continue;
+                const point c = leaf.centre(rb);
+                const scalar h = leaf.size(rb);
+                for( size_t k = 0; k < open.size(); ++k )
+                {
+                    const scalar d = (c - flatPoint[open[k]]) & flatNormal[open[k]];
+                    if( d > h ) above[k] = 1; else if( d < -h ) below[k] = 1;
+                }
+            }
+            for( size_t k = 0; k < open.size(); ++k )
+                if( above[k] && below[k] ) gapFacing[open[k]] = true;
+        }
+    }
     surface.keepClear.assign(nSurfPatches, boolList(surf.patches().size(), false));
     surface.hasKeepClear.assign(nSurfPatches, 0);
     // (the knife edges and the concave edges, surfaceData in cutCellStages.H,

@@ -1,0 +1,76 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+
+surfaceFile     "constant/geometry.fms";
+maxCellSize     0.25;
+localRefinement
+{
+    wing_upper
+    {
+        cellSize                0.015625;
+        refinementThickness     0.03;
+    }
+    wing_lower
+    {
+        cellSize                0.015625;
+        refinementThickness     0.03;
+    }
+}
+
+objectRefinements
+{
+    nose
+    {
+        type                    box;
+        cellSize                0.0078125;
+        centre                  ( 0.05 0.03 0.1 );
+        lengthX                 0.16;
+        lengthY                 0.24;
+        lengthZ                 0.4;
+    }
+    trailingEdge
+    {
+        type                    box;
+        cellSize                0.00390625;
+        centre                  ( 0.9927010515561778 -0.1043798257200491 0.1 );
+        lengthX                 0.08;
+        lengthY                 0.05;
+        lengthZ                 0.4;
+    }
+}
+
+boundaryLayers
+{
+    boundaryLayerArchitecture legacyEnhanced;
+    patchBoundaryLayers
+    {
+        wing_upper
+        {
+            nLayers                 5;
+            thicknessRatio          1.3;
+            maxFirstLayerThickness  0.003125;
+        }
+        wing_lower
+        {
+            nLayers                 5;
+            thicknessRatio          1.3;
+            maxFirstLayerThickness  0.003125;
+        }
+    }
+    layerCellRows           3;
+}
+
+cutCell
+{
+    enabled                 true;
+    splitAtPatchJunctions   true;
+    cutThinParts            true;
+    recoverSharpEdges       true;
+}
+

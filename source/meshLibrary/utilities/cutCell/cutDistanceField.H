@@ -31,7 +31,7 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
     const auto& triFlip = surface.triFlip; const auto& triComp = surface.triComp;
     const auto& compClosed = surface.compClosed; const auto& clipTri = surface.clipTri;
     const auto& fn = surface.fn; const auto& layeredRegion = surface.layeredRegion;
-    const auto& thick = surface.thick; const auto& gapPartner = surface.gapPartner;
+    const auto& thick = surface.thick; const auto& gapPartner = surface.gapFacing;      // (for finding the gaps)
     const faceListPMG& faces = grid.faces;
     const label nPoints = grid.nPoints;
     const label nFaces = grid.nFaces;
@@ -571,6 +571,93 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
             }
         }
         keLimit = nLimiting > 0;
+        // ---- seams: a layered wall's open rim that ends on another layered wall. Two surfaces that
+        // meet without sharing points (a blade standing on a hub whose triangles do not match the
+        // blade's: Rotor 37) have no edge of the triangulation between them, so the loop above does
+        // not see their corner, and the layers' outer edge cuts it off as it did before concave edges
+        // were followed (that blade's root: the wall up to 1.4 layer thicknesses off the surface, two
+        // thirds of all such area on that mesh). An open edge with another layered wall within reach
+        // of its middle, the two walls turned towards each other, is a concave edge like the others.
+        // Where two rims run along each other (the hub's hole under the blade and the blade's own
+        // rim), the one with the shorter edges is taken: it follows the corner more closely.
+        label nSeamEdges = 0;
+        if( layerConcaveEdges_ && layerSeamReach_ > 0 )
+        {
+            // the edges with one layered triangle; of those, the ones no other triangle uses
+            std::unordered_map<unsigned long long, label> uses;
+            for( const auto& kv : firstTri ) if( kv.second >= 0 ) uses.emplace(kv.first, 0);
+            if( !uses.empty() )
+                for( label t = 0; t < nTri; ++t )
+                    for( label k = 0; k < 3; ++k )
+                    {
+                        const auto it = uses.find(edgeKey(surf[t][k], surf[t][(k + 1) % 3]));
+                        if( it != uses.end() ) ++it->second;
+                    }
+            struct seamEdge { label a, b; scalar len, h, thick; vector n1, n2; };
+            std::vector<seamEdge> cand;
+            boolList mask(layeredRegion);
+            for( label t = 0; t < nTri && !uses.empty(); ++t )
+            {
+                const label A = surf[t].region();
+                if( A < 0 || A >= nSurfPatches || !layeredRegion[A] || mag(fn[t]) < VSMALL ) continue;
+                for( label k = 0; k < 3; ++k )
+                {
+                    const label a = surf[t][k], b = surf[t][(k + 1) % 3];
+                    const auto it = uses.find(edgeKey(a, b));
+                    if( it == uses.end() || it->second != 1 ) continue;
+                    vector tng = sp[b] - sp[a];
+                    const scalar len = mag(tng);
+                    if( len < VSMALL ) continue;
+                    tng /= len;
+                    const point m = 0.5*(sp[a] + sp[b]);
+                    const label leaf = octree_.findLeafContainingVertex(m);
+                    if( leaf < 0 ) continue;
+                    const scalar h = octree_.returnLeaf(leaf).size(octree_.rootBox());
+                    point q; scalar d2; label t2, B;
+                    mask[A] = false;
+                    octree_.findNearestSurfacePointWithin(q, d2, t2, B, m, layerSeamReach_*min(thick[A], h), &mask);
+                    mask[A] = true;
+                    if( B < 0 || t2 < 0 || t2 >= nTri || mag(fn[t2]) < VSMALL ) continue;
+                    const vector n1 = fn[t]/mag(fn[t]), n2 = fn[t2]/mag(fn[t2]);
+                    if( (n1 & n2) > cosConcave ) continue;
+                    // concave: this wall rises on the flow side of the other
+                    vector s1 = (sp[surf[t][0]] + sp[surf[t][1]] + sp[surf[t][2]])/3.0 - sp[a];
+                    s1 -= (s1 & tng)*tng;
+                    if( mag(s1) < VSMALL || (n2 & s1) < 0.17*mag(s1) ) continue;
+                    seamEdge c;
+                    c.a = a; c.b = b; c.len = len; c.h = h; c.thick = max(thick[A], thick[B]); c.n1 = n1; c.n2 = n2;
+                    cand.push_back(c);
+                }
+            }
+            std::sort(cand.begin(), cand.end(), [](const seamEdge& x, const seamEdge& y)
+            { return x.len < y.len || (x.len == y.len && (x.a < y.a || (x.a == y.a && x.b < y.b))); });
+            for( const seamEdge& c : cand )
+            {
+                vector tng = sp[c.b] - sp[c.a];
+                tng /= c.len;
+                const point m = 0.5*(sp[c.a] + sp[c.b]);
+                // not along a concave edge already there (the other wall's rim, or an edge the walls share)
+                bool dup = false;
+                for( size_t e = 0; e < ceA.size() && !dup; ++e )
+                {
+                    const vector ab = ceB[e] - ceA[e];
+                    const scalar l2 = ab & ab;
+                    if( l2 < VSMALL ) continue;
+                    const scalar u = max(scalar(0), min(scalar(1), ((m - ceA[e]) & ab)/l2));
+                    dup = mag(m - (ceA[e] + u*ab)) < ceThick[e] && mag(tng & ab) > 0.866*std::sqrt(l2);
+                }
+                if( dup ) continue;
+                vector mid = c.n1 - c.n2; mid -= (mid & tng)*tng;
+                vector out = c.n1 + c.n2; out -= (out & tng)*tng;
+                if( mag(mid) < 1e-6 || mag(out) < 1e-6 ) continue;
+                ceA.push_back(sp[c.a]); ceB.push_back(sp[c.b]);
+                ceVa.push_back(c.a); ceVb.push_back(c.b);
+                ceMid.push_back(mid/mag(mid)); ceOut.push_back(out/mag(out));
+                ceH.push_back(c.h);
+                ceThick.push_back(c.thick);
+                ++nSeamEdges;
+            }
+        }
         // the concave edges: lines (edges that share an end and continue each other), and a grid to find them by
         if( !ceA.empty() )
         {
@@ -606,7 +693,11 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
                             ceGrid[surface.keKey(i, j, k)].push_back(e);
             }
             Info<< "Offset layers: " << nE << " sharp concave edges between layered walls (their walls turn by "
-                << layerConcaveAngleDeg_ << " degrees or more): the layers follow them into the corner" << endl;
+                << layerConcaveAngleDeg_ << " degrees or more): the layers follow them into the corner";
+            if( nSeamEdges > 0 )
+                Info<< "; " << nSeamEdges << " of them are seams, where the open rim of one wall ends on another wall"
+                    << " that shares no points with it";
+            Info<< endl;
         }
         // the edges joined into lines
         {

@@ -251,9 +251,20 @@ BASE_MESH = {
 }
 
 
-def mesh(h, layers=False):
+def mesh(h, layers=False, edges=False):
     """Cells of h in the passage, h/4 on the blades, h/8 on the blade tip, h/2 on hub and casing, h/16 along the
-    sharp blade edges. h = 4 mm is the working size of the earlier runs (r_m1, r_L1)."""
+    sharp blade edges. h = 4 mm is the working size of the earlier runs (r_m1, r_L1).
+    edges (2026-11-27, with layers): the settings that keep the mesh's wall on the blade's surface at its thin
+    edges, tip and root (measured with tools/summary/wall_standoff.py on the 4 mm mesh: wall points more than 0.1 mm
+    off the surface on 1.22 % of the blades' area in 710 spots without them, 0.21 % in 40 spots with them and the
+    seam at the blade root followed, mesher of the same day; cells removed by the final repair 1190 -> 9):
+      * the blade tip gets layers too (the mesher's own advice: layers that end at the tip's rim roll over it, and
+        the repair removed 1100 cells there);
+      * the layers of tip and casing take 0.14 of the gap each instead of a third, so the two grid cells between
+        them stay 0.125 mm (a third each needs 0.0625 mm cells there: 2.87 instead of 1.30 million cells);
+      * the layers thin towards sharp edges, to half a cell at the edge (knifeEdgeThickness 0.5): the leading edge
+        is 1.4 cells wide and the trailing edge 0.8, and layers 1.8 cells thick left 55 single cells there that the
+        repair removed (9 with the thinning)."""
     m = {'maxCellSize': h,
          'localRefinement': {'"blade_.*"': {'cellSize': h / 4, 'refinementThickness': h / 2},
                              'blade_tip': {'cellSize': h / 8},
@@ -264,6 +275,10 @@ def mesh(h, layers=False):
         lay = {'nLayers': 5, 'thicknessRatio': 1.3, 'maxFirstLayerThickness': 5e-5}
         m['boundaryLayers'] = {'boundaryLayerArchitecture': 'offsetLayers',
                                'patchBoundaryLayers': {'"blade_[1-4]"': dict(lay), 'hub': dict(lay), 'shroud': dict(lay)}}
+        if edges:
+            m['boundaryLayers']['patchBoundaryLayers'] = {'"blade_.*"': dict(lay), 'hub': dict(lay), 'shroud': dict(lay)}
+            m['boundaryLayers']['maxGapFraction'] = 0.14
+            m['boundaryLayers']['knifeEdgeThickness'] = 0.5
     return m
 
 
@@ -365,8 +380,8 @@ def stages(pressures=BACK_PRESSURES):
     return out
 
 
-def variant(name, h, layers, note, cores=16, **kw):
-    v = {'name': name, 'mesh': mesh(h, layers), 'stages': stages(), 'cores': cores, 'meshMinutes': 90,
+def variant(name, h, layers, note, cores=16, edges=False, **kw):
+    v = {'name': name, 'mesh': mesh(h, layers, edges), 'stages': stages(), 'cores': cores, 'meshMinutes': 90,
          'solveMinutes': 240, 'setup': {'run.iterations': 400, 'run.writeEvery': 400}, 'note': note}
     v.update(kw)
     return v
@@ -387,6 +402,13 @@ VARIANTS = [
     variant('layers_choke', 0.004, True, 'as layers (the sizes of the earlier mesh r_L1), but only the speed ramp and the points at 100 and 110 kPa',
             stages=stages((100e3, 110e3)), verdict=False,
             verdictReason='a diagnosis: the choking flow on the finer mesh, against layers_coarse_choke'),
+    # 2026-11-27: the 4 mm mesh with the wall kept on the blade's surface at tip, root and thin edges (see mesh()):
+    # first the two choked points, against layers_choke (20.97 kg/s, +0.2 %); then the whole line
+    variant('layers_edges_choke', 0.004, True, 'as layers_choke with layers on the blade tip (0.14 of the gap each), thinning towards sharp edges, and the blade-root seam followed',
+            edges=True, stages=stages((100e3, 110e3)), verdict=False,
+            verdictReason='a diagnosis: the choking flow on the mesh with the wall kept on the surface, against layers_choke'),
+    variant('layers_edges', 0.004, True, 'as layers with layers on the blade tip (0.14 of the gap each), thinning towards sharp edges, and the blade-root seam followed',
+            edges=True),
 ]
 
 # ------------------------------------------------------------------ results --

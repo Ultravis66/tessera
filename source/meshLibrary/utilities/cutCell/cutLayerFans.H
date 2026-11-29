@@ -905,6 +905,15 @@ void cutCellMesher::cutLayerFans(const surfaceData& surface, cutMeshData& cutMes
             struct crossing { label a, b; scalar t; point x, foot; label line; };
             std::vector<crossing> found;
             std::unordered_map<unsigned long long, char> seen;
+            // CFMESH_LAYER_DEBUG: <file>.ridge, every outer-edge edge looked at and what became of it
+            std::ofstream ridgeDbg;
+            if( getenv("CFMESH_LAYER_DEBUG") ) ridgeDbg.open((std::string(getenv("CFMESH_LAYER_DEBUG")) + ".ridge").c_str());
+            auto ridgeNote = [&](const label a, const label b, const char* what)
+            {
+                if( !ridgeDbg.is_open() ) return;
+                ridgeDbg << a << ' ' << b << ' ' << P[a].x() << ' ' << P[a].y() << ' ' << P[a].z() << ' '
+                         << P[b].x() << ' ' << P[b].y() << ' ' << P[b].z() << ' ' << what << "\n";
+            };
             for( label f = 0; f < nF; ++f )
             {
                 if( !capFace[f] ) continue;
@@ -916,22 +925,23 @@ void cutCellMesher::cutLayerFans(const surfaceData& surface, cutMeshData& cutMes
                     if( !seen.emplace(edgeKey(a, b), 1).second ) continue;
                     point Em;
                     const label e = ridgeNear(0.5*(P[a] + P[b]), Em);
-                    if( e < 0 ) continue;
+                    if( e < 0 ) { ridgeNote(a, b, "noEdge"); continue; }
                     vector t = ceB[e] - ceA[e];
                     t /= max(mag(t), VSMALL);
                     const vector ra = (P[a] - ceA[e]) - ((P[a] - ceA[e]) & t)*t;
                     const vector rb = (P[b] - ceA[e]) - ((P[b] - ceA[e]) & t)*t;
                     const scalar ga = ra & ceMid[e], gb = rb & ceMid[e];
-                    if( ga*gb >= 0 ) continue;
+                    if( ga*gb >= 0 ) { ridgeNote(a, b, "sameSide"); continue; }
                     crossing c;
                     c.a = a; c.b = b; c.t = ga/(ga - gb);
                     c.x = P[a] + c.t*(P[b] - P[a]);
                     const label e2 = ridgeNear(c.x, c.foot);
-                    if( e2 < 0 || !overRidge(c.x, e2, c.foot) ) continue;
-                    if( nearKnife(c.foot, 2.5*ceThick[e2] + ceH[e2]) ) continue;
+                    if( e2 < 0 || !overRidge(c.x, e2, c.foot) ) { ridgeNote(a, b, e2 < 0 ? "noEdgeAtCrossing" : "notOverRidge"); continue; }
+                    if( nearKnife(c.foot, 2.5*ceThick[e2] + ceH[e2]) ) { ridgeNote(a, b, "nearKnife"); continue; }
                     // both ends in the corner as well (not a face that passes the edge's line behind a wall)
-                    if( (ra & ceOut[e]) <= 0 || (rb & ceOut[e]) <= 0 ) continue;
+                    if( (ra & ceOut[e]) <= 0 || (rb & ceOut[e]) <= 0 ) { ridgeNote(a, b, "endBehindWall"); continue; }
                     c.line = ceLine[e2];
+                    ridgeNote(a, b, "crossing");
                     found.push_back(c);
                 }
             }

@@ -164,6 +164,20 @@ class refineBoundaryLayers
         // the stored ceiling.
         Map<label> qualityMaxLayersAtFace_;
 
+        //- the cells for which the split was rejected (a cell that came
+        //- out not closed), for a new attempt that leaves the layer cells
+        //- next to them whole
+        labelLongList closureRejectCells_;
+
+        //- the layer cells (by boundary face) of which a child would be
+        //- turned inside out: the split was given up for them
+        Map<label> childrenTurnFaces_;
+
+        //- whether the split is given up for layer cells of which a child
+        //- would be turned inside out (off unless the caller, who then
+        //- makes the split again with those cells whole, switches it on)
+        bool checkChildren_;
+
         //- boundary faces with forced max-layer caps (bfI -> maxLayers).
         //- Applied in analyseLayers() after all global/patch layer-count
         //- logic so it always wins. Multiple calls only lower caps.
@@ -254,6 +268,12 @@ class refineBoundaryLayers
 
         //- generate new points on edges, faces and in cells
         void generateNewVertices();
+
+        //- After the new points are made: the layer cells of which a child
+        //- would be turned inside out (their hairs lean across each other,
+        //- or carry different thicknesses) are named to stay whole.
+        //- Returns their number.
+        label keepWholeWhereChildrenTurn();
 
         //- refine a given face and return the new faces
         //- generates new points at cross-split faces
@@ -538,6 +558,28 @@ public:
         (
             const Map<label>& caps
         );
+
+        //- no more than this number of layers on a patch (the patch's own
+        //- name; a patch that asks for fewer keeps its number)
+        void limitNumberOfLayersForPatch(const word& patchName, const label nLayers);
+
+        //- give the split up where a child would be turned inside out
+        inline void setCheckChildren(const bool check)
+        {
+            checkChildren_ = check;
+        }
+
+        //- the layer cells of which a child would be turned inside out
+        inline const Map<label>& childrenTurnFaces() const
+        {
+            return childrenTurnFaces_;
+        }
+
+        //- the cells for which the split was rejected
+        inline const labelLongList& closureRejectCells() const
+        {
+            return closureRejectCells_;
+        }
 
         inline const Map<label>& qualityMaxLayersAtFaces() const
         {

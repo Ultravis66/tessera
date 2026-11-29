@@ -1306,38 +1306,44 @@ void refineBoundaryLayers::refineCornerHexCell::generateNewPoints()
 
     for(label i=1;i<nLayersI_;++i)
     {
+        const scalar uLen = seDirI.mag(points);
         const scalar u
         (
-            Foam::mag
-            (
-                points[ptsAtEdge(splitEdgeInDirection_[0], i)] -
-                points[seDirI.start()]
-            ) /
-            seDirI.mag(points)
+            uLen > VSMALL
+            ? Foam::mag
+              (
+                  points[ptsAtEdge(splitEdgeInDirection_[0], i)] -
+                  points[seDirI.start()]
+              )/uLen
+            : scalar(i)/scalar(nLayersI_)
         );
 
         for(label j=1;j<nLayersJ_;++j)
         {
+            const scalar vLen = seDirJ.mag(points);
             const scalar v
             (
-                Foam::mag
-                (
-                    points[ptsAtEdge(splitEdgeInDirection_[1], j)] -
-                    points[seDirJ.start()]
-                ) /
-                seDirJ.mag(points)
+                vLen > VSMALL
+                ? Foam::mag
+                  (
+                      points[ptsAtEdge(splitEdgeInDirection_[1], j)] -
+                      points[seDirJ.start()]
+                  )/vLen
+                : scalar(j)/scalar(nLayersJ_)
             );
 
             for(label k=1;k<nLayersK_;++k)
             {
+                const scalar wLen = seDirK.mag(points);
                 const scalar w
                 (
-                    Foam::mag
-                    (
-                        points[ptsAtEdge(splitEdgeInDirection_[2], k)] -
-                        points[seDirK.start()]
-                    ) /
-                    seDirK.mag(points)
+                    wLen > VSMALL
+                    ? Foam::mag
+                      (
+                          points[ptsAtEdge(splitEdgeInDirection_[2], k)] -
+                          points[seDirK.start()]
+                      )/wLen
+                    : scalar(k)/scalar(nLayersK_)
                 );
 
                 # ifdef DEBUGLayer
@@ -8232,6 +8238,7 @@ void refineBoundaryLayers::generateNewCells()
         label nBadEdgesTotal = 0;
         label nBadFaceRefs = 0;
         label nDegenerateFaces = 0;
+        label nPinchedBefore = 0;
 
         forAll(cells, cellI)
         {
@@ -8294,10 +8301,32 @@ void refineBoundaryLayers::generateNewCells()
                 ++iter
             )
             {
+                // A cell the split leaves whole (type 0) keeps the edges it
+                // had. One that touches itself along an edge (four of its
+                // faces meet there: a cut cell pinched by a poor surface, as
+                // on the propeller) was like that before and is no fault of
+                // the split; the whole split used to be thrown away for it.
+                if
+                (
+                    iter->second == 4
+                 && cellI < label(refType.size())
+                 && refType[cellI] == 0
+                )
+                {
+                    ++nPinchedBefore;
+                    continue;
+                }
                 if( iter->second != 2 )
                 {
                     bad = true;
                     ++badEdgesThisCell;
+                    if( badCellIds.size() < 20 )
+                        Info << "REFINE_PRE_RELABEL_BAD_EDGE cell=" << cellI
+                             << " points=(" << iter->first.first << ' '
+                             << iter->first.second << ") uses="
+                             << iter->second << " at "
+                             << mesh_.points()[iter->first.first] << ' '
+                             << mesh_.points()[iter->first.second] << endl;
                 }
             }
 
@@ -8338,6 +8367,10 @@ void refineBoundaryLayers::generateNewCells()
             }
         }
 
+        if( nPinchedBefore > 0 )
+            Info << "Layer split: " << nPinchedBefore << " edges where a cell"
+                 << " that is not split touches itself (four faces at one"
+                 << " edge) are left as they were" << endl;
         Info << "REFINE_PRE_RELABEL_CLOSURE"
              << " cells=" << cells.size()
              << " badCells=" << badCellIds.size()
@@ -8353,6 +8386,7 @@ void refineBoundaryLayers::generateNewCells()
 
         if( badCellIds.size() > 0 )
         {
+            closureRejectCells_ = badCellIds;
             refinementValid_ = false;
 
             WarningIn

@@ -35,6 +35,7 @@ Description
 
 #include "cartesianMeshGeneratorHelpers.H"
 #include "gapFill.H"
+#include "cutCellMesher.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -54,7 +55,13 @@ void cartesianMeshGenerator::detectGapPoints
     // gapFill pairs always take part: in their gap the second patch gives up
     // its layers, the first keeps one layer sheet that refBoundaryLayers
     // splits so the total across the gap is cellsAcrossGap.
-    const List<gapFill::entry> fills = gapFill::read(meshDict_);
+    // With cut cells the grid supplies the cells across a gapFill gap (the cut-cell stage refines for
+    // it), so the layers do not have to give the gap up: each wall's sheet takes at most half its
+    // smallest wall edge there, as everywhere. Giving up meant sheets of zero height on both walls
+    // (Rotor 37's tip gap: 45 000 collapsed cells that the untangling could not open).
+    const List<gapFill::entry> fills =
+        cutCellMesher::enabled(meshDict_)
+      ? List<gapFill::entry>() : gapFill::read(meshDict_);
     const bool detectOn =
         bndL.found("detectGaps") && Switch(bndL.lookup("detectGaps"))
      && bndL.found("gapPatchPairs");
@@ -828,6 +835,102 @@ void cartesianMeshGenerator::generateBoundaryLayers()
         selectedBoundaryLayerArchitecture(meshDict_);
 
 
+    // Cut cells and boundaryLayers/nLayers (layers on EVERY patch): the flat
+    // patches on the domain's box that are not walls (inlets, outlets, far
+    // field, symmetry planes) get no layers. With them the layers of the box's
+    // sides meet in its edges and corners over cells cut exactly by the
+    // planes; the mesh came out with 2000 invalid cells and the mesher
+    // stopped with an arithmetic error after minutes (what-if runs,
+    // 2026-11-28). A patch named under patchBoundaryLayers keeps what it asks
+    // for; a patch whose type is not known (an STL without types) is left
+    // alone.
+    if
+    (
+        cutCellMesher::enabled(meshDict_)
+     && meshDict_.isDict("boundaryLayers")
+     && meshDict_.subDict("boundaryLayers").lookupOrDefault<label>("nLayers", 0) > 0
+    )
+    {
+        dictionary& blDict = meshDict_.subDict("boundaryLayers");
+        const fileName surfaceFile(meshDict_.lookup("surfaceFile"));
+        const bool typedSurface =
+            surfaceFile.ext() == "fms" || surfaceFile.ext() == "ftr";
+        const dictionary* renamed =
+            (
+                meshDict_.isDict("renameBoundary")
+             && meshDict_.subDict("renameBoundary").isDict("newPatchNames")
+            )
+          ? &meshDict_.subDict("renameBoundary").subDict("newPatchNames")
+          : NULL;
+        const PtrList<boundaryPatch>& patches = mesh_.boundaries();
+        const faceListPMG& faces = mesh_.faces();
+        const pointFieldPMG& pts = mesh_.points();
+        point lo(GREAT, GREAT, GREAT), hi(-GREAT, -GREAT, -GREAT);
+        forAll(patches, patchI)
+        {
+            const label start = patches[patchI].patchStart();
+            for(label fI=start;fI<start+patches[patchI].patchSize();++fI)
+                forAll(faces[fI], k)
+                {
+                    lo = min(lo, pts[faces[fI][k]]);
+                    hi = max(hi, pts[faces[fI][k]]);
+                }
+        }
+        const scalar tol = 1e-6*mag(hi - lo);
+        wordList dropped;
+        forAll(patches, patchI)
+        {
+            const word& name = patches[patchI].patchName();
+            if
+            (
+                blDict.isDict("patchBoundaryLayers")
+             && blDict.subDict("patchBoundaryLayers").found(name)
+            )
+                continue;
+            word type(patches[patchI].patchType());
+            bool known = typedSurface;
+            if( renamed && renamed->isDict(name) && renamed->subDict(name).found("type") )
+            {
+                type = word(renamed->subDict(name).lookup("type"));
+                known = true;
+            }
+            if( !known || type == "wall" || patches[patchI].patchSize() == 0 )
+                continue;
+            // all its points on one side of the domain's box
+            bool onSide = false;
+            for(direction d=0;d<3 && !onSide;++d)
+                for(label side=0;side<2 && !onSide;++side)
+                {
+                    const scalar at = side == 0 ? lo[d] : hi[d];
+                    bool all = true;
+                    const label start = patches[patchI].patchStart();
+                    for(label fI=start;fI<start+patches[patchI].patchSize() && all;++fI)
+                        forAll(faces[fI], k)
+                            if( mag(pts[faces[fI][k]][d] - at) > tol )
+                            {
+                                all = false;
+                                break;
+                            }
+                    onSide = all;
+                }
+            if( !onSide )
+                continue;
+            if( !blDict.isDict("patchBoundaryLayers") )
+                blDict.add("patchBoundaryLayers", dictionary());
+            dictionary none;
+            none.add("nLayers", label(0));
+            blDict.subDict("patchBoundaryLayers").add(name, none);
+            dropped.setSize(dropped.size() + 1);
+            dropped[dropped.size() - 1] = name;
+        }
+        if( dropped.size() )
+            Info<< "Boundary layers: nLayers asks for layers on every patch;"
+                << " with cut cells the flat patches on the domain's box that"
+                << " are not walls get none: " << dropped << ". Name a patch"
+                << " under patchBoundaryLayers to give it layers all the same."
+                << endl;
+    }
+
     //- Enhanced/CFMitch boundary-layer generation.
     //- Existing implementation below remains behaviorally unchanged.
     boundaryLayers bl(mesh_, meshDict_);
@@ -1197,6 +1300,20 @@ void cartesianMeshGenerator::generateBoundaryLayers()
 
     // Capture FINAL layerScale after all BL taper systems have acted.
     blLayerScale_ = bl.layerScale();
+
+    // layerCellRows: how far the sheet was taken down at every wall point
+    // (the ends of the layers, gaps, junctions), by the wall point's label
+    blLayerScaleAtWallPoint_.clear();
+    forAll(blScaleMeshPointForBp, bpI)
+    {
+        const label topMeshPt = blScaleMeshPointForBp[bpI];
+        if( topMeshPt < 0 || topMeshPt >= label(blNewLabelForVertex.size()) )
+            continue;
+        const label baseMeshPt = blNewLabelForVertex[topMeshPt];
+        if( baseMeshPt < 0 || bpI >= label(blLayerScale_.size()) )
+            continue;
+        blLayerScaleAtWallPoint_.insert(baseMeshPt, blLayerScale_[bpI]);
+    }
 
     // Neutral-edge classification now exists. Convert reduced, simple
     // BL/neutral points from boundary-point space into stable mesh-point

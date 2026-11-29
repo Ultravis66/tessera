@@ -396,6 +396,34 @@
     This applies to inlets, outlets, symmetry and far-field patches as well as walls, and layers
     there usually spoil the mesh. To put layers on walls only, leave this at 0 and give each
     wall its layers under patchBoundaryLayers, or list the other patches under excludedPatches.
+"/boundaryLayers layerCellRows":
+  type: label
+  default: 1
+  range: {min: 1}
+  tier: basic
+  tab: Boundary layers
+  label: Cell rows the layers may take
+  summary: Legacy enhanced and Constraint planner only - how many rows of cells at the wall the layer stack is taken from. 1 is the stack these methods always made, a part of the first cell. With 2, 3, ... the stack may be up to half of that many rows, and the cells of those rows are pressed together to make room.
+  use: Raise it when the layer report shows a stack much thinner than the one asked for (with these two methods it usually is). 2 or 3 is a good start; the number needed is about twice the stack asked for, counted in wall cells.
+  pros: A stack close to the one asked for without coarser wall cells; a smoother step from the last layer to the first cell outside.
+  cons: The cells of the rows behind the layers become flatter (never under half their thickness). Near sharp edges, junctions and gaps the stack stays as thin as before.
+  typical: 1 (as before), 2 to 4.
+  help: >
+    These methods make one sheet of cells on the wall and split it into the layers. The sheet is
+    at most half the shortest wall edge thick, because nothing behind the first row of cells
+    moves - on a cut-cell mesh a tenth to a fifth of a cell. With this setting the finished
+    sheet is made thicker before it is split - its inner side moves into the mesh along the
+    wall's normal and the points of the next rows move with it, less the farther they are and
+    not at all beyond the rows named. Where maxFirstLayerThickness, nLayers and thicknessRatio
+    are given the sheet stops at the stack they ask for; without maxFirstLayerThickness it
+    takes half of the rows. Every cell that a moved point belongs to is checked, and where one
+    would turn inside out or lose most of its volume the sheet is taken back there, down to
+    what it was. Points on flat boundaries (symmetry and periodic planes, inlets) move within
+    their plane; a point on any other boundary stays, and the sheet beside it stays thin.
+    Ignored by Legacy and by Offset layers (which build the stack asked for by themselves).
+    Measured with 3 rows and cut cells - airfoil stack 0.19 to 0.55 wall cells, rotated cube
+    0.43 to 1.2, propeller 0.77 to 2.4 mm; mesh check passed on all. One setting for all
+    walls; not in the 2D mesher.
 "/boundaryLayers thicknessRatio":
   range: {min: 1}
   summary: Growth ratio between neighbouring layers.
@@ -863,6 +891,20 @@
   help: >
     A right-angled step has 90 degrees between its walls' normals. Blunter corners are bridged
     by the columns' feet, which are evened out over the wall.
+"/boundaryLayers concaveSeamReach":
+  type: scalar
+  default: 0.3
+  tier: advanced
+  tab: Boundary layers
+  label: Concave seam reach
+  summary: Offset layers only, with followConcaveEdges - the open rim of a layered wall that ends on another layered wall without sharing its points (a blade standing on a hub whose triangles do not match the blade's) is followed as a concave edge when the other wall lies within this share of the layer thickness (or of the cell size there, if that is smaller) of the rim.
+  use: Leave at the default. 0 turns it off (only edges the two walls share are followed then).
+  pros: The layers reach into corners between surfaces that were made separately and never stitched together, as most assembled CAD exports are.
+  cons: A larger value can take a real narrow slot between an open rim and a wall for a seam.
+  typical: 0.3.
+  help: >
+    Without it the mesh's wall cuts such a corner off by up to 1.4 layer thicknesses (Rotor 37's
+    blade root - two thirds of all the wall area that stood off the surface on that mesh).
 "/boundaryLayers outerEdgeFacesByPoints":
   type: bool
   default: true

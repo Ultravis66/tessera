@@ -25,6 +25,7 @@ Description
 
 \*---------------------------------------------------------------------------*/
 
+#include <cstdlib>
 #include "scopeTimer.H"
 #include "diagnosticLog.H"
 #include "refineBoundaryLayers.H"
@@ -385,10 +386,15 @@ void refineBoundaryLayers::refineFace
                      << newVerticesForSplitEdge_[dir0Edges.second()] << endl;
                 # endif
 
+                // (a split edge of no length: a hair that ends a layer on the wall, its top on its base.
+                // The share along it is then the point's place in the row; dividing by the length stopped
+                // the mesher with a floating-point exception: a blade tip under a casing with cut cells)
+                const scalar len0 = splitEdges_[dir0Edges.second()].mag(points);
                 const scalar u
                 (
-                    Foam::mag(points[facePoints[i][0]] - v00) /
-                    splitEdges_[dir0Edges.second()].mag(points)
+                    len0 > VSMALL
+                  ? Foam::mag(points[facePoints[i][0]] - v00)/len0
+                  : scalar(i)/scalar(nLayersDir0)
                 );
 
                 # ifdef DEBUGLayer
@@ -400,10 +406,12 @@ void refineBoundaryLayers::refineFace
                      << newVerticesForSplitEdge_[dir1Edges.first()] << endl;
                 # endif
 
+                const scalar len1 = splitEdges_[dir1Edges.first()].mag(points);
                 const scalar v
                 (
-                    Foam::mag(points[facePoints[0][j]] - v00) /
-                    splitEdges_[dir1Edges.first()].mag(points)
+                    len1 > VSMALL
+                  ? Foam::mag(points[facePoints[0][j]] - v00)/len1
+                  : scalar(j)/scalar(nLayersDir1)
                 );
 
                 # ifdef DEBUGLayer
@@ -916,6 +924,20 @@ void refineBoundaryLayers::refineFace
 
                     f = compactFace;
                 }
+            }
+
+            // A child face left with two points or one after the repeats were dropped lies on a
+            // hair of no length (its source face has three points in one place: where two layers
+            // end on the wall at a corner). It has no area and is no face: it is left out. Rejecting
+            // it abandoned the split of the whole mesh (a blade on a hub under a casing, cut cells:
+            // one such face in 200 000 cells, the layers of every wall left as one cell).
+            if( f.size() < 3 )
+            {
+                static label nLineFaces = 0;
+                if( ++nLineFaces <= 20 )
+                    Info<< "Layer split: a child face of no area (" << f.size()
+                        << " points left) is left out" << endl;
+                continue;
             }
 
             // V3.9 hard invariant remains in force after canonicalization:

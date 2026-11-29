@@ -75,6 +75,9 @@ refineBoundaryLayers::refineBoundaryLayers(polyMeshGen& mesh)
     nLayersAtBndFace_(),
     cellToBaseBndFace_(),
     qualityMaxLayersAtFace_(),
+    closureRejectCells_(),
+    childrenTurnFaces_(),
+    checkChildren_(false),
     gapActionPoints_(),
     gapLoserPatchNames_(),
     gapRing1MaxLayers_(1),
@@ -343,6 +346,24 @@ void refineBoundaryLayers::activateSpecialMode()
     specialMode_ = true;
 }
 
+void refineBoundaryLayers::limitNumberOfLayersForPatch
+(
+    const word& patchName,
+    const label nLayers
+)
+{
+    const std::map<word, label>::iterator it =
+        numLayersForPatch_.find(patchName);
+    if( it != numLayersForPatch_.end() )
+    {
+        if( it->second > nLayers )
+            it->second = Foam::max(nLayers, label(1));
+    }
+    else if( globalNumLayers_ > nLayers )
+        numLayersForPatch_[patchName] = Foam::max(nLayers, label(1));
+}
+
+
 void refineBoundaryLayers::refineLayers()
 {
     // (see singleThreadedScope in threadBudget.H)
@@ -387,6 +408,18 @@ void refineBoundaryLayers::refineLayers()
     }
 
     generateNewVertices();
+
+    // A layer cell can be sound as a whole while the thin cells cut from it
+    // are turned inside out (propeller, Rotor 37: sliver cells with hairs
+    // of very different lengths). The split is given up here and made again
+    // by the caller, from the mesh as it was, with those cells left whole
+    // (planning it again in place left the tip-gap case with cells that
+    // were not closed).
+    if( checkChildren_ && keepWholeWhereChildrenTurn() > 0 )
+    {
+        refinementValid_ = false;
+        return;
+    }
 
     generateNewFaces();
 

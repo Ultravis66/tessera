@@ -148,3 +148,66 @@ meets the true wall. For this mesher that means one of:
 
 Whichever is done: run the regression, the edge-case suite (all six paths, row by row against the
 main line) and the layered regression cases before it is merged.
+
+## NASA Rotor 37 (2026-11-27): seams, and what the case's settings decide
+
+The user saw the wall standing off the blades in pictures of the validation mesh (1.17 million
+cells, 5 layers, first cell 0.05 mm, stack 0.45 mm, cells 1 mm on the blades, 0.5 mm on the tip
+and 0.25 mm along the blade edges). `joinFailedColumns` had halved it against the mesh of
+2026-11-22 (wall points off the surface on 2.5 % of the blades' area in 1106 spots, then 1.2 % in
+710), but it had not gone as on the propeller. Measured place by place
+(`wall_standoff.py <case> blade --tol 1e-4`, the off-surface faces sorted by where they lie and
+by what the builder and the final repair report next to them):
+
+| Place | Share of the off-surface area | What it is |
+|---|---|---|
+| blade root | 63 % | the corner between blade and hub cut off, the wall up to 0.6 mm (1.4 stacks) off |
+| tip rim | 21 % | the side layers roll over the rim onto the tip, which has no layers; 1100 cells removed by the final repair |
+| leading and trailing edge | 7 % | 56 single cells without layers, leaning over a small wall face, removed by the final repair |
+| where the blade meets the periodic planes, a few large faces | 9 % | not looked into |
+
+**The root is a seam.** Blade and hub are separate surfaces in the STL: the blade's bottom rim
+is open and lies on the hub (within 0.09 mm), the hub has a hole under the blade with other rim
+points; the two share 2 to 4 edges. The concave edges are collected from pairs of triangles
+that share an edge, so this corner was never seen (the log said 12 edges, 10 faces divided).
+Now an open edge of a layered wall with another layered wall within
+`boundaryLayers/concaveSeamReach` (0.3) of the layer thickness (or of the cell there, if
+smaller) of its middle, the walls turned towards each other by `concaveEdgeAngle` or more, is
+a concave edge like the others (cutDistanceField.H). Where two rims run along each other the
+shorter edges are taken first and an edge along one already there is left out. Rotor 37: 47
+seam edges, 304 faces divided, the root's off-surface area 116 -> 18 mm2. What is left of it
+lies at the seam's ends: within 2.5 stacks and a cell of the leading and trailing edge the
+corner is not followed (see above: the hairs of the two treatments cross), and where the blade
+passes through the periodic planes.
+
+**The tip and the thin edges are the case's settings**, and the log already said so:
+
+- *Layers on the tip.* With them the rim's 1100 removed cells are gone. Both walls of the gap
+  then have layers, each takes a third of it and two grid cells go between: 0.0625 mm cells
+  in the gap, 2.87 instead of 1.17 million cells. With `maxGapFraction 0.14` the grid cells
+  stay 0.125 mm (1.30 million); the layers in the narrowest part of the gap are then 0.05 mm
+  thick each.
+- *Thinning towards sharp edges* (`knifeEdgeThickness 0.5`). The leading edge is 1.4 cells
+  wide and the trailing edge 0.8; layers 1.8 cells thick have to fan out round them, their
+  cells lean, and the ones that lean most become single cells that the final repair removes (a
+  lump one stack tall in the flow just outside the edge). Thinned to half a cell at the edge:
+  removed cells away from the tip 55 -> 9, and nothing off the surface along the edges.
+- *Fans in blocks* (`knifeEdgeFansOblique`) on this mesh: 18 000 wedge columns are made, the
+  mesh then fails its quality check and goes into remeshing passes with face-tet failures. Not
+  usable here.
+
+| Rotor 37, 4 mm mesh | wall points off the surface | spots | removed cells | cells |
+|---|---|---|---|---|
+| as validated on 2026-11-27 | 1.22 % of the blades' area | 710 | 1190 | 1.165 million |
+| seams followed | 0.56 % | 606 | 1191 | 1.166 |
+| and layers on the tip (a third of the gap each) | 0.31 % | 112 | 145 | 2.875 |
+| and 0.14 of the gap each | 0.29 % | 76 | 55 | 1.301 |
+| and thinning towards sharp edges | 0.21 % | 40 | 9 | 1.297 |
+
+All five pass checkMesh (largest non-orthogonality 80.0, skewness 3.5). The validation case
+has these settings as the variants `layers_edges` and `layers_edges_choke`
+(tests/validation/cases/rotor37.py); the mesh validated so far is kept as it was.
+
+Not done: whether thinning should be on by default (it changes every layered mesh with a sharp
+convex edge; the propeller trial above found no gain there); the seam's ends; the periodic
+planes; seams whose walls turn away from each other (a convex seam would be a knife edge).

@@ -23,6 +23,15 @@ part. Items marked *experimental* are new in this release and may change; the gu
   refined where faces stay above the skewness target; the best pass is kept, a pass that repeats
   the same mesh ends the loop.
 - Gap fill: a set number of cells across a narrow gap between two patches.
+- Layers of Legacy enhanced and Constraint planner from more than one row of wall cells
+  (`boundaryLayers/layerCellRows`, 1 by default): the finished layer sheet is made thicker before
+  it is split, up to half of that many rows, with every touched cell checked. *experimental*
+- The layer split of those two methods leaves a layer cell whole where a cell cut from it would be
+  turned inside out, and is made again, in place of failing or leaving the layers unsplit.
+- Layer requests that cannot be met (far too many layers, a growth ratio of 3, a stack larger than
+  the domain, layers on every patch with cut cells) are cut back before meshing, with a message
+  that says what was asked and what is made; `tests/whatif` measures that they cost about the time
+  of a sensible request.
 - Cut cells (`cutCell { enabled true; }`): the cells crossed by the surface are clipped instead of
   snapped, with a repair stage that removes the faces checkMesh would reject; tiny cut cells are
   merged; wall parts thinner than a cell are refined by themselves; flat boundaries can be cut

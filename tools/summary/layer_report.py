@@ -168,8 +168,10 @@ def requested(case):
 def request_for(name, glob, per):
     r = dict(glob)
     for key, v in per.items():
+        # a regular-expression key is quoted in the meshDict ("blade_[1-4]"); the quotes are not part of it
+        pat = key.strip('"')
         try:
-            hit = key == name or re.fullmatch(key, name)
+            hit = pat == name or re.fullmatch(pat, name)
         except re.error:
             hit = False
         if hit:

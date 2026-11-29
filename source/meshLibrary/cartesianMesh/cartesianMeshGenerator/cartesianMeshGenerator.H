@@ -115,6 +115,27 @@ class cartesianMeshGenerator
 
         Map<label> blMacroTopForBaseMeshPoint_;
 
+        //- layerCellRows: the layer generator's scale of the sheet's
+        //- thickness, by the label of the wall point
+        Map<scalar> blLayerScaleAtWallPoint_;
+
+        //- layer split: the layer cells (by boundary face) that are left
+        //- whole because a cell cut from them had a negative volume, and
+        //- the number of times the split was made again for it
+        Map<label> blSplitKeepWhole_;
+        label blSplitAttempt_;
+
+        //- layer split: the cells left whole in the last split that was
+        //- valid, whether there was one, and whether that one is final
+        Map<label> blSplitLastValid_;
+        bool blSplitHadValid_;
+        bool blSplitNoMore_;
+        bool blSplitPlain_;
+
+        //- layer split: per patch name, the number of layers its sheet can
+        //- carry (layerCellRows)
+        std::map<word, label> blPatchLayerLimit_;
+
         //- BL/no-BL transition edge points (boundary-point indices)
         //- passed from boundaryLayers to post-BL mapper instances
         //- to exclude from generic nearest-surface projection

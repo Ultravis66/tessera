@@ -157,6 +157,7 @@ void cartesianMeshGenerator::generateBoundaryLayersSafely()
     const auto saved_blNeutralBaseMeshPoints_ = blNeutralBaseMeshPoints_;
     const auto saved_blNeutralBaseWallPatchAtMeshPoint_ = blNeutralBaseWallPatchAtMeshPoint_;
     const auto saved_blMacroTopForBaseMeshPoint_ = blMacroTopForBaseMeshPoint_;
+    const auto saved_blLayerScaleAtWallPoint_ = blLayerScaleAtWallPoint_;
     const auto saved_blNoBlEdgePoints_ = blNoBlEdgePoints_;
     const auto saved_blNoBlPointPatch_ = blNoBlPointPatch_;
     const auto saved_blNeutralEdgePoints_ = blNeutralEdgePoints_;
@@ -180,6 +181,7 @@ void cartesianMeshGenerator::generateBoundaryLayersSafely()
         blNeutralBaseMeshPoints_ = saved_blNeutralBaseMeshPoints_;
         blNeutralBaseWallPatchAtMeshPoint_ = saved_blNeutralBaseWallPatchAtMeshPoint_;
         blMacroTopForBaseMeshPoint_ = saved_blMacroTopForBaseMeshPoint_;
+        blLayerScaleAtWallPoint_ = saved_blLayerScaleAtWallPoint_;
         blNoBlEdgePoints_ = saved_blNoBlEdgePoints_;
         blNoBlPointPatch_ = saved_blNoBlPointPatch_;
         blNeutralEdgePoints_ = saved_blNeutralEdgePoints_;

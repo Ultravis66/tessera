@@ -84,6 +84,7 @@ struct cutCellMesher::surfaceData
     // ---- layers in a gap: the walls each layered patch keeps clear of
     scalar gapKappa = 0;
     boolList gapPartner;
+    boolList gapFacing;      // gapPartner, and flat patches inside the domain whatever their type (gap detection only)
     std::vector<boolList> keepClear;
     std::vector<char> hasKeepClear;
 

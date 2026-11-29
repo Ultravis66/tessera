@@ -20,6 +20,23 @@
   },
   "volume": 6.876189114499341
  },
+ "blade_on_hub_seam": {
+  "cells": "14363",
+  "exit": 0,
+  "failed": "0",
+  "hash": "35fad54a0b6faa391947d4e7a727288525e2b3051ba570853e5bb5bb1f58b29b",
+  "max_non_ortho": "70.230000700194879",
+  "max_skew": "3.3926223050140214",
+  "patch_areas": {
+   "blade": 0.0023250184882255163,
+   "hub": 0.005826135912200594,
+   "inlet": 0.0029980871979842674,
+   "outlet": 0.0029998943536735136,
+   "sides": 0.009879144814718063,
+   "top": 0.005999999955296515
+  },
+  "volume": 0.0002958466676129277
+ },
  "box_fans_in_blocks": {
   "cells": "90153",
   "exit": 0,
@@ -143,19 +160,55 @@
   },
   "volume": 981917.1935236962
  },
- "multipleOrifices": {
-  "cells": "263554",
+ "layer_rows_airfoil_cut_cells": {
+  "cells": "77651",
   "exit": 0,
   "failed": "0",
-  "hash": "b0ee8ca00faafe96f68d7d7ea7364e4b9dd6feb6e109afce6a3ebea30b49e64b",
-  "max_non_ortho": "80.167072208963091",
-  "max_skew": "2.5225447875399767",
+  "hash": "ad7072eaecd052277143650d48348f21ec342955e1c227571e7e2fbee1468ee8",
+  "max_non_ortho": "71.915110052651315",
+  "max_skew": "2.4715482842786511",
   "patch_areas": {
-   "fixedWalls": 10372.057250228732,
-   "inlet": 490.67703136631263,
-   "outlet": 490.68688925667453
+   "bottom": 1.2000000000000008,
+   "front": 47.83668732921691,
+   "inlet": 0.8000000000000004,
+   "outlet": 0.8000000000000004,
+   "top": 1.2000000000000008,
+   "wing_lower": 0.20473796327524327,
+   "wing_upper": 0.2048546261921226
   },
-  "volume": 49725.77600669229
+  "volume": 4.783664028568016
+ },
+ "layer_rows_cube_snapped": {
+  "cells": "67687",
+  "exit": 0,
+  "failed": "0",
+  "hash": "e27ace864211b51b96008eeefd8ee8e1690ea421594958377be9e106e38ea671",
+  "max_non_ortho": "77.465289528776268",
+  "max_skew": "3.4524053735555191",
+  "patch_areas": {
+   "body": 2.1617990073583884,
+   "xmax": 4.0,
+   "xmin": 4.0,
+   "ymax": 4.0,
+   "ymin": 4.0,
+   "zmax": 4.0,
+   "zmin": 4.0
+  },
+  "volume": 7.7838133618946665
+ },
+ "multipleOrifices": {
+  "cells": "247402",
+  "exit": 0,
+  "failed": "0",
+  "hash": "f5140bef259fd71fd6017fe4837303ab7c381153403303c831aff300b0b21b7a",
+  "max_non_ortho": "77.889688951125038",
+  "max_skew": "2.5154165183069903",
+  "patch_areas": {
+   "fixedWalls": 10372.087228848388,
+   "inlet": 490.67703136631263,
+   "outlet": 490.68688800934484
+  },
+  "volume": 49725.76485036068
  },
  "naca0012_blunt_offset_layers": {
   "cells": "118877",
@@ -209,10 +262,10 @@
   "volume": 40.30231367810102
  },
  "propeller_offset_layers": {
-  "cells": "517078",
+  "cells": "517080",
   "exit": 0,
   "failed": "0",
-  "hash": "d3c05291a2786f49a42918c4d58f9aa33c9485b5a1802b2f89be8f0fb94c06fb",
+  "hash": "a0c578d03985c58a129a8ef5ea476c3b52fa1f1c24c52add1ec3de3877dd38c6",
   "max_non_ortho": "79.954431928491147",
   "max_skew": "3.4866036465335708",
   "patch_areas": {
@@ -248,16 +301,16 @@
   "cells": null,
   "exit": 0,
   "failed": null,
-  "hash": "31ee6c1b18c245272501fa4bc3713e633e035d1bafbc88d4e07bda917ddfde02",
+  "hash": "54ff8bb4099a88c812509d9be73fee92d4b4ffebe25f46fbecac2a2fe21489cb",
   "max_non_ortho": null,
   "max_skew": null,
   "patch_areas": {
    "inlet": 0.36804420010394756,
    "outlet": 0.3601069255123978,
-   "symm": 7.681521695199252,
+   "symm": 7.681528502069921,
    "walls": 16.245744336503904
   },
-  "volume": 3.3875711309190937
+  "volume": 3.387570995982404
  },
  "sawOctree": {
   "cells": "434689",

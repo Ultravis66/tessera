@@ -1,7 +1,7 @@
 # meshDict settings reference
 
 Generated from `schema/meshDict.schema.yaml` by `tools/schema/make_reference.py`;
-do not edit by hand. 224 settings. `<name>` stands for a patch or object name.
+do not edit by hand. 226 settings. `<name>` stands for a patch or object name.
 For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 
 ## Geometry
@@ -104,6 +104,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/cappedFirstLayerGrowth` | enum |  | remainder | What happens where maxFirstLayerThickness limits the first layer. Choices: `remainder`, `stretch`. |
 | `boundaryLayers/cfmitchV52aFrontCensus` | bool |  | False | Layer front census - counts the layer columns that cannot reach full depth while the layers are subdivided. Off is faster. |
 | `boundaryLayers/concaveEdgeAngle` | scalar | degrees | 60 | Offset layers only, with followConcaveEdges - a concave edge between two layered walls counts as sharp when the walls' normals are this far apart or more. |
+| `boundaryLayers/concaveSeamReach` | scalar |  | 0.3 | Offset layers only, with followConcaveEdges - the open rim of a layered wall that ends on another layered wall without sharing its points (a blade standing on a hub whose triangles do not match the blade's) is followed as a concave edge when the other wall lies within this share of the layer thickness (or of the cell size there, if that is smaller) of the rim. |
 | `boundaryLayers/constraintPlanner` | dict |  |  | Settings of the constraint-planner layer method. |
 | `boundaryLayers/continueOntoCoplanarPatches` | bool |  | True | 2D mesher only - a patch with fewer layers that lies in the plane of a patch with layers takes the same layers, on to the next corner. |
 | `boundaryLayers/excludedPatches` | wordList |  |  | Patches that get no boundary layers (stock cfMesh option; implemented as a single layer). |
@@ -118,6 +119,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/knifeEdgeFansOblique` | bool |  | False | *(experimental)* Offset layers only - fans in blocks round sharp convex edges that do not run along the grid (a swept trailing edge, a blade's edges, the rim of a lens), where the layers are thick against the cells. |
 | `boundaryLayers/knifeEdgeSlope` | scalar |  | 0.5 | *(experimental)* Offset layers only, with knifeEdgeThickness - the layer thickness grows by this much per distance from the sharp edge. |
 | `boundaryLayers/knifeEdgeThickness` | scalar |  | 0 | *(experimental)* Offset layers only - thin the layers towards sharp convex edges, down to this many cell sizes at the edge (0 - keep the thickness). |
+| `boundaryLayers/layerCellRows` | label |  | 1 | Legacy enhanced and Constraint planner only - how many rows of cells at the wall the layer stack is taken from. 1 is the stack these methods always made, a part of the first cell. With 2, 3, ... the stack may be up to half of that many rows, and the cells of those rows are pressed together to make room. |
 | `boundaryLayers/maxFirstLayerThickness` | scalar | m |  | Upper limit on the first layer's thickness (with Offset layers - the exact height). |
 | `boundaryLayers/maxGapFraction` | scalar |  | 0.3333 | Offset layers only - the largest share of a gap between two facing walls that the layers of each wall may take. |
 | `boundaryLayers/maxLayerSkewAngle` | scalar |  | 45 | Offset layers only - a column whose layer cells would lean more than this (degrees) is made as one cell without layers. |

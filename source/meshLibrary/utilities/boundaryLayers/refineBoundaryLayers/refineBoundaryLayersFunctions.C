@@ -880,6 +880,152 @@ bool refineBoundaryLayers::analyseLayers()
     return validLayer;
 }
 
+label refineBoundaryLayers::keepWholeWhereChildrenTurn()
+{
+    const meshSurfaceEngine& mse = surfaceEngine();
+    const faceList::subList& bFaces = mse.boundaryFaces();
+    const labelList& faceOwner = mse.faceOwners();
+    const pointFieldPMG& points = mesh_.points();
+    const cellListPMG& cells = mesh_.cells();
+    const faceListPMG& faces = mesh_.faces();
+
+    // the pyramids from the mean point of a slab (base polygon lo, top
+    // polygon hi) to its base, its top and its sides
+    auto pyramids = []
+    (
+        const DynList<point>& lo,
+        const DynList<point>& hi,
+        DynList<scalar>& pyr
+    )
+    {
+        const label m = lo.size();
+        point c(vector::zero);
+        forAll(lo, i)
+            c += lo[i] + hi[i];
+        c /= scalar(2*m);
+        pyr.clear();
+        for(label side=0;side<2;++side)
+        {
+            const DynList<point>& f = side == 0 ? lo : hi;
+            point fc(vector::zero);
+            forAll(f, i)
+                fc += f[i];
+            fc /= scalar(m);
+            scalar v = 0;
+            forAll(f, i)
+                v += ((f[i] - fc) ^ (f[(i+1)%m] - fc)) & (fc - c);
+            pyr.append(side == 0 ? v : -v);
+        }
+        for(label i=0;i<m;++i)
+        {
+            const label j = (i+1)%m;
+            const point q[4] = {lo[j], lo[i], hi[i], hi[j]};
+            const point fc = 0.25*(q[0] + q[1] + q[2] + q[3]);
+            scalar v = 0;
+            for(label k=0;k<4;++k)
+                v += ((q[k] - fc) ^ (q[(k+1)%4] - fc)) & (fc - c);
+            pyr.append(v);
+        }
+    };
+
+    Map<label> caps;
+    forAll(bFaces, bfI)
+    {
+        if( bfI >= nLayersAtBndFace_.size() || nLayersAtBndFace_[bfI] < 2 )
+            continue;
+        const face& f = bFaces[bfI];
+        const cell& c = cells[faceOwner[bfI]];
+
+        // the split edge of this cell at every corner of the face
+        DynList<label> se;
+        forAll(f, i)
+        {
+            label found = -1;
+            forAllRow(splitEdgesAtPoint_, f[i], k)
+            {
+                const label seI = splitEdgesAtPoint_(f[i], k);
+                const edge& e = splitEdges_[seI];
+                if( e.start() != f[i] )
+                    continue;
+                forAll(c, cfI)
+                    if( faces[c[cfI]].which(e.end()) >= 0 )
+                    {
+                        found = seI;
+                        break;
+                    }
+                if( found >= 0 )
+                    break;
+            }
+            se.append(found);
+        }
+        label nv = -1;
+        bool plain = true;
+        forAll(se, i)
+        {
+            if( se[i] < 0 )
+            {
+                plain = false;
+                break;
+            }
+            const label n = newVerticesForSplitEdge_.sizeOfRow(se[i]);
+            if( nv < 0 )
+                nv = n;
+            else if( n != nv )
+                plain = false;
+        }
+        if( !plain || nv < 3 )
+            continue;
+
+        DynList<point> lo, hi;
+        DynList<scalar> whole, part;
+        forAll(se, i)
+        {
+            lo.append(points[newVerticesForSplitEdge_(se[i], 0)]);
+            hi.append(points[newVerticesForSplitEdge_(se[i], nv-1)]);
+        }
+        pyramids(lo, hi, whole);
+        scalar sum = 0;
+        forAll(whole, i)
+            sum += whole[i];
+        if( mag(sum) < VSMALL )
+            continue;
+        const scalar sign = sum > 0 ? 1.0 : -1.0;
+        bool sound = true;
+        forAll(whole, i)
+            if( sign*whole[i] <= 0 )
+                sound = false;
+        if( !sound )
+            continue;   // the cell was like that before: not the split's
+
+        for(label k=0;k+1<nv && sound;++k)
+        {
+            lo.clear();
+            hi.clear();
+            forAll(se, i)
+            {
+                lo.append(points[newVerticesForSplitEdge_(se[i], k)]);
+                hi.append(points[newVerticesForSplitEdge_(se[i], k+1)]);
+            }
+            pyramids(lo, hi, part);
+            forAll(part, i)
+                if( sign*part[i] <= 0 )
+                    sound = false;
+        }
+        if( !sound )
+            caps.insert(bfI, 1);
+    }
+
+    if( caps.size() )
+    {
+        Info<< "Layer split: " << label(caps.size()) << " layer cells stay"
+            << " whole: a cell cut from them would be turned inside out"
+            << endl;
+        childrenTurnFaces_ = caps;
+    }
+    return caps.size();
+}
+
+
 void refineBoundaryLayers::generateNewVertices()
 {
     scopeTimer timer_("refineBoundaryLayers::generateNewVertices");

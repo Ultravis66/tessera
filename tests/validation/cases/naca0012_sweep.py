@@ -256,6 +256,15 @@ VARIANTS = [_v(0), _v(4), _v(8), _v(10), _v(12), _v(16, keep=True, note='16 degr
             dict(_v(8, 'snapped', cut=True, suffix='_cut_tri', keep=True,
                     note='8 degrees, cut cells, cut against the triangles (thin parts, sharp edges), default layers; fields kept'),
                  mesh=dict(mesh('snapped', cut=True),
+                           cutCell={'enabled': True, 'splitAtPatchJunctions': True, 'cutThinParts': True, 'recoverSharpEdges': True})),
+            # 2026-11-27: a08_cut_tri passed at 8 degrees (lift +1.4 %, drag +0.8 %): the same mesh at the other angles
+            *[dict(_v(_a, 'snapped', cut=True, suffix='_cut_tri', note='%d degrees, cut cells cut against the triangles, default layers (legacy enhanced)' % _a),
+                   mesh=dict(mesh('snapped', cut=True),
+                             cutCell={'enabled': True, 'splitAtPatchJunctions': True, 'cutThinParts': True, 'recoverSharpEdges': True}))
+              for _a in (0, 4, 10, 12)],
+            # 2026-11-27: cut cells with offset layers (the cut-cell path's own layers), the same layer settings as a08
+            dict(_v(8, suffix='_cut_offset', note='8 degrees, cut cells against the triangles, offset layers (8, first 0.4 mm, ratio 1.3)'),
+                 mesh=dict(mesh('offset', cut=True),
                            cutCell={'enabled': True, 'splitAtPatchJunctions': True, 'cutThinParts': True, 'recoverSharpEdges': True}))]
 # 2026-11-25, the drag error budget (work of branch airfoil-drag): which part of the +7 % (wall functions, and
 # wall-resolved with least-squares gradients) or +14 % (wall-resolved, Gauss gradients) at 8 degrees is the domain,

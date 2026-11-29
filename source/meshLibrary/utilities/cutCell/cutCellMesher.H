@@ -239,6 +239,14 @@ private:
     bool layerConcaveEdges_ = true;
     scalar layerConcaveAngleDeg_ = 60;
 
+    //- Seams (boundaryLayers/concaveSeamReach, 0 turns it off): the open rim
+    //- of a layered wall that ends on another layered wall without sharing
+    //- its points (a blade standing on a hub whose triangles do not match the
+    //- blade's) is a concave edge too, though no edge of the triangulation
+    //- joins the two walls. The other wall has to lie within this share of
+    //- the layer thickness (or of the cell there, if smaller) of the rim.
+    scalar layerSeamReach_ = 0.3;
+
     //- the layers asked for on every surface patch (boundaryLayers settings)
     static std::vector<layerSpec> readLayers
     (

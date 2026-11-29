@@ -41,6 +41,7 @@ License
 #include "polyMeshGenAddressing.H"
 #include "threadBudget.H"
 #include "scopeTimer.H"
+#include <chrono>
 #include "OStringStream.H"
 
 #include <algorithm>
@@ -201,6 +202,57 @@ std::vector<cutCellMesher::layerSpec> cutCellMesher::readLayers
     {
         if( report ) Info<< "Offset layers: no patch asks for layers" << endl;
         layers.clear();
+        return layers;
+    }
+
+    // A stack the domain cannot hold: 40 layers at ratio 1.3 from a first
+    // cell of 5 mm are 600 m. The cut at the layers' outer edge then leaves
+    // nothing, and the mesh came out with no cells in a fifth of a second,
+    // without a word (what-if runs, 2026-11-28). The number of layers (one
+    // number for all patches) is taken down until every stack is within a
+    // quarter of the middle one of the surface's three extents (a pipe's
+    // layers stay within half its radius) and within half the distance from
+    // the layered walls' box to the domain's (a body in a box).
+    {
+        point lo(GREAT, GREAT, GREAT), hi(-GREAT, -GREAT, -GREAT);
+        point wlo(lo), whi(hi);                 // the layered walls alone
+        const pointField& sp = surf.points();
+        forAll(sp, i) { lo = min(lo, sp[i]); hi = max(hi, sp[i]); }
+        forAll(surf, t)
+        {
+            const label r = surf[t].region();
+            if( r < 0 || r >= label(layers.size()) || layers[r].n <= 0 ) continue;
+            for( label k = 0; k < 3; ++k ) { wlo = min(wlo, sp[surf[t][k]]); whi = max(whi, sp[surf[t][k]]); }
+        }
+        scalar ext[3] = {hi.x() - lo.x(), hi.y() - lo.y(), hi.z() - lo.z()};
+        // (a body inside the domain: half the smallest distance from its
+        // box to the domain's, where there is one)
+        scalar gap = GREAT;
+        for( direction d = 0; d < 3; ++d )
+            for( const scalar g : {wlo[d] - lo[d], hi[d] - whi[d]} )
+                if( g > 1e-6*ext[d] ) gap = min(gap, g);
+        std::sort(ext, ext + 3);
+        const scalar room = min(0.25*ext[1], 0.5*gap);
+        label n = nSame;
+        auto thickest = [&](const label nl)
+        {
+            scalar t = 0;
+            for( layerSpec spec : layers )
+                if( spec.n > 0 ) { spec.n = nl; t = max(t, spec.total()); }
+            return t;
+        };
+        const scalar asked = thickest(nSame);
+        while( n > 1 && thickest(n) > room ) --n;
+        if( n < nSame )
+        {
+            for( layerSpec& spec : layers ) if( spec.n > 0 ) spec.n = n;
+            if( report )
+                Info<< "Offset layers: " << nSame << " layers at ratio " << ratioSame
+                    << " make a stack of " << asked << ", more than the domain can hold (room for "
+                    << room << ": a quarter of its middle extent, or half the distance from the layered"
+                    << " walls to the domain's box): " << n << " layers are made, a stack of "
+                    << thickest(n) << endl;
+        }
     }
     return layers;
 }
@@ -260,6 +312,7 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
     layerJoinFailedColumns_ = bl.lookupOrDefault<bool>("joinFailedColumns", true);
     layerConcaveEdges_ = bl.lookupOrDefault<bool>("followConcaveEdges", true);
     layerConcaveAngleDeg_ = bl.lookupOrDefault<scalar>("concaveEdgeAngle", 60);
+    layerSeamReach_ = bl.lookupOrDefault<scalar>("concaveSeamReach", 0.3);
 }
 
 

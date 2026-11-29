@@ -113,6 +113,16 @@ void cartesianMeshGenerator::generateMesh()
                         ) ? 0.2 : 0.0
                     );
                 ccm.cut();
+                // (a mesh without cells passes checkMesh: say what happened)
+                if( mesh_.cells().size() == 0 )
+                {
+                    FatalErrorIn("void cartesianMeshGenerator::generateMesh()")
+                        << "The cut left no cells. Either no part of the grid"
+                        << " lies inside the surface (check the surface's"
+                        << " orientation and the cell sizes), or the boundary"
+                        << " layers asked for take up the whole domain"
+                        << exit(FatalError);
+                }
             }
         }
 

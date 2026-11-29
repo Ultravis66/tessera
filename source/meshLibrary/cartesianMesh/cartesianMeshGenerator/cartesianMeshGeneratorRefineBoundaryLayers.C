@@ -49,6 +49,7 @@ Description
 
 #include "cartesianMeshGeneratorHelpers.H"
 #include "gapFill.H"
+#include "layerCellRows.H"
 #include <map>
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -72,6 +73,10 @@ refLayers.setNeutralLayerScaleAtMeshPoint
 );
 
         refineBoundaryLayers::readSettings(meshDict_, refLayers);
+        // (fewer layers where the sheet cannot carry those asked for)
+        for( const auto& kv : blPatchLayerLimit_ )
+            if( kv.second > 0 )
+                refLayers.limitNumberOfLayersForPatch(kv.first, kv.second);
 
         // ============================================================
         // CFMITCH V8A NEUTRAL SEAM LAYER BACKOFF
@@ -699,6 +704,15 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                 refLayers.setQualityMaxLayersAtFaces(caps);
         }
 
+        // (preRefBLAutoRepair has its own two-pass repair of the split, tuned
+        // on the snapped coarse Rotor 37 case: with it the split is left as
+        // it was. Leaving cells whole there made that case worse: one face
+        // above the skewness limit after four passes, where it passed.)
+        refLayers.setCheckChildren(!(blSplitPlain_ || doAutoRepair));
+        // (layer cells an earlier attempt found it could not split)
+        if( blSplitKeepWhole_.size() )
+            refLayers.setQualityMaxLayersAtFaces(blSplitKeepWhole_);
+
         refLayers.refineLayers();
 
         const bool initialRefinementValid =
@@ -717,6 +731,142 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                 << (initialRefinementCompleted ? "yes" : "no")
                 << " -- restoring clean Q0 before validation"
                 << endl;
+
+            // A split that leaves a cell not closed used to be given up
+            // altogether (the layers stayed one sheet). Where it names the
+            // cells, the layer cells at their points stay whole and the
+            // split is made again.
+            if
+            (
+                blSplitAttempt_ < 4
+             && preRefBLSnap.valid
+             && (
+                    refLayers.closureRejectCells().size() > 0
+                 || refLayers.childrenTurnFaces().size() > 0
+                )
+            )
+            {
+                const labelLongList rejected(refLayers.closureRejectCells());
+                const Map<label> turned(refLayers.childrenTurnFaces());
+                if( !restorePreRefBLSnapshot(preRefBLSnap) )
+                {
+                    FatalErrorIn("cartesianMeshGenerator::refBoundaryLayers()")
+                        << "Could not put back the mesh before the layer split"
+                        << exit(FatalError);
+                }
+                mesh_.clearAddressingData();
+                label nNew = 0;
+                {
+                    const meshSurfaceEngine mseR(mesh_);
+                    const labelList& bpR = mseR.bp();
+                    const VRWGraph& pFacesR = mseR.pointFaces();
+                    const cellListPMG& cellsR = mesh_.cells();
+                    const faceListPMG& facesR = mesh_.faces();
+                    forAll(rejected, i)
+                    {
+                        const label cellI = rejected[i];
+                        if( cellI < 0 || cellI >= cellsR.size() )
+                            continue;
+                        const cell& c = cellsR[cellI];
+                        forAll(c, cfI)
+                        {
+                            const face& f = facesR[c[cfI]];
+                            forAll(f, pI)
+                            {
+                                const label bpI = bpR[f[pI]];
+                                if( bpI < 0 )
+                                    continue;
+                                forAllRow(pFacesR, bpI, k)
+                                {
+                                    const label bfI = pFacesR(bpI, k);
+                                    if( !blSplitKeepWhole_.found(bfI) )
+                                    {
+                                        blSplitKeepWhole_.insert(bfI, 1);
+                                        ++nNew;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                mesh_.clearAddressingData();
+                forAllConstIter(Map<label>, turned, it)
+                    if( !blSplitKeepWhole_.found(it.key()) )
+                    {
+                        blSplitKeepWhole_.insert(it.key(), 1);
+                        ++nNew;
+                    }
+                if( nNew > 0 )
+                {
+                    Info<< "Layer split: " << nNew << " layer cells stay"
+                        << " whole (" << label(turned.size()) << " of which"
+                        << " a cell cut from them would be turned inside"
+                        << " out, the others at " << label(rejected.size())
+                        << " cells that came out not closed); the split is"
+                        << " made again" << endl;
+                    nPointsBeforeBL_ = mesh_.points().size();
+                    blPoints_.clear();
+                    ++blSplitAttempt_;
+                    refBoundaryLayers();
+                    return;
+                }
+            }
+
+            // No split was valid so far, and this one, with layer cells left
+            // whole, is rejected without naming a cell (elbow: 4 cells left
+            // whole, then cells not closed where the layers of two walls
+            // meet): the split is made as it always was, without leaving
+            // cells whole, and kept.
+            if
+            (
+                !blSplitHadValid_
+             && !blSplitPlain_
+             && blSplitKeepWhole_.size() > 0
+             && preRefBLSnap.valid
+            )
+            {
+                if( !restorePreRefBLSnapshot(preRefBLSnap) )
+                {
+                    FatalErrorIn("cartesianMeshGenerator::refBoundaryLayers()")
+                        << "Could not put back the mesh before the layer split"
+                        << exit(FatalError);
+                }
+                mesh_.clearAddressingData();
+                Info<< "Layer split: with layer cells left whole the split"
+                    << " fails; it is made as before, with every layer cell"
+                    << " split" << endl;
+                blSplitKeepWhole_.clear();
+                blSplitPlain_ = true;
+                blSplitNoMore_ = true;
+                nPointsBeforeBL_ = mesh_.points().size();
+                blPoints_.clear();
+                refBoundaryLayers();
+                return;
+            }
+
+            // With more cells left whole the split can fail where it did not
+            // before (tip gap: cells at the meeting of two walls' layers
+            // came out not closed). Then the last split that was valid is
+            // made once more and kept as it is.
+            if( blSplitHadValid_ && !blSplitNoMore_ && preRefBLSnap.valid )
+            {
+                if( !restorePreRefBLSnapshot(preRefBLSnap) )
+                {
+                    FatalErrorIn("cartesianMeshGenerator::refBoundaryLayers()")
+                        << "Could not put back the mesh before the layer split"
+                        << exit(FatalError);
+                }
+                mesh_.clearAddressingData();
+                Info<< "Layer split: with more layer cells left whole the"
+                    << " split fails; the split before it is made again and"
+                    << " kept" << endl;
+                blSplitKeepWhole_ = blSplitLastValid_;
+                blSplitNoMore_ = true;
+                nPointsBeforeBL_ = mesh_.points().size();
+                blPoints_.clear();
+                refBoundaryLayers();
+                return;
+            }
 
             if
             (
@@ -749,6 +899,85 @@ refLayers.setNeutralLayerScaleAtMeshPoint
             return;
         }
 
+
+        // Cells cut from a layer cell that came out with a negative volume
+        // (after the split's own repair of its points): their layer cell is
+        // left whole and the split is made again from the mesh as it was
+        // before, three times at most. A whole layer cell is a sound cell;
+        // a mesh with a cell turned inside out is no mesh.
+        {
+            labelHashSet negative;
+            polyMeshGenChecks::checkCellVolumes(mesh_, false, &negative);
+            const labelList& base = refLayers.cellToBaseBndFace();
+            label nNew = 0;
+            // (the cells left whole that gave this split, which was valid:
+            // gone back to if the next attempt is rejected)
+            const Map<label> gaveThisSplit(blSplitKeepWhole_);
+            forAllConstIter(labelHashSet, negative, it)
+            {
+                const label cellI = it.key();
+                if( cellI < 0 || cellI >= base.size() || base[cellI] < 0 )
+                    continue;
+                if( !blSplitKeepWhole_.found(base[cellI]) )
+                {
+                    blSplitKeepWhole_.insert(base[cellI], 1);
+                    ++nNew;
+                }
+            }
+            // ... and the cells cut from a layer cell that have a face on the
+            // wrong side of their centre (checkMesh: incorrectly oriented).
+            // The repairs that follow mend most of them, not all (propeller:
+            // one face of a thousand was left, and with it the mesh failed).
+            labelHashSet wrongSide;
+            polyMeshGenChecks::checkFacePyramids(mesh_, false, -SMALL, &wrongSide);
+            {
+                const labelList& own = mesh_.owner();
+                const labelList& nei = mesh_.neighbour();
+                forAllConstIter(labelHashSet, wrongSide, it)
+                {
+                    const label faceI = it.key();
+                    for(label side=0;side<2;++side)
+                    {
+                        const label cellI =
+                            side == 0
+                          ? own[faceI]
+                          : (faceI < nei.size() ? nei[faceI] : label(-1));
+                        if( cellI < 0 || cellI >= base.size() || base[cellI] < 0 )
+                            continue;
+                        if( !blSplitKeepWhole_.found(base[cellI]) )
+                        {
+                            blSplitKeepWhole_.insert(base[cellI], 1);
+                            ++nNew;
+                        }
+                    }
+                }
+            }
+            if( blSplitNoMore_ || doAutoRepair )
+                blSplitKeepWhole_ = gaveThisSplit;
+            else if( nNew > 0 && blSplitAttempt_ < 3 && preRefBLSnap.valid )
+            {
+                blSplitLastValid_ = gaveThisSplit;
+                blSplitHadValid_ = true;
+                Info<< "Layer split: " << label(negative.size())
+                    << " cells with a negative volume and "
+                    << label(wrongSide.size()) << " faces on the wrong side"
+                    << " of their cell, cut from " << nNew << " layer cells;"
+                    << " those layer cells stay whole and the split is made"
+                    << " again" << endl;
+                if( !restorePreRefBLSnapshot(preRefBLSnap) )
+                {
+                    FatalErrorIn("cartesianMeshGenerator::refBoundaryLayers()")
+                        << "Could not put back the mesh before the layer split"
+                        << exit(FatalError);
+                }
+                mesh_.clearAddressingData();
+                nPointsBeforeBL_ = mesh_.points().size();
+                blPoints_.clear();
+                ++blSplitAttempt_;
+                refBoundaryLayers();
+                return;
+            }
+        }
 
         v51mActiveBLProvenance =
             refLayers.cellToBaseBndFace();
@@ -8988,6 +9217,38 @@ void cartesianMeshGenerator::boundaryLayerRefinementStep()
                     Info << "refBoundaryLayers: running on dirty pre-BL mesh "
                          << "(reprojUnsafe -- provenance retraction disabled)" << endl;
 
+                // layers from more than the first row of cells: the sheet is
+                // made thicker before it is split (layerCellRows.H)
+                // (with one row it only takes the sheet back where it has
+                // left a cell turned inside out)
+                {
+                    layerCellRows rows(mesh_, meshDict_);
+                    rows.setLayerScale(blLayerScaleAtWallPoint_);
+                    rows.apply();
+                    // (the patches whose sheet cannot carry the layers asked
+                    // for: fewer are made. Not with preRefBLAutoRepair, whose
+                    // second splitter reads the settings itself.)
+                    blPatchLayerLimit_.clear();
+                    const bool autoRepair =
+                        meshDict_.isDict("boundaryLayers")
+                     && meshDict_.subDict("boundaryLayers").lookupOrDefault<Switch>
+                        (
+                            "preRefBLAutoRepair",
+                            false
+                        );
+                    const labelList& limit = rows.patchLayerLimit();
+                    if( !autoRepair )
+                        forAll(limit, patchI)
+                            blPatchLayerLimit_[mesh_.boundaries()[patchI].patchName()] =
+                                limit[patchI];
+                }
+
+                blSplitKeepWhole_.clear();
+                blSplitLastValid_.clear();
+                blSplitAttempt_ = 0;
+                blSplitHadValid_ = false;
+                blSplitNoMore_ = false;
+                blSplitPlain_ = false;
                 refBoundaryLayers();
 
 

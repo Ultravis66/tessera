@@ -218,11 +218,11 @@ RESOLVED = {'boundaries.plate.wallTreatment': 'resolved'}
 VARIANTS = [
     {'name': 'res_coarse', 'twoD': True, 'cores': 2, 'solveMinutes': 40, 'mesh': mesh2d(0.004, 18, 1.3, 1e-5), 'setup': RESOLVED,
      'note': 'wall-resolved, 2D mesher, plate cells 4 mm, 18 layers ratio 1.3, first cell at most 0.01 mm'},
-    {'name': 'res_fine', 'twoD': True, 'cores': 2, 'solveMinutes': 40, 'mesh': mesh2d(0.002, 17, 1.25, 1e-5), 'setup': RESOLVED,
+    {'name': 'res_fine', 'twoD': True, 'cores': 2, 'solveMinutes': 120, 'mesh': mesh2d(0.002, 17, 1.25, 1e-5), 'setup': RESOLVED,
      'note': 'wall-resolved, 2D mesher, plate cells 2 mm, 17 layers ratio 1.25, first cell at most 0.01 mm'},
     {'name': 'wf_coarse', 'twoD': True, 'cores': 2, 'solveMinutes': 40, 'mesh': mesh2d(0.004, 4, 1.2, 1e-3), 'expected': EXPECTED_WF,
      'note': 'wall functions, 2D mesher, plate cells 4 mm, 4 layers ratio 1.2 (first cell 0.66 mm)'},
-    {'name': 'wf_fine', 'twoD': True, 'cores': 2, 'solveMinutes': 40, 'mesh': mesh2d(0.002, 3, 1.2, 1e-3), 'expected': EXPECTED_WF,
+    {'name': 'wf_fine', 'twoD': True, 'cores': 2, 'solveMinutes': 120, 'mesh': mesh2d(0.002, 3, 1.2, 1e-3), 'expected': EXPECTED_WF,
      'note': 'wall functions, 2D mesher, plate cells 2 mm, 3 layers ratio 1.2 (first cell 0.49 mm)'},
 ]
 # 2026-11-26, diagnostics of the first runs (Cf -6.7 % coarse, -4.7 % fine; u+ 0.7 too high from y+ 10 up on both):
@@ -236,10 +236,10 @@ VARIANTS.append(dict(VARIANTS[0], name='res_coarse_r115', mesh=mesh2d(0.004, 26,
 VARIANTS.append(dict(VARIANTS[1], name='res_fine_y04', mesh=mesh2d(0.002, 20, 1.25, 4e-6),
                      note='as res_fine, first cell at most 0.004 mm, 20 layers ratio 1.25 (diagnostic: the first cell)'))
 # and on the 1 mm plate cells with the first cell at 0.002 mm (centre at y+ about 0.18): the first cell's series
-VARIANTS.append(dict(VARIANTS[1], name='res_xfine_y02', mesh=mesh2d(0.001, 20, 1.25, 2e-6), solveMinutes=60,
+VARIANTS.append(dict(VARIANTS[1], name='res_xfine_y02', mesh=mesh2d(0.001, 20, 1.25, 2e-6), solveMinutes=180,
                      note='wall-resolved, 2D mesher, plate cells 1 mm, first cell at most 0.002 mm, 20 layers ratio 1.25'))
 # plate cells 1 mm: the third step of the cell-size series (4, 2, 1 mm)
-VARIANTS.append(dict(VARIANTS[0], name='res_xfine', mesh=mesh2d(0.001, 14, 1.25, 1e-5), solveMinutes=60,
+VARIANTS.append(dict(VARIANTS[0], name='res_xfine', mesh=mesh2d(0.001, 14, 1.25, 1e-5), solveMinutes=180,
                      note='wall-resolved, 2D mesher, plate cells 1 mm, 14 layers ratio 1.25, first cell at most 0.01 mm'))
 
 

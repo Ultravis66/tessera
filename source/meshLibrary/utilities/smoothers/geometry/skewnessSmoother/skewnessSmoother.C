@@ -283,7 +283,9 @@ skewnessSmoother::localQuality skewnessSmoother::evaluate
             continue;
         }
         q.maxSkew = Foam::max(q.maxSkew, skew);
-        q.objective += Foam::pow(skew/target, 8);
+        // (a skewness of 1e40 on a degenerate cell overflowed here and stopped
+        // the mesher: layers asked for on every patch, 2026-11-28)
+        q.objective += Foam::pow(Foam::min(skew/target, scalar(1e30)), 8);
     }
 
     return q;
