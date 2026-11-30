@@ -185,6 +185,7 @@ private:
     //- the edge, and the angle between the walls' normals from which an
     //- edge counts
     scalar layerEdgeThickness_;
+    scalar layerEdgeThinFrom_;
     scalar layerEdgeSlope_;
     scalar layerEdgeAngleDeg_;
 
@@ -205,6 +206,8 @@ private:
     //- (degrees between the stacking direction and the layer faces' normal),
     //- or would not be valid, is made as one cell without layers
     scalar layerMaxSkewDeg_;
+    //- columns at least this many times taller than wide keep layers where a single cell would be poor
+    scalar layerTallColumn_;
 
     //- offset layers: the feet of the columns on the wall are evened out by
     //- this many sweeps (0: each stands on the nearest wall point), and a

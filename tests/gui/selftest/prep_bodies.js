@@ -56,9 +56,15 @@ export async function run(ctx, app) {
     untickAll(); tick('block'); t.click('#prepBoolSetA');
     await t.sleep(200);
     t.check(t.one('#prepBoolAText').textContent === 'block', 'the first body is the ticked patch');
+    // a patch belongs to one body: taken for the second, it leaves the first; Clear empties a body
     tick('block'); t.click('#prepBoolSetB');
-    await t.sleep(400);
-    t.check(t.one('#prepBoolBText').textContent === 'not set' && /other body/.test(t.one('#toast').textContent), 'the same patch as both bodies is refused in the page');
+    await t.sleep(300);
+    t.check(t.one('#prepBoolBText').textContent === 'block' && t.one('#prepBoolAText').textContent === 'not set', 'a patch taken for the second body leaves the first');
+    t.click('#prepBoolClearB');
+    await t.sleep(200);
+    t.check(t.one('#prepBoolBText').textContent === 'not set', 'Clear empties the second body');
+    untickAll(); tick('block'); t.click('#prepBoolSetA');
+    await t.sleep(200);
     untickAll(); tick('pin'); t.click('#prepBoolSetB');
     await t.sleep(200);
     t.check(t.one('#prepBoolBText').textContent === 'pin', 'the second body is the ticked patch');

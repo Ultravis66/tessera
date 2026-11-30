@@ -300,6 +300,7 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
         FatalErrorInFunction << "boundaryLayers/maxGapFraction must be at least 0 and below 1 (it is "
             << layerGapShare_ << ")" << exit(FatalError);
     layerEdgeThickness_ = bl.lookupOrDefault<scalar>("knifeEdgeThickness", 0);
+    layerEdgeThinFrom_ = bl.lookupOrDefault<scalar>("knifeEdgeThinFrom", 2);
     layerEdgeSlope_ = bl.lookupOrDefault<scalar>("knifeEdgeSlope", 0.5);
     layerEdgeAngleDeg_ = bl.lookupOrDefault<scalar>("knifeEdgeAngle", 70);
     layerEdgeFans_ = bl.lookupOrDefault<bool>("knifeEdgeFans", true);
@@ -307,6 +308,7 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
     layerEdgeFansFrom_ = bl.lookupOrDefault<scalar>("knifeEdgeFansFrom", 1.2);
     layerFanSideFraction_ = bl.lookupOrDefault<scalar>("knifeEdgeFanSideFraction", 0.5);
     layerMaxSkewDeg_ = bl.lookupOrDefault<scalar>("maxLayerSkewAngle", 45);
+    layerTallColumn_ = bl.lookupOrDefault<scalar>("tallLayerColumn", 3);
     layerMinColumnFraction_ = bl.lookupOrDefault<scalar>("minColumnAreaFraction", 0.1);
     layerFootSweeps_ = bl.lookupOrDefault<label>("footSmoothingSweeps", 20);
     layerFootMaxTurn_ = bl.lookupOrDefault<scalar>("footSmoothingMaxTurn", 0.3);
@@ -339,12 +341,14 @@ cutCellMesher::cutCellMesher
     keepDisconnectedRegions_(settings.lookupOrDefault<bool>("keepDisconnectedRegions", false)),
     layerGapShare_(1.0/3.0),
     layerEdgeThickness_(0),
+    layerEdgeThinFrom_(2),
     layerEdgeSlope_(0.5),
     layerEdgeAngleDeg_(70),
     layerEdgeFans_(false),
     layerEdgeFansOblique_(false),
     layerEdgeFansFrom_(1.2),
     layerMaxSkewDeg_(45),
+    layerTallColumn_(3),
     layerMinColumnFraction_(0.1)
 {}
 

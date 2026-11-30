@@ -63,7 +63,6 @@ export async function run(ctx, app) {
     untick(); tick('ends');
     await step('#prepFlip', 'flip'); await undo();
     untick(); tick('ends');
-    window.confirm = () => true;          // Delete asks first; a dialog would stop a headless browser for good
     if (await step('#prepDelete', 'delete')) t.check(!names().includes('ends') && !/Closed and clean/.test(t.one('#prepChecks').textContent), 'Delete removes the patch and the surface is reported open: ' + t.one('#prepChecks').textContent);
     await undo();
     t.check(names().join() === 'upper,lower,ends' && /Closed and clean/.test(t.one('#prepChecks').textContent), 'undo brings it back, closed');

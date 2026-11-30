@@ -144,6 +144,13 @@ def export_target(body, work_root):
     fmt = body.get('format') or 'fms'
     if fmt not in ('fms', 'stl'):
         raise PrepError('format is fms or stl')
+    # a geometry file saved for its own sake goes where the user says (the project folder); the one a new case
+    # is made from is only a step on the way (the case gets its own copy)
+    if body.get('folder') and not body.get('newCase'):
+        d = Path(str(body['folder'])).expanduser()
+        if not d.is_dir():
+            raise PrepError('no such folder: %s' % d)
+        return name, d.resolve() / ('%s.%s' % (name, fmt))
     return name, Path(work_root) / '.preprocess' / ('%s.%s' % (name, fmt))
 
 
@@ -153,12 +160,14 @@ def export(body, work_root, new_case, st=None):
     st = STATE if st is None else st
     m = _model(st)
     name, f = export_target(body, work_root)
+    if f.exists() and '.preprocess' not in f.parts and not body.get('replace'):
+        raise PrepError('%s exists already; choose another name' % f.name)
     c = m.checks()
     angle = body.get('featureAngle')
     m.write(f, feature_angle=float(angle) if angle else None)
     out = {'file': str(f), 'checks': c}
     if body.get('newCase'):
-        r = new_case({'name': name, 'path': str(f), 'template': body.get('template') or 'blank'})
+        r = new_case({'name': name, 'path': str(f), 'template': body.get('template') or 'blank', 'replace': bool(body.get('replace')), 'folder': body.get('folder') or None})
         out['case'] = r['case']
         md = Path(r['case']) / 'system' / 'meshDict'
         text = md.read_text()
@@ -166,5 +175,13 @@ def export(body, work_root, new_case, st=None):
             text = re.sub(r'(?m)^(\s*%s\s*\{\s*newName\s+%s;\s*type\s+)\w+(;\s*\})' % (re.escape(p['name']), re.escape(p['name'])),
                           r'\g<1>%s\g<2>' % p['type'], text)
         md.write_text(text)
+        # the file written on the way is not kept: the case has its own copy, and nothing is left outside the
+        # folder the user works in
+        if '.preprocess' in f.parts:
+            try:
+                f.unlink()
+                out['file'] = str(Path(r['case']) / 'constant' / 'triSurface' / f.name)
+            except OSError:
+                pass
     st['history'].append('export %s' % f.name + (' and case %s' % name if body.get('newCase') else ''))
     return out

@@ -211,3 +211,57 @@ has these settings as the variants `layers_edges` and `layers_edges_choke`
 Not done: whether thinning should be on by default (it changes every layered mesh with a sharp
 convex edge; the propeller trial above found no gain there); the seam's ends; the periodic
 planes; seams whose walls turn away from each other (a convex seam would be a knife edge).
+
+## Stacks several cells thick (2026-11-30): a wing in a sphere
+
+The case: a NACA 0012 wing (chord 1 m, span 1.2 m, square tips, knife trailing edge) in a sphere,
+20 layers from 0.1 mm at ratio 1.25 (a stack of 34 mm) on walls asked at 10 mm cells, the nose
+refined to 2 mm. The cut along the layers' outer edge runs through cells of 2 to 16 mm, so the
+stack is 2 to 17 cells thick. The mesher did not finish (stopped by the user after 10 minutes;
+25 minutes on 8 threads were not enough).
+
+What happened. Round the tip's rim and at the corners where it meets the trailing and leading
+edges every column of the stack runs into the edge. With the hairs spread over the wall, the
+columns narrowed to under a quarter at the wall or leaned, and 1657 of them were made as one cell
+from the layers' outer edge to the wall. Such a cell is up to 17 times taller than wide; each of
+the twenty layer cells of every column beside it meets it with its centre far above or below, at
+83 to 88 degrees: 16 600 faces over 80 degrees before the repair. The final repair mends them one
+merge per neighbourhood per round (350 items a round, 11 s a round). At the corners 22 faces of
+the layers' outer edge got no column at all and stood as wall 34 mm off the wing.
+
+What was changed, each measured on that case before the final repair:
+
+| | columns made as one cell | faces over 80 degrees | faces without a column | finished |
+|---|---|---|---|---|
+| before | 1657 | 16 597 | 22 | no (over 25 min) |
+| columns of thick stacks keep their layers (`tallLayerColumn 3`) | 288 | 188 | 20 | 36 s, one face of skewness 4.6 left: fails |
+| and the layers thin towards sharp edges where they are over two cells thick (`knifeEdgeThinFrom 2`) | 714 | 45 | 3 | 19 s, passes |
+
+(With the thinning more columns are single cells, 0.55 % of the layered area against 1.9 %: they
+are the short ones at the thinned edges, not the tall ones that carry the steep faces.)
+
+- `tallLayerColumn`: a column of a stack at least three grid cells thick is not tested for
+  narrowing at the wall (it narrows gently whatever it stands on, like the wedge of a fan), is
+  layered when it stands on a sliver of a grid face, and where its first layer cells are not valid
+  the first of them are one cell with the layers above kept. Columns of ordinary stacks are judged
+  as before. Not kept: the same for every column that narrows gently (it improved the cylinder,
+  78.8 to 64.8 degrees, and halved the single columns on the layered Rotor 37, but pinched layer
+  cells were among what stopped the Rotor 37 flow run; it needs that run to be tried again), and
+  a larger lean for tall columns (same reason).
+- `knifeEdgeThinFrom`: the answer to "should thinning be on by default" above. Thin stacks, where
+  the propeller trial found no gain, are left alone; where the layers at a sharp edge are more
+  than two cells thick they thin to one cell at the edge, as `knifeEdgeThickness 1` does. A hair
+  is bent only at an edge the layers thin towards. Thinning only the edges that get no fan was
+  worse at the corners (6 faces without a column, 751 steep faces) than thinning all.
+- Not together with the fans in blocks (`knifeEdgeFansOblique`): tried, the turned box gained (wall
+  area +2.7 % to +0.7 % of the true area, faces over 70 degrees 618 to 556) but the lens with a
+  curved rim lost (45 to 118) and the thick-stack propeller too (1629 to 1660, largest 80.7 to
+  82.7 degrees). With that switch the stack keeps its thickness as before.
+
+The finished mesh: 768 736 cells in 19 s, layers on 98.0 to 99.7 % of each wall, largest
+non-orthogonality 81.1. Near the tips and the trailing edge (within about twice the stack) the
+layers, the first cell included, are thinner than asked.
+
+Not done: the wall cell size is not kept out to the layers' outer edge (walls asked at 10 mm
+gave columns 16 mm wide under the 34 mm stack: the refinement round a layered wall should reach
+as far as its layers); the repair still makes one change per neighbourhood per round.

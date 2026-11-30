@@ -114,6 +114,16 @@ function animate() {
 // one picture of the view (also called when a picture is saved: a hidden page gets no animation frames)
 function drawView() {
   controls.update();
+  // The range the camera sees (near to far) follows where it is: it used to be set when the view was fitted, to
+  // the size of what was fitted then, and a far field 100 m across vanished when the view was zoomed out from a
+  // 1 m wing. Far: beyond everything in the scene; near: a five-hundredth of the distance to what is looked at.
+  {
+    const dist = camera.position.distanceTo(controls.target);
+    const R = S.sceneRadius || 0;
+    const far = Math.max(dist * 4, dist + 4 * R, 1e-3);
+    const near = Math.max(dist / 500, far / 2e7);
+    if (Math.abs(far - camera.far) > 0.01 * camera.far || Math.abs(near - camera.near) > 0.01 * camera.near) { camera.near = near; camera.far = far; camera.updateProjectionMatrix(); }
+  }
   const w = view.clientWidth, h = view.clientHeight;
   renderer.setViewport(0, 0, w, h); renderer.setScissorTest(false);
   renderer.render(scene, camera);
@@ -175,6 +185,8 @@ function fitView(dir = null) {
     if (box.isEmpty()) for (const g of [groups.mesh, groups.geom, groups.slice]) if (g.children.length) box.expandByObject(g);
   }
   if (box.isEmpty()) return;
+  // the size of everything there is, shown or not (the camera's range follows it)
+  { const all = new THREE.Box3(); for (const g of Object.values(groups)) if (g.children.length) all.expandByObject(g); if (!all.isEmpty()) S.sceneRadius = all.getSize(new THREE.Vector3()).length() / 2; }
   const c = box.getCenter(new THREE.Vector3()); const r = box.getSize(new THREE.Vector3()).length() / 2;
   const d = dir ? dir.clone().normalize() : camera.position.clone().sub(controls.target).normalize();
   if (!dir && d.lengthSq() === 0) d.set(1, 0.6, 0.8).normalize();
@@ -466,6 +478,9 @@ async function openCase(path) {
     // reloading the same case (e.g. when a run finishes) keeps unsaved edits
     const keep = S.case === info.case ? S.edits : {};
     S.case = info.case; S.caseInfo = info; S.edits = keep;
+    // the folder worked in: the one this case lies in (new cases are made there unless another is chosen)
+    S.workFolder = String(info.case).replace(/\/[^/]+\/?$/, '') || S.workFolder;
+    $('#caseInput').title = 'Case folder: ' + info.case + '\nWorking folder (new cases are made here): ' + S.workFolder;
     $('#caseInput').value = rel(info.case);
     const u = new URL(location); u.searchParams.set('case', rel(info.case)); history.replaceState(null, '', u);
     clearScene();
@@ -1142,17 +1157,22 @@ function renderSettingsInto(root, experimental) {
     top.appendChild(setupSection());
     const all = document.createElement('details'); all.className = 'allsettings'; all.open = !!S.allSettingsOpen;
     all.addEventListener('toggle', () => { S.allSettingsOpen = all.open; });
-    all.innerHTML = '<summary>All settings <span class="muted small">every setting of the mesher, by group</span></summary><div></div>';
+    all.innerHTML = '<summary>Other settings <span class="muted small">geometry, cut cells, quality, workflow</span></summary><div></div>';
     top.appendChild(all);
     root = all.lastElementChild;
   }
   for (const tab of tabs) {
-    const det = document.createElement('details'); det.className = 'group';
-    det.open = !experimental && ['Mesh size', 'Boundary layers', 'Quality'].includes(tab);
+    const det = document.createElement('details'); det.className = 'group'; det.dataset.tab = tab;
+    det.open = experimental ? false : (S.groupOpen && tab in S.groupOpen ? S.groupOpen[tab] : tab === 'Quality');
+    if (!experimental) det.addEventListener('toggle', () => { (S.groupOpen = S.groupOpen || {})[tab] = det.open; });
     det.innerHTML = `<summary>${esc(tab)}</summary><div class="body"></div>`;
     const body = det.lastElementChild;
     // plain paths first, then templates per existing name
-    const plain = byTab.get(tab).filter((e) => !e.path.includes('<name>'));
+    // (the method, the layer numbers and the cell rows are set once, in step 3 of Setup: not again here)
+    const STEP3 = new Set(['boundaryLayerArchitecture', 'layerCellRows', 'thicknessRatio', 'maxFirstLayerThickness', 'nLayers']);
+    const STEP1 = new Set(['maxCellSize', 'boundaryCellSize']);
+    const inStep3 = (e) => !experimental && ((e.path === '/boundaryLayers' && STEP3.has(e.key)) || (e.path === '/' || e.path === '') && STEP1.has(e.key));
+    const plain = byTab.get(tab).filter((e) => !e.path.includes('<name>') && !inStep3(e));
     const templ = byTab.get(tab).filter((e) => e.path.includes('<name>'));
     const shown = plain.filter((e) => experimental ? currentValue(pathParts(e.path).concat(e.key)) !== undefined || true : (e.tier === 'basic' || currentValue(pathParts(e.path).concat(e.key)) !== undefined));
     const hidden = plain.filter((e) => !shown.includes(e));
@@ -1182,13 +1202,12 @@ function renderSettingsInto(root, experimental) {
     // named containers, e.g. patchBoundaryLayers/<patch>
     const containers = [...new Set(templ.map((e) => e.path.split('/<name>')[0]))];
     for (const c of containers) {
-      if (!experimental && c === '/objectRefinements') { const p = document.createElement('p'); p.className = 'muted small'; p.textContent = 'Refinement regions (a cell size inside a box, sphere, cylinder…) are under Setup, step 4, above.'; body.appendChild(p); continue; }
+      if (!experimental && c === '/objectRefinements') { const p = document.createElement('p'); p.className = 'muted small'; p.textContent = 'Refinement regions (a cell size inside a box, sphere, cylinder…) are under step 4, just above.'; body.appendChild(p); continue; }
       if (!experimental && SHAPES[c.replace(/^\//, '')]) { body.appendChild(shapeSection(c.replace(/^\//, ''))); continue; }
       if (!experimental && c === '/localRefinement') continue;       // shown as the table under Patches
       const cparts = pathParts(c); const names = Object.keys(getAt(S.meshDict, cparts) || {}).concat(Object.keys(S.edits).filter((k) => k.startsWith(editKey(cparts) + '/') && k.split('/').length === cparts.length + 2).map((k) => k.split('/')[cparts.length])).filter((v, i, a) => a.indexOf(v) === i);
       const sub = document.createElement('div');
-      sub.innerHTML = `<div class="subhead">${c === '/boundaryLayers/patchBoundaryLayers' ? 'Layers per patch' : esc(c.split('/').filter(Boolean).join(' / ')) + ' — per name'}</div>`;
-      if (!experimental && c === '/boundaryLayers/patchBoundaryLayers') sub.appendChild(layerPatchPicker(cparts, names));
+      sub.innerHTML = `<div class="subhead">${c === '/boundaryLayers/patchBoundaryLayers' ? 'Different values on a patch <span class="muted">(only where a patch needs its own; Offset layers takes one set for all)</span>' : esc(c.split('/').filter(Boolean).join(' / ')) + ' — per name'}</div>`;
       for (const n of names) {
         const box = document.createElement('div'); box.style.marginLeft = '8px';
         box.innerHTML = `<div class="small" style="margin-top:6px"><b>${esc(n)}</b></div>`;
@@ -1210,10 +1229,25 @@ function renderSettingsInto(root, experimental) {
       body.appendChild(sub);
     }
     // the layer method sits in its own group, just above the Boundary layers settings
-    if (!experimental && tab === 'Boundary layers') { root.appendChild(methodGroup()); body.insertBefore(layerPlanSection(), body.firstChild); }
+    if (!experimental && tab === 'Boundary layers') {
+      const mg = methodGroup(); mg.dataset.tab = 'Boundary-layer method'; root.appendChild(mg);
+      const note = document.createElement('p'); note.className = 'muted small';
+      note.textContent = 'The less common layer settings, what the settings will give, and values for a single patch. The method, the number of layers, the first layer, the growth ratio and the cell rows are set above, once.';
+      body.insertBefore(note, body.firstChild);
+      body.insertBefore(layerPlanSection(), body.firstChild);
+    }
     // cell sizes per patch: first thing in the Patches group
-    if (!experimental && tab === 'Patches') body.insertBefore(patchSizeSection(), body.firstChild);
     root.appendChild(det);
+  }
+  // Each topic once: the groups that belong to a step of Setup sit right under that step ("More: ..."); the
+  // rest (geometry, cut cells, quality, workflow) stay under Other settings.
+  if (!experimental) {
+    const slot = { 'Mesh size': 'sizes', Patches: 'patches', 'Boundary layers': 'layers', Refinement: 'regions' };
+    for (const det of [...root.children]) {
+      if (det.dataset.tab === 'Boundary-layer method') { top.querySelector('.smethod').appendChild(det); continue; }
+      const k = slot[det.dataset.tab]; const to = k && top.querySelector('.smore[data-more="' + k + '"]');
+      if (to) to.appendChild(det);
+    }
   }
   let dl = $('#patchNames'); if (!dl) { dl = document.createElement('datalist'); dl.id = 'patchNames'; document.body.appendChild(dl); }
   dl.innerHTML = [...S.patches.keys(), ...S.geom.keys()].map((n) => `<option value="${esc(n)}">`).join('');
@@ -1260,14 +1294,27 @@ function setupPatchType(n) {
 }
 const setupGlobalLayers = () => { const g = currentValue(['boundaryLayers', 'nLayers']); return g !== undefined && g !== null && +g > 0 ? +g : 0; };
 // the numbers the ticked patches share: from the first ticked patch, else the global values, else usual ones
+// One set of layer numbers. The number of layers is written to every ticked patch (a number for every boundary
+// would put layers on far fields and symmetry planes too); the growth ratio and the first layer are written once,
+// for all layered patches. A patch that needs its own gets them under "Different values on a patch".
+const LAYER_METHOD = ['boundaryLayers', 'boundaryLayerArchitecture'];
 function setupLayerNumbers() {
   const on = setupPatchNames().filter(layerBlockOn);
-  const pick = (k, d) => {
-    for (const n of on) { const v = currentValue(LAYER_BLOCK.concat([n, k])); if (v !== undefined && v !== null) return v; }
-    const g = currentValue(['boundaryLayers', k]);
-    return g !== undefined && g !== null ? g : d;
-  };
-  return { on, nLayers: pick('nLayers', 5), thicknessRatio: pick('thicknessRatio', 1.2), maxFirstLayerThickness: pick('maxFirstLayerThickness', null) };
+  const some = (v) => v !== undefined && v !== null;
+  const fromPatch = (k) => { for (const n of on) { const v = currentValue(LAYER_BLOCK.concat([n, k])); if (some(v)) return v; } return undefined; };
+  const g = (k) => currentValue(['boundaryLayers', k]);
+  const pick = (k, d) => (some(g(k)) ? g(k) : (some(fromPatch(k)) ? fromPatch(k) : d));
+  return { on, nLayers: some(fromPatch('nLayers')) ? fromPatch('nLayers') : (some(g('nLayers')) ? g('nLayers') : 5),
+    thicknessRatio: pick('thicknessRatio', 1.2), maxFirstLayerThickness: pick('maxFirstLayerThickness', null) };
+}
+// the method a case uses: the one it names; a case that asks for layers without naming one gets the mesher's own
+// default; where no layers are asked for yet the tool starts with the constraint planner
+function layerMethodNow() {
+  const e = S.schemaIndex.get('/boundaryLayers boundaryLayerArchitecture');
+  const v = currentValue(LAYER_METHOD);
+  if (v !== undefined && v !== null) return v;
+  const asked = setupGlobalLayers() || Object.keys(getAt(S.meshDict, LAYER_BLOCK) || {}).length;
+  return asked ? (e ? e.default : 'legacyEnhanced') : 'constraintPlanner';
 }
 function setupLayersOn(n, on, numbers) {
   const key = editKey(LAYER_BLOCK.concat([n]));
@@ -1276,9 +1323,13 @@ function setupLayersOn(n, on, numbers) {
     if (getAt(S.meshDict, LAYER_BLOCK.concat([n])) !== undefined) S.edits[key] = null;
     return;
   }
+  // the first layers of a case: the method shown (the constraint planner) is written with them
+  if (getAt(S.meshDict, LAYER_METHOD) === undefined && !(editKey(LAYER_METHOD) in S.edits)) setVal(LAYER_METHOD, layerMethodNow());
   if (S.edits[key] === null) delete S.edits[key];
-  for (const k of ['nLayers', 'thicknessRatio', 'maxFirstLayerThickness']) {
-    if (numbers[k] !== null && numbers[k] !== undefined) setVal(LAYER_BLOCK.concat([n, k]), numbers[k]);
+  setVal(LAYER_BLOCK.concat([n, 'nLayers']), numbers.nLayers);
+  for (const k of ['thicknessRatio', 'maxFirstLayerThickness']) {
+    const cur = currentValue(['boundaryLayers', k]);
+    if ((cur === undefined || cur === null) && numbers[k] !== null && numbers[k] !== undefined) setVal(['boundaryLayers', k], numbers[k]);
   }
 }
 // layers on every boundary (boundaryLayers/nLayers) become layers on the walls, patch by patch
@@ -1305,6 +1356,7 @@ function setupSection() {
     const v = currentValue(parts);
     const inp = document.createElement('input'); inp.type = 'text'; inp.inputMode = 'decimal'; inp.spellcheck = false;
     inp.value = v === undefined || v === null ? '' : v; inp.placeholder = opt.placeholder || '';
+    inp.dataset.setting = editKey(parts);
     if (editKey(parts) in S.edits) inp.className = 'changed';
     inp.onchange = () => {
       const raw = inp.value.trim();
@@ -1334,54 +1386,74 @@ function setupSection() {
       + (n > 2e7 ? ' <span class="bad">That is more than this machine is likely to hold: use a larger size here and refine near the body.</span>'
         : n > 4e6 ? ' <span class="warnc">A large mesh already: a larger size here, with refinement near the body, is usually better.</span>' : '');
   }
+  if (S.bounds && mc > 0) {
+    const thin = Math.min(...[0, 1, 2].map((i) => S.bounds[1][i] - S.bounds[0][i]));
+    const cut = layerMethodNow() === 'offsetLayers' || String(currentValue(['cutCell', 'enabled'])) === 'true';
+    if (thin > 0 && mc > thin && !cut) far += ' <span class="bad">The domain is only ' + fmt(thin, 3) + ' m thick, thinner than these cells: the snapped mesher cannot keep its flat sides (the mesh check fails on them). Use cut cells (Other settings, Cut cells) or Offset layers, or cells no larger than the thickness.</span>';
+  }
   wrap.appendChild(row('Largest cell', numInput(['maxCellSize']), far));
   wrap.appendChild(row('On every boundary', numInput(['boundaryCellSize'], { placeholder: 'not set' }), 'Optional. It applies to all boundaries, a far field included: to refine the body only, leave it empty and give the body\'s patches a size below.'));
+  const more = (k) => { const d = document.createElement('div'); d.className = 'smore'; d.dataset.more = k; wrap.appendChild(d); };
+  more('sizes');
 
-  // 2 patches
+  // 2 patches: the size table (largest cell, smallest cell, distance) for every patch of the surface
   const names = setupPatchNames(); const g = setupGlobalLayers();
-  wrap.appendChild(head(2, 'Patches', 'A cell size for a patch, and whether boundary layers grow on it.'));
-  if (!names.length) { const p = document.createElement('p'); p.className = 'muted small'; p.textContent = 'The patches are listed once the surface is loaded.'; wrap.appendChild(p); }
-  if (g) {
-    const b = document.createElement('div'); b.className = 'snote';
-    b.innerHTML = `<span class="warnc small">Layers are set for every boundary (${g} layers), far field and symmetry planes included.</span> <button class="btn small">Walls only</button>`;
-    b.lastElementChild.onclick = () => { setupLayersPerPatch(null); after(); };
-    wrap.appendChild(b);
-  }
-  if (names.length) {
-    const t = document.createElement('table'); t.className = 'ptable';
-    t.innerHTML = '<tr><th>Patch</th><th title="Largest cell on the patch, in metres. Empty: the sizes above.">Cell size</th><th title="Boundary layers grow on this patch">Layers</th></tr>';
-    const count = (v) => (v >= 1e6 ? fmt(v / 1e6, 3) + ' M' : (v >= 1e3 ? fmt(v / 1e3, 3) + ' k' : String(Math.round(v))));
+  wrap.appendChild(head(2, 'Patch sizes', 'A cell size for a patch: empty takes the sizes above. Which patches get boundary layers is chosen in step 3.'));
+  wrap.appendChild(patchSizeSection());
+  more('patches');
+
+  // 3 boundary layers: the method first, then the numbers
+  const num = setupLayerNumbers();
+  wrap.appendChild(head(3, 'Boundary layers', 'The method, the patches the layers grow on, and their numbers.'));
+  const mslot = document.createElement('div'); mslot.className = 'smethod'; wrap.appendChild(mslot);
+  {
+    // which patches the layers grow on: walls, as a rule
+    const pick = document.createElement('div'); pick.className = 'laypick';
+    pick.innerHTML = '<div class="small"><b>Layers grow on</b> <span class="muted">(tick the walls)</span></div>';
+    if (g) {
+      const b = document.createElement('div'); b.className = 'snote';
+      b.innerHTML = `<span class="warnc small">This case asks for ${g} layers on every boundary, far fields and symmetry planes included.</span> <button class="btn small">Walls only</button>`;
+      b.lastElementChild.onclick = () => { setupLayersPerPatch(null); after(); };
+      pick.appendChild(b);
+    }
+    if (!names.length) pick.insertAdjacentHTML('beforeend', '<p class="muted small">The patches are listed once the surface is loaded.</p>');
     for (const n of names) {
-      const info = (S.sizes && S.sizes[n]) || {}; const type = setupPatchType(n);
-      const tr = document.createElement('tr'); tr.dataset.patch = n;
-      tr.innerHTML = `<td class="pn" title="${esc(n)}"><div class="nm">${esc(n)} <span class="muted">${esc(type)}</span></div><div class="muted uses">${info.size ? 'mesher uses ' + mm(info.size) + (info.wallCells ? ' · ' + count(info.wallCells) + ' cells' : '') : ''}</div></td><td></td><td class="lay"><input type="checkbox" title="Boundary layers on ${esc(n)}"></td>`;
-      const size = numInput(['localRefinement', n, 'cellSize'], { placeholder: info.size ? String(+Number(info.size).toPrecision(3)) : '' });
-      tr.children[1].appendChild(size);
-      const cb = tr.children[2].firstElementChild; cb.checked = g ? true : layerBlockOn(n);
+      const type = setupPatchType(n);
+      const lab = document.createElement('label'); lab.className = 'small pickrow';
+      lab.innerHTML = `<input type="checkbox" data-patch="${esc(n)}"> ${esc(n)} <span class="muted">${esc(type)}</span>`;
+      const cb = lab.firstElementChild; cb.checked = g ? true : layerBlockOn(n);
       cb.onchange = () => {
         if (setupGlobalLayers()) setupLayersOn(n, cb.checked, setupLayersPerPatch(n));
         else setupLayersOn(n, cb.checked, setupLayerNumbers());
         after();
       };
-      t.appendChild(tr);
+      pick.appendChild(lab);
     }
-    wrap.appendChild(t);
+    wrap.appendChild(pick);
   }
-
-  // 3 boundary layers
-  const num = setupLayerNumbers();
-  wrap.appendChild(head(3, 'Boundary layers', num.on.length ? 'On ' + num.on.map(esc).join(', ') + '.' : (g ? 'On every boundary.' : 'Tick Layers on the walls above; these numbers then apply to them.')));
   const layerInput = (key, opt = {}) => {
     const inp = document.createElement('input'); inp.type = 'text'; inp.inputMode = 'decimal'; inp.spellcheck = false;
     inp.value = num[key] === null || num[key] === undefined ? '' : num[key]; inp.placeholder = opt.placeholder || '';
-    inp.dataset.layer = key;
+    inp.dataset.layer = key; inp.dataset.setting = 'boundaryLayers/' + key;
     inp.onchange = () => {
       const raw = inp.value.trim(); let val = null;
       if (raw !== '') { const x = Number(raw); if (!(x > 0)) { toast('Give a positive number'); return; } val = opt.integer ? Math.round(x) : x; }
       else if (!opt.optional) { toast('This number is needed'); inp.value = num[key]; return; }
       const cur = setupLayerNumbers();
-      if (!cur.on.length) setVal(['boundaryLayers', key], val);             // every boundary, or nothing ticked yet
-      for (const n of cur.on) setVal(LAYER_BLOCK.concat([n, key]), val);
+      if (key === 'nLayers') {
+        if (setupGlobalLayers()) setVal(['boundaryLayers', key], val);       // a case that has them on every boundary keeps that until "Walls only"
+        else if (!cur.on.length) {
+          // nothing ticked yet: the walls get them (never "every boundary", which would put layers on far fields)
+          const walls = setupPatchNames().filter((n) => setupPatchType(n) === 'wall');
+          if (!walls.length) { toast('Tick the patches the layers grow on first'); inp.value = num[key]; return; }
+          for (const n of walls) setupLayersOn(n, true, Object.assign({}, cur, { nLayers: val }));
+        }
+        for (const n of cur.on) setVal(LAYER_BLOCK.concat([n, key]), val);
+      } else {
+        // once, for all layered patches: a ticked patch's own value of it goes (it would hide this one)
+        setVal(['boundaryLayers', key], val);
+        for (const n of cur.on) setVal(LAYER_BLOCK.concat([n, key]), null);
+      }
       after();
     };
     return inp;
@@ -1396,25 +1468,28 @@ function setupSection() {
     p.textContent = 'Whole stack ' + fmt(stack, 3) + ' m, last layer ' + fmt(f * r ** (k - 1), 3) + ' m.';
     wrap.appendChild(p);
   }
-  const me = S.schemaIndex.get('/boundaryLayers boundaryLayerArchitecture');
-  if (me && me.values) {
-    const sel = document.createElement('select'); const cur = currentValue(['boundaryLayers', 'boundaryLayerArchitecture']) ?? me.default;
-    sel.innerHTML = Object.entries(me.values).map(([k, x]) => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(x.label || k)}</option>`).join('');
-    sel.onchange = () => { setVal(['boundaryLayers', 'boundaryLayerArchitecture'], sel.value === me.default && getAt(S.meshDict, ['boundaryLayers', 'boundaryLayerArchitecture']) === undefined ? null : sel.value); after(); };
-    wrap.appendChild(row('Method', sel, 'How the layers are made. The cards under All settings, Boundary-layer method describe each.'));
+  {
+    // the two methods that split one sheet of cells: how many rows of cells the stack may take
+    const cur = layerMethodNow();
+    if (cur === 'legacyEnhanced' || cur === 'constraintPlanner') {
+      wrap.appendChild(row('Cell rows for the stack', numInput(['boundaryLayers', 'layerCellRows'], { integer: true, placeholder: '1' }),
+        'This method makes the layers inside the first row of cells at the wall, so the stack is a fraction of one cell whatever thickness is asked for. With 2 or 3 the stack may take up to half of that many rows (the cells behind are pressed together to make room).'));
+    }
   }
   const warn = document.createElement('div'); warn.id = 'setupWarnings'; wrap.appendChild(warn);
+  more('layers');
   setupShowWarnings();
 
   // 4 refinement regions
   wrap.appendChild(head(4, 'Refinement regions', 'A cell size inside a box, sphere or cylinder: a wake, a gap, the space round a body.'));
   wrap.appendChild(shapeSection('objectRefinements'));
+  more('regions');
   return wrap;
 }
 function setupShowWarnings() {
   const box = $('#setupWarnings'); if (!box) return;
   const w = S.layerPlan ? planWarnings(S.layerPlan) : [];
-  box.innerHTML = w.length ? '<div class="small warnc">What these settings will give:</div><ul class="planwarn">' + w.slice(0, 6).map((x) => `<li class="warnc">${esc(x)}</li>`).join('') + '</ul>' + (w.length > 6 ? `<div class="muted small">and ${w.length - 6} more (All settings, Boundary layers).</div>` : '') : '';
+  box.innerHTML = w.length ? '<div class="small warnc">With these settings:</div><ul class="planwarn">' + w.map((x) => `<li class="warnc">${esc(x)}</li>`).join('') + '</ul>' : '';
 }
 
 // ------------------------------------------------------ refinement shapes --
@@ -1686,7 +1761,7 @@ function patchSizeSection() {
     for (const n of names) {
       const info = S.sizes[n]; total += info.wallCells || 0;
       const heavy = (info.wallCells || 0) > 5e6;
-      h += '<tr data-patch="' + esc(n) + '"><td class="pname" title="' + esc(n) + (info.pattern ? ' (covered by the entry ' + esc(info.pattern) + ')' : '') + ' — size set by ' + esc(info.governedBy) + '"><div class="nm">' + esc(n) + '</div>'
+      h += '<tr data-patch="' + esc(n) + '"><td class="pname" title="' + esc(n) + (info.pattern ? ' (covered by the entry ' + esc(info.pattern) + ')' : '') + ' — size set by ' + esc(info.governedBy) + '"><div class="nm">' + esc(n) + ' <span class="muted">' + esc(setupPatchType(n)) + '</span></div>'
         + '<div class="uses' + (heavy ? ' bad' : '') + '">' + mm(info.size) + (info.wallCells ? ' · ' + count(info.wallCells) + ' cells' : '') + '</div></td>';
       for (const k of KEYS) {
         const parts = ['localRefinement', n, k[0]];
@@ -1723,12 +1798,9 @@ function patchSizeSection() {
 // its title shows the method in use
 function methodGroup() {
   const det = document.createElement('details'); det.className = 'group';
-  det.open = S.methodOpen === true;
+  det.open = S.methodOpen !== false;
   det.ontoggle = () => { S.methodOpen = det.open; };
-  const e = S.schemaIndex.get('/boundaryLayers boundaryLayerArchitecture');
-  const cur = e ? (currentValue(['boundaryLayers', 'boundaryLayerArchitecture']) ?? e.default) : null;
-  const label = e && e.values && e.values[cur] ? e.values[cur].label : '';
-  det.innerHTML = `<summary>Boundary-layer method${label ? ' <span class="muted small">· ' + esc(label) + '</span>' : ''}</summary><div class="body"></div>`;
+  det.innerHTML = '<summary>Boundary-layer method</summary><div class="body"></div>';
   det.lastElementChild.appendChild(methodCards());
   return det;
 }
@@ -1737,42 +1809,15 @@ function methodCards() {
   const wrap = document.createElement('div');
   if (!e) return wrap;
   const parts = ['boundaryLayers', 'boundaryLayerArchitecture'];
-  const cur = currentValue(parts) ?? e.default;
-  wrap.innerHTML = `<div class="cards">${Object.entries(e.values).map(([k, x]) => `<div class="card ${k === cur ? 'active' : ''}" data-k="${esc(k)}"><b>${esc(x.label)}${k === e.default ? ' <span class="muted small">(default)</span>' : ''}</b><span>${esc(x.help || '')}</span></div>`).join('')}</div>`;
+  const cur = layerMethodNow();
+  wrap.innerHTML = `<div class="cards">${Object.entries(e.values).map(([k, x]) => `<div class="card ${k === cur ? 'active' : ''}" data-k="${esc(k)}"><b>${esc(x.label)}</b><span>${esc(x.help || '')}</span></div>`).join('')}</div>`;
   $$('.card', wrap).forEach((c) => c.onclick = () => {
+    // the method chosen is always written into the case (a case that names none would get the mesher's own default)
     const k = c.dataset.k; const orig = getAt(S.meshDict, parts);
-    if (k === (orig ?? e.default) && orig === undefined) delete S.edits[editKey(parts)]; else if (k === orig) delete S.edits[editKey(parts)]; else S.edits[editKey(parts)] = k;
+    if (k === orig) delete S.edits[editKey(parts)]; else S.edits[editKey(parts)] = k;
     renderSettings();
   });
   return wrap;
-}
-// Which patches get boundary layers: a tick per patch of the case. A tick gives the patch a block under
-// patchBoundaryLayers (its number of layers; the other values come from the settings above unless set
-// in the block); taking it away removes the block.
-function layerPatchPicker(cparts, have) {
-  const box = document.createElement('div'); box.className = 'layerpick';
-  const all = [...new Set([...S.patches.keys(), ...S.geom.keys()])];
-  const types = (S.layerPlan && S.layerPlan.types) || {};
-  const globalN = S.edits['boundaryLayers/nLayers'] !== undefined ? S.edits['boundaryLayers/nLayers'] : getAt(S.meshDict, ['boundaryLayers', 'nLayers']);
-  let h = '<div class="small"><b>Which patches get layers</b></div>';
-  if (globalN !== undefined && globalN !== null && +globalN > 0) h += `<p class="small warnc">nLayers ${esc(globalN)} is set for every boundary above, so every patch gets layers, a far field or symmetry plane included. To put layers on chosen patches only, clear that nLayers and tick the patches here.</p>`;
-  if (!all.length) h += '<p class="small muted">The patches are listed once the case\'s surface is loaded.</p>';
-  box.innerHTML = h;
-  for (const n of all) {
-    const on = have.includes(n) && S.edits[editKey(cparts.concat([n]))] !== null;
-    const row = document.createElement('label'); row.className = 'small pickrow';
-    row.innerHTML = `<input type="checkbox" ${on ? 'checked' : ''}> ${esc(n)}${types[n] ? ` <span class="muted">${esc(types[n])}</span>` : ''}`;
-    row.firstElementChild.onchange = (ev) => {
-      const key = editKey(cparts.concat([n]));
-      for (const k of Object.keys(S.edits)) if (k === key || k.startsWith(key + '/')) delete S.edits[k];
-      const saved = getAt(S.meshDict, cparts.concat([n])) !== undefined;
-      if (ev.target.checked) { if (!saved) S.edits[key + '/nLayers'] = (+globalN > 0 ? +globalN : 5); }
-      else if (saved) S.edits[key] = null;
-      renderSettings();
-    };
-    box.appendChild(row);
-  }
-  return box;
 }
 // What the layer settings will give, per patch, before the mesher runs (server:
 // tools/summary/layer_plan.py), with the unsaved edits applied; and what the last run made.
@@ -1804,8 +1849,7 @@ async function refreshLayerPlan() {
   if (plan.error_text) h += `<p class="muted small">${esc(plan.error_text)}</p>`;
   else if (!names.length) h += '<p class="muted small">No boundary layers are set. Tick the patches that get layers under “Which patches get layers” below.</p>';
   const warn = planWarnings(plan);
-  h = `<summary class="subhead">What these settings will give <span class="muted small">${names.length ? names.length + ' patch' + (names.length > 1 ? 'es' : '') + ' with layers' : 'no layers'}${warn.length ? ` · <span class="warnc">${warn.length} warning${warn.length > 1 ? 's' : ''}</span>` : ''}</span></summary>` + h;
-  if (warn.length) h += '<ul class="planwarn">' + warn.map((w) => `<li class="warnc">${esc(w)}</li>`).join('') + '</ul>';
+  h = `<summary class="subhead">What these settings will give <span class="muted small">${names.length ? names.length + ' patch' + (names.length > 1 ? 'es' : '') + ' with layers' : 'no layers'}</span></summary>` + h;
   if (names.length) {
     h += '<div class="planlist">';
     for (const n of names) {
@@ -1850,10 +1894,11 @@ async function reviewEdits() {
     const probs = p.newProblems.length ? `<p class="bad">New problems:</p><ul>${p.newProblems.map((x) => `<li>${esc(x.setting)}: ${esc(x.message)}</li>`).join('')}</ul>` : '<p class="good">No new problems.</p>';
     modal(`<h3>Proposed changes</h3><p class="muted small"><b>Save to this case</b> writes them into this case's meshDict (the old one is kept as system/meshDict.&lt;time&gt;.bak).
       <b>Create new case</b> makes a new folder next to this one and leaves this case as it is.</p>${probs}<pre>${diff}</pre>
-      <div class="row"><label>New folder</label><input id="newName" class="wide" placeholder="(for a new case; default: name + time stamp)"></div>`,
+      <div class="row"><label>New case name</label><input id="newName" class="wide" placeholder="(for a new case; default: name + time stamp)"></div>
+      ${folderRow('newFolder', S.workFolder || '')}`,
       [['Save to this case', async () => { await saveProposal(p.proposal); }],
        ['Create new case', async () => {
-        const r = await post('tool/apply_change', { proposal: p.proposal, name: $('#newName').value.trim() || undefined });
+        const r = await post('tool/apply_change', { proposal: p.proposal, name: $('#newName').value.trim() || undefined, folder: $('#newFolder').value.trim() || undefined });
         S.edits = {}; toast('Created ' + rel(r.case)); await refreshCases(); await openCase(r.case); activateTab('quality');
       }], ['Cancel', null]]);
   }, 'Preparing diff…');
@@ -2261,6 +2306,7 @@ $('#newCase').onclick = () => {
     <div class="row"><label>Name</label><input id="ncName" class="wide" placeholder="e.g. my_impeller"></div>
     <div class="row"><label>Geometry</label><input id="ncFile" type="file" accept=".stl,.fms,.ftr,.obj,.vtk" class="wide"></div>
     <div class="row"><label>or path</label><input id="ncPath" class="wide" placeholder="file on this machine, e.g. ~/geometry/part.stl"></div>
+    ${folderRow('ncFolder', S.workFolder || (S.info && S.info.workRoot) || '')}
     <div class="row"><label>Start from</label><select id="ncTemplate" class="wide"><option value="blank">blank settings (cell sizes from the geometry size)</option>${opts}</select></div>
     <p class="muted small">The surface must enclose the region to mesh (cfMesh meshes the inside). For flow around an object, the file needs an outer boundary too (e.g. a farfield box), as in the propeller example. Formats: .stl (ASCII STL solid names become patches), .fms, .ftr, .obj, .vtk.</p>
     <p id="ncStatus" class="small"></p>`,
@@ -2271,7 +2317,7 @@ $('#newCase').onclick = () => {
       let upload;
       if (file) upload = (await uploadFile(file, (f) => { $('#ncStatus').textContent = `uploading ${Math.round(f * 100)}%…`; })).upload;
       $('#ncStatus').textContent = 'creating case…';
-      const r = await post('newcase', { name, upload, path: file ? undefined : path, template: $('#ncTemplate').value });
+      const r = await withReplace((replace) => post('newcase', { name, upload, path: file ? undefined : path, template: $('#ncTemplate').value, replace, folder: $('#ncFolder').value.trim() || undefined }), name);
       await refreshCases(); await openCase(r.case); activateTab('geometry');
       const g = r.geometry;
       toast(`Created ${rel(r.case)}: ${g.patches.length || 1} patch(es)${g.diagonal ? ', size ' + fmt(g.diagonal, 3) : ''}. Check sizes and layers in Settings, then Run.`, 8000);
@@ -2516,6 +2562,12 @@ async function prepOpen(body) {
     await loadPrepGeometry(true); renderPrep();
     const src = PREP.state.source || ''; const base = src.split('/').pop().split('.')[0];
     if (!$('#prepExpName').value) $('#prepExpName').value = base;
+    // the project folder: where the geometry was opened from (a file sent from this PC, or a case's surface, has none)
+    const dir = src.includes('/') ? src.slice(0, src.lastIndexOf('/')) : '';
+    const own = body.path && dir && !/\/(\.uploads|\.preprocess|constant\/triSurface)(\/|$)/.test(dir + '/') ? dir : '';
+    if (own) S.workFolder = own;
+    $('#prepExpFolder').value = own || S.workFolder || '';
+    prepExpWhere();
     prepSuggestEnclosure();
   }, 'Reading geometry…');
 }
@@ -2871,10 +2923,12 @@ $('#prepDoPattern').onclick = prepTry(async () => {
 });
 const prepSetBody = (k, other) => prepTry(async () => {
   const names = prepSelected(1);
-  const both = names.filter((x) => (PREP[other] || []).includes(x));
-  if (both.length) throw new Error(both.join(', ') + (both.length > 1 ? ' are' : ' is') + ' in the other body already');
+  // a patch belongs to one body: taken for this one, it leaves the other
+  PREP[other] = (PREP[other] || []).filter((x) => !names.includes(x));
   PREP[k] = names; PREP.selected.clear(); prepHighlight(); renderPrep();
 });
+$('#prepBoolClearA').onclick = () => { PREP.boolA = []; renderPrep(); };
+$('#prepBoolClearB').onclick = () => { PREP.boolB = []; renderPrep(); };
 $('#prepBoolSetA').onclick = prepSetBody('boolA', 'boolB');
 $('#prepBoolSetB').onclick = prepSetBody('boolB', 'boolA');
 $('#prepDoBool').onclick = prepTry(async () => {
@@ -2893,11 +2947,69 @@ $('#prepDoCut').onclick = prepTry(async () => {
 $('#prepUndo').onclick = prepTry(async () => {
   await guarded(async () => { PREP.state = await post('prep/undo', {}); await loadPrepGeometry(false); renderPrep(); toast('Undone'); }, 'Undoing…');
 });
+// Something to be written exists already: asked once whether to replace it, then sent again with replace.
+async function withReplace(send, what) {
+  try { return await send(false); } catch (e) {
+    if (!/exists already/.test(e.message)) throw e;
+    const yes = await new Promise((res) => modal(`<h3>${esc(what)} exists already</h3>
+      <p>Replace it? The case that is there now is kept once as <b>${esc(what)}_previous</b> (with its mesh and results); an older ${esc(what)}_previous is deleted.</p>`,
+    [['Replace', () => res(true)], ['Cancel', () => res(false)]]));
+    if (!yes) throw new Error('Not written: ' + what + ' exists. Give another name, or choose Replace.');
+    return send(true);
+  }
+}
+function prepExpWhere() {
+  const f = $('#prepExpFolder').value.trim(); const n = $('#prepExpName').value.trim() || '<name>';
+  $('#prepExpWhere').textContent = 'The case will be ' + (f ? f.replace(/[\\/]+$/, '') : (S.info ? S.info.workRoot : 'the default case folder')) + '/' + n
+    + (f ? '' : ' (the default case folder: name a folder above to work in your own)');
+}
+$('#prepExpFolder').addEventListener('input', prepExpWhere); $('#prepExpName').addEventListener('input', prepExpWhere);
+// A folder is chosen in a dialog of its own (on top of whatever dialog asked for it): go to it, "Use this folder".
+// -> the folder's path, or null.
+function pickFolder(start, title) {
+  return new Promise((resolve) => {
+    const ov = document.createElement('div'); ov.className = 'overlay2';
+    ov.innerHTML = '<div class="box"><div class="fbody">Reading…</div><div class="row buttons"><button class="btn primary">Use this folder</button><button class="btn">Cancel</button></div></div>';
+    document.body.appendChild(ov);
+    let here = start || '';
+    const done = (v) => { ov.remove(); resolve(v); };
+    const [useB, cancelB] = ov.querySelectorAll('.buttons button');
+    useB.onclick = () => done(here); cancelB.onclick = () => done(null);
+    const show = async (dir) => {
+      let r; try { r = await api('prep/browse', { dir }); } catch (e) { if (dir) { toast(prepServerHint(e.message), 5000); return show(''); } toast(prepServerHint(e.message), 6000); return done(null); }
+      here = r.dir;
+      const rows = [];
+      if (r.parent) rows.push(`<div class="dir" data-dir="${esc(r.parent)}"><span>↑ up</span></div>`);
+      for (const f of r.folders) rows.push(`<div class="dir" data-dir="${esc(r.dir.replace(/\/$/, '') + '/' + f)}"><span>${esc(f)}/</span></div>`);
+      if (!r.folders.length) rows.push('<div class="off"><span>no folders in here</span></div>');
+      const body = ov.querySelector('.fbody');
+      body.innerHTML = `<b>${esc(title || 'The folder to work in')}</b><div class="row"><input class="wide fdir" value="${esc(r.dir)}" spellcheck="false"><button class="btn fgo">Go</button></div><div class="browse">${rows.join('')}</div>`;
+      body.querySelector('.fgo').onclick = () => show(body.querySelector('.fdir').value);
+      body.querySelector('.fdir').onkeydown = (ev) => { if (ev.key === 'Enter') show(body.querySelector('.fdir').value); };
+      for (const el of body.querySelectorAll('[data-dir]')) el.onclick = () => show(el.dataset.dir);
+    };
+    show(here);
+  });
+}
+// one "In folder" row with Browse, as every dialog that makes a case has it
+function folderRow(id, value) {
+  return `<div class="row"><label>In folder</label><input id="${id}" class="wide" spellcheck="false" value="${esc(value || '')}" title="The folder the new case is made in: the one you are working in unless you choose another. It joins the folders cases are listed from."><button class="btn" data-pick="${id}">Browse…</button></div>`;
+}
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest && ev.target.closest('[data-pick]'); if (!b) return;
+  const inp = document.getElementById(b.dataset.pick); if (!inp) return;
+  const f = await pickFolder(inp.value.trim() || S.workFolder || '');
+  if (f) { inp.value = f; inp.dispatchEvent(new Event('input', { bubbles: true })); }
+});
+$('#prepExpBrowse').onclick = prepTry(async () => {
+  const f = await pickFolder($('#prepExpFolder').value.trim() || S.workFolder || '');
+  if (f) { $('#prepExpFolder').value = f; prepExpWhere(); }
+});
 async function prepExport(newCase) {
   const name = $('#prepExpName').value.trim(); if (!name) throw new Error('give the export a name');
-  const angle = +$('#prepExpAngle').value;
+  const angle = +$('#prepExpAngle').value; const folder = $('#prepExpFolder').value.trim() || null;
   await guarded(async () => {
-    const r = await post('prep/export', { name, format: $('#prepExpFormat').value, featureAngle: angle > 0 ? angle : null, newCase });
+    const r = await withReplace((replace) => post('prep/export', { name, format: $('#prepExpFormat').value, featureAngle: angle > 0 ? angle : null, newCase, replace, folder }), name);
     const c = r.checks; const open = c.openEdges + c.nonManifoldEdges;
     $('#prepExpMsg').textContent = 'Written: ' + r.file + (open ? ' (' + c.openEdges + ' open and ' + c.nonManifoldEdges + ' non-manifold edges remain)' : '');
     await refreshPrep(false);
@@ -2942,7 +3054,13 @@ loadInfo().then(async () => {
   const selftest = q.get('selftest');
   if (selftest && /^[a-z0-9_]+$/.test(selftest)) {
     import('/selftest/' + selftest + '.js').then((m) => m.run(modeContext, { setMode, MODES, openCase, refreshCases, onRunStatus, openParts }))
-      .catch((e) => { document.title = 'Mesher (selftest did not load: ' + e.message + ')'; });
+      .catch((e) => {
+        // a test that cannot be loaded (a mistake in its script) says so at once: the runner need not wait for it
+        document.title = 'Mesher (selftest did not load: ' + e.message + ')';
+        const run = q.get('selftestRun');
+        if (run) fetch('/api/selftest/report', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ run, name: selftest, log: [], errors: ['the test script did not load: ' + e.message], done: true }) }).catch(() => {});
+      });
   }
 }).catch((e) => toast('Cannot reach the server: ' + e.message, 8000));
 window.addEventListener('error', (e) => { document.title = 'Mesher (error: ' + e.message + ')'; });

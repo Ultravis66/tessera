@@ -273,6 +273,7 @@ cartesianMeshGenerator::cartesianMeshGenerator
 
     // per-item diagnostics in the log (DiagInfo) only on request
     diagnosticLog::verbose() = meshDict_.lookupOrDefault<bool>("verboseLog", false);
+    surfaceMappingSettings::moveStrandedEdgeVertices() = meshDict_.lookupOrDefault<bool>("moveStrandedEdgeVertices", true);
 
     checkMeshDict cmd(meshDict_);
 

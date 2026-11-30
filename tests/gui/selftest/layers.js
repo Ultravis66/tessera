@@ -20,7 +20,7 @@ export async function run(ctx) {
     const cell = (patch, i) => { const r = rows().find((x) => x.dataset.patch === patch); const c = r && r.querySelector({ 3: '.p-first', 4: '.p-ratio', 5: '.p-stack', 6: '.p-above' }[i]); return c ? c.textContent.trim() : null; };
     t.check(rows().length >= 3, 'the preview lists the layered patches (' + rows().map((r) => r.dataset.patch).join(', ') + ')');
     t.check(t.one('#layerPlan').parentElement === bl.querySelector('.body') && t.one('#layerPlan') === bl.querySelector('.body').firstElementChild, 'it is the first thing in the group');
-    const warn = () => t.all('#layerPlan .planwarn li').map((l) => l.textContent);
+    const warn = () => t.all('#setupWarnings .planwarn li').map((l) => l.textContent);      // shown once, in step 3 of Setup
     t.check(warn().some((w) => /every patch/.test(w) && /inlet/.test(w)), 'global layers on patches that are not walls are warned about');
     t.note('warnings: ' + warn().map((w) => w.slice(0, 90)).join(' | '));
     const wall = (rows().find((r) => !r.querySelector('.ph .warnc')) || {}).dataset.patch;
@@ -30,17 +30,16 @@ export async function run(ctx) {
 
     // a higher ratio: thinner first layer, same stack
     const row = (title) => t.all('.setting', tab).find((d) => d.querySelector('.lbl') && d.querySelector('.lbl').title === title);
-    const ratio = row('boundaryLayers / thicknessRatio');
-    if (!t.check(!!ratio, 'the ratio setting is there')) return;
-    t.change(ratio.children[1], '1.5');
+    const ratio = t.one('.setup input[data-layer=thicknessRatio]');
+    if (!t.check(!!ratio, 'the ratio setting is there (step 3 of Setup)')) return;
+    t.change(ratio, '1.5');
     await t.until(() => cell(wall, 4) === '1.5', 'the preview with ratio 1.5');
     t.check(cell(wall, 4) === '1.5', 'the preview follows the unsaved edit (ratio 1.5)');
     const num = (s) => parseFloat(String(s).replace('≈', ''));
     t.check(num(cell(wall, 3)) < num(first0) && cell(wall, 5) === stack0, 'ratio 1.5: thinner first layer (' + first0 + ' -> ' + cell(wall, 3) + '), same stack (' + stack0 + ')');
 
     // a first-layer limit that applies: the jump is announced, and stretch removes it
-    const h1 = row('boundaryLayers / maxFirstLayerThickness');
-    t.change(h1.children[1], String(num(cell(wall, 3)) / 20));
+    t.change(t.one('.setup input[data-layer=maxFirstLayerThickness]'), String(num(cell(wall, 3)) / 20));
     await t.until(() => warn().some((w) => /times thicker/.test(w)), 'the warning about the last layer');
     t.check(warn().some((w) => /times thicker/.test(w) && /stretch/.test(w)), 'a limit that applies warns about the thick last layer and names the ways out');
     t.check(/the one below/.test(cell(wall, 6)), 'the table shows the step inside the stack (' + cell(wall, 6) + ')');
@@ -52,9 +51,10 @@ export async function run(ctx) {
     }
 
     // offset layers without a first layer height make no layers
-    t.change(h1.children[1], '');
+    t.change(t.one('.setup input[data-layer=maxFirstLayerThickness]'), '');
+    await t.sleep(300);
     S.edits['boundaryLayers/boundaryLayerArchitecture'] = 'offsetLayers';
-    t.change(ratio.children[1], '1.4');
+    t.change(t.one('.setup input[data-layer=thicknessRatio]'), '1.4');
     await t.until(() => rows().some((r) => /no layers will be made/.test(r.textContent)), 'the offset-layers preview');
     t.note('offset layers: ' + rows().map((r) => r.textContent.replace(/\s+/g, ' ').trim().slice(0, 80)).join(' | '));
     t.check(rows().every((r) => !!r.querySelector('.p-none')), 'Offset layers without a first layer height: every patch says no layers will be made');

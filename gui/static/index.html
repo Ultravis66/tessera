@@ -128,8 +128,8 @@
         <div class="row"><label></label><label class="small"><input type="checkbox" id="prepPatSeparate"> each copy its own patch</label></div>
         <div class="row buttons"><button class="btn" id="prepDoPattern">Make copies</button></div>
         <p class="small"><b>Unite, subtract, intersect.</b> <span class="muted">Tick all patches of a body in the list above, then press its button.</span></p>
-        <div class="row"><label>First body</label><span id="prepBoolAText" class="small muted wide">not set</span><button class="btn" id="prepBoolSetA" title="The ticked patches become the first body">Use ticked</button></div>
-        <div class="row"><label>Second body</label><span id="prepBoolBText" class="small muted wide">not set</span><button class="btn" id="prepBoolSetB" title="The ticked patches become the second body">Use ticked</button></div>
+        <div class="row"><label>First body</label><span id="prepBoolAText" class="small muted wide">not set</span><button class="btn" id="prepBoolSetA" title="The ticked patches become the first body (a patch that was in the second body leaves it)">Use ticked</button><button class="btn ghost small" id="prepBoolClearA" title="Empty the first body">Clear</button></div>
+        <div class="row"><label>Second body</label><span id="prepBoolBText" class="small muted wide">not set</span><button class="btn" id="prepBoolSetB" title="The ticked patches become the second body (a patch that was in the first body leaves it)">Use ticked</button><button class="btn ghost small" id="prepBoolClearB" title="Empty the second body">Clear</button></div>
         <div class="row"><label>Combine</label><select id="prepBoolOp"><option value="difference">first minus second</option><option value="union">first united with second</option><option value="intersection">what both share</option></select></div>
         <div class="row"><label>Result patch</label><input id="prepBoolName" placeholder="keep the patches" spellcheck="false" style="width:130px" title="Empty: every triangle keeps the patch it came from">
           <button class="btn primary" id="prepDoBool" title="Both bodies must be closed. The result is checked and refused if it is not a clean closed surface.">Apply</button></div>
@@ -158,6 +158,8 @@
 
       <details class="group" open><summary>Export</summary><div class="body">
         <div class="row"><label>Name</label><input id="prepExpName" class="wide" placeholder="case / file name" spellcheck="false"></div>
+        <div class="row"><label>In folder</label><input id="prepExpFolder" class="wide" spellcheck="false" title="The folder the case (or the geometry file) is made in: your project folder. It is added to the folders the Mesher lists cases from. Empty: the default case folder."><button class="btn" id="prepExpBrowse">Browse…</button></div>
+        <p class="small muted" id="prepExpWhere"></p>
         <div class="row"><label>Format</label><select id="prepExpFormat"><option value="fms">.fms (patches with types)</option><option value="stl">.stl</option></select></div>
         <div class="row"><label>Sharp edges</label><input id="prepExpAngle" type="number" value="30" min="0" step="1" style="width:70px"> <span class="muted small">degrees kept as feature edges in the .fms (0: none)</span></div>
         <div class="row buttons">

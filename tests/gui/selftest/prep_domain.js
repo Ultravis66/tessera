@@ -60,12 +60,41 @@ export async function run(ctx, app) {
     if (await step('#prepDoCut', 'cut')) t.check(names().includes('mid') && /× 0\.5$/.test(size()) && /Closed and clean/.test(t.one('#prepChecks').textContent), 'cut at z = 0: half the span, closed by the patch mid: ' + size());
 
     // export as a case
+    // where: the folder the geometry was opened from is offered (a project folder); here a folder of the
+    // test's own is typed instead, which is not one of the case folders yet
+    const project = info.workRoot + '/selftest_copy_project';
+    t.check(t.one('#prepExpFolder').value === repo + '/tests/preprocess/data', 'the folder offered is the one the geometry was opened from: ' + t.one('#prepExpFolder').value);
+    t.change(t.one('#prepExpFolder'), project);
     t.change(t.one('#prepExpName'), 'prep_all_case');
+    t.check(t.one('#prepExpWhere').textContent.includes(project + '/prep_all_case'), 'it says where the case will be: ' + t.one('#prepExpWhere').textContent);
     t.click('#prepNewCase');
     await t.until(() => S.case && /prep_all_case$/.test(S.case) && S.mode === 'mesher', 'the case is made and opened in the Mesher', 90000);
-    t.check(/prep_all_case$/.test(S.case || ''), 'the new case is open: ' + S.case);
-    await t.until(() => t.all('.setup .ptable tr[data-patch]').length >= 5, 'its patches in Setup', 60000);
-    const made = t.all('.setup .ptable tr[data-patch]').map((r) => r.dataset.patch);
+    t.check(S.case === project + '/prep_all_case', 'the new case is in the folder chosen and open: ' + S.case);
+    const roots = (await (await fetch('/api/info')).json()).workRoots;
+    t.check(roots.includes(project), 'that folder is now one of the folders cases are listed from');
+    await t.until(() => t.all('.setup .laypick input[data-patch]').length >= 5, 'its patches in Setup', 60000);
+    const made = t.all('.setup .laypick input[data-patch]').map((r) => r.dataset.patch);
     t.check(made.length === 5 && ['freestream', 'lower', 'upper', 'mid'].every((n) => made.includes(n)), 'Setup lists its patches: ' + made.join(', '));
+    // a new case asks for no layers yet: the method shown is the constraint planner, and the first tick writes it
+    t.check(t.one('.setup .smethod .card.active b').textContent === 'Constraint planner' && S.edits['boundaryLayers/boundaryLayerArchitecture'] === undefined,
+      'a new case starts on ' + t.one('.setup .smethod .card.active b').textContent + ' (nothing written until layers are asked for)');
+    t.click(t.one('.setup .laypick input[data-patch=upper]'));
+    await t.sleep(600);
+    t.check(S.edits['boundaryLayers/boundaryLayerArchitecture'] === 'constraintPlanner' && S.edits['boundaryLayers/patchBoundaryLayers/upper/nLayers'] === 5,
+      'ticking Layers on a wall writes the method with the layers: ' + S.edits['boundaryLayers/boundaryLayerArchitecture']);
+    S.edits = {};
+    // the same name once more: asked whether to replace it; the case that was there is kept once
+    app.setMode('prep');
+    await t.sleep(300);
+    t.change(t.one('#prepExpFolder'), project);
+    t.change(t.one('#prepExpName'), 'prep_all_case');
+    t.click('#prepNewCase');
+    await t.until(() => t.modalOpen() && /exists already/.test(t.one('#modalBody').textContent), 'the question whether to replace the case', 60000);
+    t.check(/prep_all_case_previous/.test(t.one('#modalBody').textContent), 'it says the present case is kept as prep_all_case_previous');
+    t.modalButton('Replace');
+    await t.until(() => S.mode === 'mesher' && /prep_all_case$/.test(S.case || '') && !t.modalOpen(), 'the case is replaced and opened', 90000);
+    const list = await (await fetch('/api/cases?limit=500')).json();
+    const listed = (Array.isArray(list) ? list : list.cases || []).map((c) => String(c.case).split('/').pop());
+    t.check(listed.includes('prep_all_case') && listed.includes('prep_all_case_previous'), 'both are there: the new case and the one kept (' + listed.filter((n) => n.startsWith('prep_all')).join(', ') + ')');
   });
 }

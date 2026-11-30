@@ -34,6 +34,16 @@ namespace diagnosticLog
         return on;
     }
 }
+namespace surfaceMappingSettings
+{
+    //- move an edge vertex that the mapping left in the air onto the edge
+    //- between its patches? (set once from meshDict, moveStrandedEdgeVertices)
+    inline bool& moveStrandedEdgeVertices()
+    {
+        static bool on = true;
+        return on;
+    }
+}
 }
 
 #define DiagInfo if( !Foam::diagnosticLog::verbose() ) {} else Foam::Info

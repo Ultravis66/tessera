@@ -96,6 +96,22 @@
   units: m
   range: {min: 0}
   summary: Distance from the patch over which the refinement is kept.
+"/ moveStrandedEdgeVertices":
+  tier: advanced
+  tab: Quality
+  type: bool
+  default: true
+  label: Move stranded edge vertices
+  summary: Snapped meshes - a boundary vertex on the edge between two patches that the projection left in the air is moved onto that edge.
+  help: >
+    A vertex of the mesh that belongs to two patches goes onto the edge between them. Where the
+    search for that edge comes back with a point clearly further away than the point found by
+    projecting onto each patch in turn, the vertex used to stay where it was. For a vertex still
+    at its place in the grid, further from the whole surface than about three quarters of a cell,
+    that left a spike in the wall (a wing in a sphere - four vertices of the tip's rim 8 mm off
+    the wing). Such a vertex now goes to the point found by the projections when that point lies
+    on all its patches. Vertices that lie on a wall are left as before. Rotor37 (coarse, snapped) -
+    9 vertices moved, 473801 to 508297 cells, the same quality and number of quality passes.
 "/ verboseLog":
   tier: advanced
   tab: Quality
@@ -694,6 +710,22 @@
     layers that are not walls (periodic sides, inlets, outlets) do not count as walls, and two
     parts of the same patch that face each other are not seen - split such a patch in two.
     0 switches the limit off (the layers then keep their thickness and may close the gap).
+"/boundaryLayers tallLayerColumn":
+  type: scalar
+  default: 3
+  tier: advanced
+  tab: Boundary layers
+  label: Thick-stack columns from
+  summary: Offset layers only - a column of a stack at least this many grid cells thick keeps its layers where a shorter one would be made as one cell (0 - never).
+  help: >
+    A column that narrows to under a quarter of its area at the wall, stands on under a tenth
+    of a grid face, or whose first layer cells are not valid is made as one cell without
+    layers. That is right for a stack about as thick as the cells. In a stack several cells
+    thick such a cell is many times taller than wide, and each layer cell of the columns beside
+    it meets it at up to 85 degrees. There a column narrows gently however little it stands on,
+    so it keeps its layers; where its first layers on their own are not valid, the first of
+    them are joined into one cell and the layers above are kept. The lean allowed
+    (maxLayerSkewAngle) is the same for every column.
 "/boundaryLayers maxLayerSkewAngle":
   type: scalar
   default: 45
@@ -985,13 +1017,34 @@
   help: >
     70 degrees takes in square corners (90) and knife edges (a 16 degree trailing edge - 164).
     A faceted round surface is far below it.
+"/boundaryLayers knifeEdgeThinFrom":
+  type: scalar
+  default: 2
+  tier: advanced
+  tab: Boundary layers
+  label: Thin thick layers at sharp edges from
+  summary: Offset layers only - where the layers are more than this many cells thick at a sharp convex edge they thin to one cell at the edge (0 - never).
+  help: >
+    Round a sharp convex edge (a wing's tip or trailing edge, a blade edge) the columns of a
+    stack several cells thick all run into the edge. A fan of wedge columns takes them where
+    the edge runs along the grid; at other edges, and at corners where sharp edges meet, the
+    columns are pinched or lean, come out as single cells or not at all, and the wall then
+    stands at the layers' outer edge there. Where the layers at an edge are more than this many
+    cells thick, they thin towards it as with knifeEdgeThickness 1 - one cell at the edge,
+    growing by knifeEdgeSlope times the distance from it, the number of layers kept. Measured
+    on a wing in a sphere, 20 layers 34 mm thick on walls of 8 mm cells with a nose refined to
+    2 mm - without it the mesh did not finish in 25 minutes (16600 faces over 80 degrees before
+    the repair, lumps of wall 34 mm high at the tip's corners); with it 17 seconds, 18 faces
+    over 80 degrees, layers on 98 to 99.7 percent of each wall. A value given for
+    knifeEdgeThickness is used instead, at every sharp edge. Not with knifeEdgeFansOblique, which
+    is made for thick stacks.
 "/boundaryLayers knifeEdgeThickness":
   type: scalar
   default: 0
   tier: experimental
   tab: Boundary layers
   label: Layer thickness at sharp edges
-  summary: Offset layers only - thin the layers towards sharp convex edges, down to this many cell sizes at the edge (0 - keep the thickness).
+  summary: Offset layers only - thin the layers towards every sharp convex edge, down to this many cell sizes at the edge (0 - only where knifeEdgeThinFrom says so).
   help: >
     For sharp edges that get no fan (oblique or curved ones). The layers thin towards the edge -
     at a point of the wall the distance d from it the thickness is at most this value times the

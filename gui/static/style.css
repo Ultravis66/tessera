@@ -433,3 +433,25 @@ details.allsettings > summary { cursor: pointer; font-weight: 600; margin-bottom
 
 /* a field with help: its name is underlined with dots (the help shows on resting the pointer there) */
 #solvePanel .sfield label[title], #solvePanel .sfield .subhead[title] { text-decoration: underline dotted rgba(127,127,127,.7); text-underline-offset: 3px; cursor: help; }
+
+/* the groups that belong to a step of Setup, right under it */
+.setup .smore { margin: 6px 0 2px; }
+.setup .smore details.group { margin: 4px 0; }
+.setup .smore details.group > summary::before { content: 'More: '; color: var(--muted); font-weight: 400; }
+/* the assistant keeps to its column: the chat scrolls by itself, the page does not move */
+@media (min-width: 901px) {
+  #layout { grid-template-rows: minmax(0, 1fr); }
+  #aipanel { min-height: 0; overflow: hidden; }
+  html, body { overflow: hidden; }
+}
+#chat { min-height: 0; overscroll-behavior: contain; }
+#sidebar { min-height: 0; overscroll-behavior: contain; }
+
+/* a dialog on top of a dialog (choosing a folder) */
+.overlay2 { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 80; display: flex; align-items: center; justify-content: center; }
+.overlay2 .box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; width: min(620px, 94vw); max-height: 86vh; overflow: auto; }
+
+.setup .smethod details.group { margin: 4px 0 8px; }
+
+.setup .laypick { margin: 6px 0 8px; }
+.setup .laypick .pickrow { display: block; padding: 2px 0 2px 2px; cursor: pointer; }

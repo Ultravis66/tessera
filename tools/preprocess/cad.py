@@ -80,6 +80,19 @@ def read(path, per_circle=48, max_size=0.05):
         except Exception as e:
             raise ValueError('could not read %s as a CAD file: %s' % (path.name, e))
         gmsh.model.occ.synchronize()
+        if path.suffix.lower() in ('.iges', '.igs'):
+            # IGES holds faces one by one, with no word on which share an edge: neighbouring faces would be
+            # triangulated each for itself and the surface come out open along every edge. They are sewn
+            # together first, within a ten-thousandth of the model's size (the default tolerance, 1e-8, left
+            # 192 open edges on a bracket of ten faces), and made a solid where they close.
+            b = gmsh.model.getBoundingBox(-1, -1)
+            size = max(b[3] - b[0], b[4] - b[1], b[5] - b[2])
+            if size > 0:
+                try:
+                    gmsh.model.occ.healShapes([], 1e-4 * size, True, True, True, True, True)
+                except Exception:
+                    pass
+        gmsh.model.occ.synchronize()
         faces = [t for d, t in gmsh.model.getEntities(2)]
         if not faces:
             raise ValueError('%s holds no faces' % path.name)

@@ -136,6 +136,45 @@ actions
                        stdout=log, stderr=subprocess.STDOUT, check=True)
 
 
+def blade_edges(out, angle=40.0):
+    """The sharp edges of the propeller surface (leading and trailing edges, tips, hub ends) as VTK lines, for
+    edgeMeshRefinement: edges whose two triangles' normals differ by more than `angle` degrees (as rotor37.py's
+    blade_edges). 2026-11-29: about 1390 edges, 5.0 m, 1.5 m of it at the hub (r < 0.08 m). -> number of edges."""
+    d = np.load(Path(__file__).resolve().parents[1] / 'data' / 'propeller_surface.npz')
+    P, T = d['points'], d['triangles']
+    n = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    e = np.sort(np.stack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]], 1).reshape(-1, 2), 1)
+    o = np.lexsort((e[:, 1], e[:, 0]))
+    es, tri = e[o], o // 3
+    same = (es[1:] == es[:-1]).all(1)
+    a, b, pairs = tri[:-1][same], tri[1:][same], es[:-1][same]
+    keep = pairs[np.degrees(np.arccos(np.clip((n[a] * n[b]).sum(1), -1.0, 1.0))) > angle]
+    used = np.unique(keep)
+    idx = {v: i for i, v in enumerate(used)}
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    with open(out, 'w') as fh:
+        fh.write('# vtk DataFile Version 3.0\npropeller edges\nASCII\nDATASET POLYDATA\nPOINTS %d double\n' % len(used))
+        for i in used:
+            fh.write('%.9g %.9g %.9g\n' % tuple(P[i]))
+        fh.write('LINES %d %d\n' % (len(keep), 3 * len(keep)))
+        for p, q in keep:
+            fh.write('2 %d %d\n' % (idx[p], idx[q]))
+    return len(keep)
+
+
+def before_mesh(case, variant):
+    """Only for the variants with 'edges' (2026-11-29 mesh study): the edge file for edgeMeshRefinement."""
+    if variant.get('edges'):
+        blade_edges(Path(case) / 'constant' / 'triSurface' / 'prop_edges.vtk')
+
+
+def edges(size, thickness=3):
+    """edgeMeshRefinement along the sharp edges: cells of `size` within `thickness` cells of them."""
+    return {'edgeMeshRefinement': {'propEdges': {'edgeFile': 'constant/triSurface/prop_edges.vtk', 'cellSize': size,
+                                                 'refinementThickness': thickness * size}}}
+
+
 BASE_SETUP = {
     'physics.fluid': 'water', 'physics.turbulence': 'kOmegaSST',
     'physics.rotation': True, 'physics.rotationZone': 'rotorZone', 'physics.rotationOrigin': [0.0, 0.0, 0.0],
@@ -212,6 +251,59 @@ VARIANTS = [
                                                          'patchBoundaryLayers': {'rotor': {'nLayers': 8, 'thicknessRatio': 1.3,
                                                                                          'maxFirstLayerThickness': 2e-4}}}}),
      'note': 'offset layers (8, first 0.2 mm, ratio 1.3) on the coarse sizes'},
+]
+
+# 2026-11-29 mesh study (validation agent; work/revalidate/prop_mesh, report work/revalidate/validation_report_20261129.md):
+# a mesh better where thrust and torque come from - the blade surface kept, the edges and tips resolved, layers on
+# most of the blade. All on the medium sizes (blade 3.1 mm, box 12.5 mm) and the original rotating zone, so they
+# compare with medium_zone_disk. Sharp edges (leading and trailing edges, tips, hub ends: 5 m) refined by
+# edgeMeshRefinement from an edge file the case writes (before_mesh, 'edges': True).
+DISK = {'point1': (-0.10, 0, 0), 'point2': (0.95, 0, 0), 'radius': 0.50}
+
+
+def offset(n, first, ratio, **more):
+    b = {'boundaryLayerArchitecture': 'offsetLayers',
+         'patchBoundaryLayers': {'rotor': {'nLayers': n, 'thicknessRatio': ratio, 'maxFirstLayerThickness': first}}}
+    b.update(more)
+    return {'boundaryLayers': b}
+
+
+VARIANTS += [
+    {'name': 'medium_edges', 'edges': True, 'cores': 16, 'meshMinutes': 120, 'solveMinutes': 600, 'zone': DISK,
+     'mesh': mesh(0.003125, 0.0125, 5, edges(0.0015625)),
+     'note': 'medium_zone_disk (snapped, 5 default layers) with the sharp edges refined to 1.6 mm'},
+    {'name': 'medium_offset5', 'cores': 16, 'meshMinutes': 120, 'solveMinutes': 600, 'zone': DISK,
+     'mesh': mesh(0.003125, 0.0125, 0, offset(5, 0.0003, 1.2)),
+     'note': 'medium sizes, offset layers 5 x 1.2, first 0.3 mm (y+ about 50-80), no edge refinement'},
+    {'name': 'medium_offset5_edges', 'edges': True, 'cores': 16, 'meshMinutes': 120, 'solveMinutes': 600, 'zone': DISK,
+     'mesh': mesh(0.003125, 0.0125, 0, dict(edges(0.0015625), **offset(5, 0.0003, 1.2, knifeEdgeThickness=0.5))),
+     'note': 'medium sizes, edges refined to 1.6 mm, offset layers 5 x 1.2 first 0.3 mm, thinned to half a cell at sharp edges'},
+    {'name': 'medium_offset5_edges08', 'edges': True, 'cores': 16, 'meshMinutes': 120, 'solveMinutes': 600, 'zone': DISK,
+     'mesh': mesh(0.003125, 0.0125, 0, dict(edges(0.00078125), **offset(5, 0.0003, 1.2, knifeEdgeThickness=0.5))),
+     'note': 'as medium_offset5_edges with the edges refined to 0.8 mm'},
+]
+
+
+def with_tip_ring(m, size=0.00625):
+    """A ring of cells of `size` round the blade tips and their wake (radius 0.29 to 0.39 m, x 0.70 to 1.15 m)."""
+    m = dict(m, objectRefinements=dict(m['objectRefinements']))
+    m['objectRefinements']['tipRing'] = {'type': 'hollowCone', 'cellSize': size, 'p0': [0.70, 0, 0], 'p1': [1.15, 0, 0],
+                                         'radius0_Inner': 0.29, 'radius0_Outer': 0.39, 'radius1_Inner': 0.29, 'radius1_Outer': 0.39}
+    return m
+
+
+VARIANTS += [
+    {'name': 'medium_offset5_edges08_tip', 'edges': True, 'cores': 16, 'meshMinutes': 120, 'solveMinutes': 600, 'zone': DISK,
+     'mesh': with_tip_ring(mesh(0.003125, 0.0125, 0, dict(edges(0.00078125), **offset(5, 0.0003, 1.2, knifeEdgeThickness=0.5)))),
+     'note': 'as medium_offset5_edges08 with a ring of 6.25 mm cells round the tips and their wake (box 12.5 mm)'},
+    {'name': 'medium_offset5_edges_no70', 'edges': True, 'cores': 16, 'meshMinutes': 120, 'solveMinutes': 600, 'zone': DISK,
+     'mesh': mesh(0.003125, 0.0125, 0, dict(edges(0.0015625), cutCell={'repairMaxNonOrtho': 70},
+                                            **offset(5, 0.0003, 1.2, knifeEdgeThickness=0.5))),
+     'note': 'as medium_offset5_edges, the repair aiming at non-orthogonality 70 instead of 80'},
+    {'name': 'medium_offset5_edges08_no70', 'edges': True, 'cores': 16, 'meshMinutes': 120, 'solveMinutes': 600, 'zone': DISK,
+     'mesh': mesh(0.003125, 0.0125, 0, dict(edges(0.00078125), cutCell={'repairMaxNonOrtho': 70},
+                                            **offset(5, 0.0003, 1.2, knifeEdgeThickness=0.5))),
+     'note': 'as medium_offset5_edges08, the repair aiming at non-orthogonality 70 instead of 80'},
 ]
 EXPECTED = {'thrust': (4506.0, 0.05, 'N'), 'torque': (735.0, 0.05, 'N m')}
 

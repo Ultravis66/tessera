@@ -109,7 +109,7 @@ def post(route, body, case, build):
         name = str(body.get('name', '')).strip()
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', name) or name.startswith('.'):
             raise SolveError('give the new case a name of letters, digits, _ - .')
-        out = Path(case).parent / name
+        out = (Path(str(body['folder'])).expanduser().resolve() if body.get('folder') else Path(case).parent) / name
         if out.exists():
             raise SolveError('%s exists already: choose another name' % out)
         try:
@@ -159,7 +159,7 @@ def post(route, body, case, build):
         name = str(body.get('name', '')).strip()
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', name) or name.startswith('.'):
             raise SolveError('give the new case a name of letters, digits, _ - .')
-        out = Path(case).parent / name
+        out = (Path(str(body['folder'])).expanduser().resolve() if body.get('folder') else Path(case).parent) / name
         if out.exists():
             raise SolveError('%s exists already: choose another name' % out)
         try:

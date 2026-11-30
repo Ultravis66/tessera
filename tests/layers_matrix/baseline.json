@@ -1,8 +1,8 @@
 {
- "build": "build-of14",
- "date": "2026-11-27",
+ "build": "build-sign",
+ "date": "2026-11-30",
  "threads": 2,
- "mesherMinutes": 52.6,
+ "mesherMinutes": 9.6,
  "rows": [
   {
    "shape": "naca_te",
@@ -16,35 +16,35 @@
    },
    "wallCell": 0.015625,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "FAIL(1) cells=90357 maxSkew=3.3943108 skewFaces=0 maxNonOrtho=88.506587 severe70=25 qualityPasses=2 time=0:24.56 memKB=200272",
+   "status": "FAIL(1) cells=90358 maxSkew=3.3943108 skewFaces=0 maxNonOrtho=88.506587 severe70=25 qualityPasses=2 time=0:11.71 memKB=201292",
    "outcome": "FAIL",
    "detail": "FAIL(1)",
-   "cells": 90357,
+   "cells": 90358,
    "maxNonOrtho": 88.506587,
    "maxSkew": 3.3943108,
-   "time": "0:24.56",
+   "time": "0:11.71",
    "failedChecks": 1,
    "layers": {
     "wing_lower": {
      "layers": 5,
-     "first": 0.0005965984577627089,
+     "first": 0.0005964413797991312,
      "stack": 0.005328787389752324,
      "coveragePct": 100.0,
-     "allLayersPct": 99.7483267493284,
+     "allLayersPct": 99.75531908979028,
      "stackRatio": 0.18856497934566063
     },
     "wing_upper": {
      "layers": 5,
-     "first": 0.000574714900819773,
+     "first": 0.0005745475351871855,
      "stack": 0.00508950668255943,
-     "coveragePct": 99.99588067939187,
-     "allLayersPct": 99.82959892245225,
+     "coveragePct": 99.99127762893589,
+     "allLayersPct": 99.83395486758252,
      "stackRatio": 0.18009776939534203
     }
    },
    "worstPatch": "wing_upper",
    "stackRatioMin": 0.18009776939534203,
-   "coverageMin": 99.99588067939187,
+   "coverageMin": 99.99127762893589,
    "standoff": {
     "tol": 0.005651937500000001,
     "pointMax": 4.43e-05,
@@ -57,8 +57,8 @@
     "surfaceArea": 0.40789542730496886,
     "wallAreaRatio": 0.9997170174087718
    },
-   "seconds": 2.8,
-   "meshSeconds": 24.6
+   "seconds": 1.0,
+   "meshSeconds": 11.7
   },
   {
    "shape": "naca_te",
@@ -72,7 +72,7 @@
    },
    "wallCell": 0.015625,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "ERROR exit 1 (0:00.10): --> FOAM FATAL ERROR:  boundaryLayerArchitecture legacy cannot be combined with cut cells: choose legacyEnhanced or constraintPlanner",
+   "status": "ERROR exit 1 (0:00.07): --> FOAM FATAL ERROR:  boundaryLayerArchitecture legacy cannot be combined with cut cells: choose legacyEnhanced or constraintPlanner",
    "outcome": "REFUSED",
    "detail": "ERROR",
    "cells": null,
@@ -81,7 +81,7 @@
    "time": null,
    "failedChecks": null,
    "layers": {},
-   "seconds": 0.0,
+   "seconds": 0.2,
    "meshSeconds": 0.1
   },
   {
@@ -96,65 +96,65 @@
    },
    "wallCell": 0.015625,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "FAIL(2) cells=61886 maxSkew=3.7176503 skewFaces=0 maxNonOrtho=137.68582 severe70=13 qualityPasses=3 time=1:24.33 memKB=298724",
-   "outcome": "FAIL",
-   "detail": "FAIL(2)",
-   "cells": 61886,
-   "maxNonOrtho": 137.68582,
-   "maxSkew": 3.7176503,
-   "time": "1:24.33",
-   "failedChecks": 2,
-   "collapsed": 182,
+   "status": "PASS cells=61830 maxSkew=2.9090425 skewFaces=0 maxNonOrtho=73.254054 severe70=4 qualityPasses=1 time=0:03.77 memKB=192180",
+   "outcome": "PASS",
+   "detail": "PASS",
+   "cells": 61830,
+   "maxNonOrtho": 73.254054,
+   "maxSkew": 2.9090425,
+   "time": "0:03.77",
+   "failedChecks": 0,
+   "collapsed": 48,
    "collapsedPerPatch": {
     "wing_lower_7": {
-     "faces": 5157,
-     "collapsed": 182
+     "faces": 2256,
+     "collapsed": 48
     }
    },
-   "collapsedAudits": 3,
-   "coincident": 36,
+   "collapsedAudits": 1,
+   "coincident": 1,
    "coincidentPerPatch": {
     "wing_lower_7": {
-     "faces": 5157,
-     "coincident": 36
+     "faces": 2256,
+     "coincident": 1
     }
    },
-   "coincidentAudits": 3,
+   "coincidentAudits": 1,
    "layers": {
     "wing_lower": {
      "layers": 5,
-     "first": 0.0006082536680005861,
-     "stack": 0.005456476138996719,
-     "coveragePct": 99.81942237524311,
-     "allLayersPct": 99.03360742127118,
-     "stackRatio": 0.1930833856176477
+     "first": 0.0005991627387208913,
+     "stack": 0.005438132210567719,
+     "coveragePct": 99.85576403939554,
+     "allLayersPct": 99.36482914331494,
+     "stackRatio": 0.1924342656148522
     },
     "wing_upper": {
      "layers": 5,
-     "first": 0.0005862345617744746,
-     "stack": 0.005300245577736693,
-     "coveragePct": 99.78753404911183,
-     "allLayersPct": 99.1727104562272,
-     "stackRatio": 0.18755499606061435
+     "first": 0.0005875476666506443,
+     "stack": 0.0053151592215334165,
+     "coveragePct": 99.65171712939048,
+     "allLayersPct": 99.23958727986685,
+     "stackRatio": 0.18808273168390188
     }
    },
    "worstPatch": "wing_upper",
-   "stackRatioMin": 0.18755499606061435,
-   "coverageMin": 99.78753404911183,
+   "stackRatioMin": 0.18808273168390188,
+   "coverageMin": 99.65171712939048,
    "standoff": {
     "tol": 0.005651937500000001,
-    "pointMax": 0.00168,
+    "pointMax": 4e-05,
     "pointFaces": 0,
     "pointAreaPct": 0.0,
-    "centreMax": 0.00126,
+    "centreMax": 0.000424,
     "centreAreaPct": 0.0,
     "spots": 0,
-    "wallArea": 0.40786,
+    "wallArea": 0.40778,
     "surfaceArea": 0.40789542730496886,
-    "wallAreaRatio": 0.9999131461090336
+    "wallAreaRatio": 0.9997170174087718
    },
-   "seconds": 1.3,
-   "meshSeconds": 84.3
+   "seconds": 0.9,
+   "meshSeconds": 3.8
   },
   {
    "shape": "naca_te",
@@ -168,13 +168,13 @@
    },
    "wallCell": 0.015625,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=77655 maxSkew=2.8489565 skewFaces=0 maxNonOrtho=76.504538 severe70=81 qualityPasses=1 time=0:09.29 memKB=198576",
+   "status": "PASS cells=77655 maxSkew=2.4968411 skewFaces=0 maxNonOrtho=74.610671 severe70=80 qualityPasses=1 time=0:05.56 memKB=209076",
    "outcome": "PASS",
    "detail": "PASS",
    "cells": 77655,
-   "maxNonOrtho": 76.504538,
-   "maxSkew": 2.8489565,
-   "time": "0:09.29",
+   "maxNonOrtho": 74.610671,
+   "maxSkew": 2.4968411,
+   "time": "0:05.56",
    "failedChecks": 0,
    "collapsed": 0,
    "collapsedPerPatch": {},
@@ -185,24 +185,24 @@
    "layers": {
     "wing_lower": {
      "layers": 5,
-     "first": 0.00034055944572637014,
-     "stack": 0.0030422852041972837,
-     "coveragePct": 99.98469296453973,
-     "allLayersPct": 99.25794041815152,
-     "stackRatio": 0.1076545947012784
+     "first": 0.0003405916309604896,
+     "stack": 0.003042277730407291,
+     "coveragePct": 99.98546095748938,
+     "allLayersPct": 99.2615401805072,
+     "stackRatio": 0.10765433023303216
     },
     "wing_upper": {
      "layers": 5,
-     "first": 0.00030180017669896337,
-     "stack": 0.0026311374174930466,
-     "coveragePct": 99.97935692468512,
-     "allLayersPct": 99.47615260517429,
-     "stackRatio": 0.09310567986617144
+     "first": 0.0003018001766989625,
+     "stack": 0.002631137417493047,
+     "coveragePct": 99.98623064182783,
+     "allLayersPct": 99.48685933295043,
+     "stackRatio": 0.09310567986617145
     }
    },
    "worstPatch": "wing_upper",
-   "stackRatioMin": 0.09310567986617144,
-   "coverageMin": 99.97935692468512,
+   "stackRatioMin": 0.09310567986617145,
+   "coverageMin": 99.98546095748938,
    "standoff": {
     "tol": 0.005651937500000001,
     "pointMax": 0.00378,
@@ -211,202 +211,202 @@
     "centreMax": 0.00369,
     "centreAreaPct": 0.0,
     "spots": 0,
-    "wallArea": 0.40959,
+    "wallArea": 0.40958,
     "surfaceArea": 0.40789542730496886,
-    "wallAreaRatio": 1.004154429252192
-   },
-   "seconds": 1.1,
-   "meshSeconds": 9.3
-  },
-  {
-   "shape": "naca_te",
-   "method": "constraintPlanner",
-   "cut": "off",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 0.003125,
-    "stack": 0.028259687500000002
-   },
-   "wallCell": 0.015625,
-   "stackPerWallCell": 1.8086200000000001,
-   "status": "FAIL(2) cells=61886 maxSkew=3.7176503 skewFaces=0 maxNonOrtho=137.68582 severe70=13 qualityPasses=3 time=1:25.58 memKB=298992",
-   "outcome": "FAIL",
-   "detail": "FAIL(2)",
-   "cells": 61886,
-   "maxNonOrtho": 137.68582,
-   "maxSkew": 3.7176503,
-   "time": "1:25.58",
-   "failedChecks": 2,
-   "collapsed": 182,
-   "collapsedPerPatch": {
-    "wing_lower_7": {
-     "faces": 5157,
-     "collapsed": 182
-    }
-   },
-   "collapsedAudits": 3,
-   "coincident": 36,
-   "coincidentPerPatch": {
-    "wing_lower_7": {
-     "faces": 5157,
-     "coincident": 36
-    }
-   },
-   "coincidentAudits": 3,
-   "layers": {
-    "wing_lower": {
-     "layers": 5,
-     "first": 0.0006082536680005861,
-     "stack": 0.005456476138996719,
-     "coveragePct": 99.81942237524311,
-     "allLayersPct": 99.03360742127118,
-     "stackRatio": 0.1930833856176477
-    },
-    "wing_upper": {
-     "layers": 5,
-     "first": 0.0005862345617744746,
-     "stack": 0.005300245577736693,
-     "coveragePct": 99.78753404911183,
-     "allLayersPct": 99.1727104562272,
-     "stackRatio": 0.18755499606061435
-    }
-   },
-   "worstPatch": "wing_upper",
-   "stackRatioMin": 0.18755499606061435,
-   "coverageMin": 99.78753404911183,
-   "standoff": {
-    "tol": 0.005651937500000001,
-    "pointMax": 0.00168,
-    "pointFaces": 0,
-    "pointAreaPct": 0.0,
-    "centreMax": 0.00126,
-    "centreAreaPct": 0.0,
-    "spots": 0,
-    "wallArea": 0.40786,
-    "surfaceArea": 0.40789542730496886,
-    "wallAreaRatio": 0.9999131461090336
-   },
-   "seconds": 1.1,
-   "meshSeconds": 85.6
-  },
-  {
-   "shape": "naca_te",
-   "method": "constraintPlanner",
-   "cut": "on",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 0.003125,
-    "stack": 0.028259687500000002
-   },
-   "wallCell": 0.015625,
-   "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=77655 maxSkew=2.8489565 skewFaces=0 maxNonOrtho=76.504538 severe70=81 qualityPasses=1 time=0:09.72 memKB=204780",
-   "outcome": "PASS",
-   "detail": "PASS",
-   "cells": 77655,
-   "maxNonOrtho": 76.504538,
-   "maxSkew": 2.8489565,
-   "time": "0:09.72",
-   "failedChecks": 0,
-   "collapsed": 0,
-   "collapsedPerPatch": {},
-   "collapsedAudits": 1,
-   "coincident": 0,
-   "coincidentPerPatch": {},
-   "coincidentAudits": 1,
-   "layers": {
-    "wing_lower": {
-     "layers": 5,
-     "first": 0.00034055944572637014,
-     "stack": 0.0030422852041972837,
-     "coveragePct": 99.98469296453973,
-     "allLayersPct": 99.25794041815152,
-     "stackRatio": 0.1076545947012784
-    },
-    "wing_upper": {
-     "layers": 5,
-     "first": 0.00030180017669896337,
-     "stack": 0.0026311374174930466,
-     "coveragePct": 99.97935692468512,
-     "allLayersPct": 99.47615260517429,
-     "stackRatio": 0.09310567986617144
-    }
-   },
-   "worstPatch": "wing_upper",
-   "stackRatioMin": 0.09310567986617144,
-   "coverageMin": 99.97935692468512,
-   "standoff": {
-    "tol": 0.005651937500000001,
-    "pointMax": 0.00378,
-    "pointFaces": 0,
-    "pointAreaPct": 0.0,
-    "centreMax": 0.00369,
-    "centreAreaPct": 0.0,
-    "spots": 0,
-    "wallArea": 0.40959,
-    "surfaceArea": 0.40789542730496886,
-    "wallAreaRatio": 1.004154429252192
-   },
-   "seconds": 1.1,
-   "meshSeconds": 9.7
-  },
-  {
-   "shape": "naca_te",
-   "method": "offsetLayers",
-   "cut": "off",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 0.003125,
-    "stack": 0.028259687500000002
-   },
-   "wallCell": 0.015625,
-   "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=62500 maxSkew=3.0944484 skewFaces=0 maxNonOrtho=74.461243 severe70=7 qualityPasses=1 time=0:03.74 memKB=142328",
-   "outcome": "PASS",
-   "detail": "PASS",
-   "cells": 62500,
-   "maxNonOrtho": 74.461243,
-   "maxSkew": 3.0944484,
-   "time": "0:03.74",
-   "failedChecks": 0,
-   "layers": {
-    "wing_lower": {
-     "layers": 5,
-     "first": 0.0031399410639800537,
-     "stack": 0.02852673859705536,
-     "coveragePct": 88.13701661261015,
-     "allLayersPct": 87.85247729069006,
-     "stackRatio": 1.0094498956174005
-    },
-    "wing_upper": {
-     "layers": 5,
-     "first": 0.003151486670547446,
-     "stack": 0.02873137626170017,
-     "coveragePct": 92.39292245401332,
-     "allLayersPct": 91.88589778779586,
-     "stackRatio": 1.0166912235565297
-    }
-   },
-   "worstPatch": "wing_lower",
-   "stackRatioMin": 1.0094498956174005,
-   "coverageMin": 88.13701661261015,
-   "standoff": {
-    "tol": 0.005651937500000001,
-    "pointMax": 8.44e-17,
-    "pointFaces": 0,
-    "pointAreaPct": 0.0,
-    "centreMax": 0.000152,
-    "centreAreaPct": 0.0,
-    "spots": 0,
-    "wallArea": 0.40788,
-    "surfaceArea": 0.40789542730496886,
-    "wallAreaRatio": 0.9999621782840991
+    "wallAreaRatio": 1.0041299131646593
    },
    "seconds": 1.2,
-   "meshSeconds": 3.7
+   "meshSeconds": 5.6
+  },
+  {
+   "shape": "naca_te",
+   "method": "constraintPlanner",
+   "cut": "off",
+   "asked": {
+    "nLayers": 5,
+    "thicknessRatio": 1.3,
+    "first": 0.003125,
+    "stack": 0.028259687500000002
+   },
+   "wallCell": 0.015625,
+   "stackPerWallCell": 1.8086200000000001,
+   "status": "PASS cells=61734 maxSkew=2.9814325 skewFaces=0 maxNonOrtho=73.254054 severe70=4 qualityPasses=1 time=0:03.83 memKB=191964",
+   "outcome": "PASS",
+   "detail": "PASS",
+   "cells": 61734,
+   "maxNonOrtho": 73.254054,
+   "maxSkew": 2.9814325,
+   "time": "0:03.83",
+   "failedChecks": 0,
+   "collapsed": 48,
+   "collapsedPerPatch": {
+    "wing_lower_7": {
+     "faces": 2256,
+     "collapsed": 48
+    }
+   },
+   "collapsedAudits": 1,
+   "coincident": 1,
+   "coincidentPerPatch": {
+    "wing_lower_7": {
+     "faces": 2256,
+     "coincident": 1
+    }
+   },
+   "coincidentAudits": 1,
+   "layers": {
+    "wing_lower": {
+     "layers": 5,
+     "first": 0.0005991627387208913,
+     "stack": 0.005438132210567719,
+     "coveragePct": 99.85576403939552,
+     "allLayersPct": 99.35953255363225,
+     "stackRatio": 0.1924342656148522
+    },
+    "wing_upper": {
+     "layers": 5,
+     "first": 0.0005879233912667611,
+     "stack": 0.0053151592215334165,
+     "coveragePct": 99.65182997875809,
+     "allLayersPct": 99.02171464569648,
+     "stackRatio": 0.18808273168390188
+    }
+   },
+   "worstPatch": "wing_upper",
+   "stackRatioMin": 0.18808273168390188,
+   "coverageMin": 99.65182997875809,
+   "standoff": {
+    "tol": 0.005651937500000001,
+    "pointMax": 4e-05,
+    "pointFaces": 0,
+    "pointAreaPct": 0.0,
+    "centreMax": 0.000424,
+    "centreAreaPct": 0.0,
+    "spots": 0,
+    "wallArea": 0.40778,
+    "surfaceArea": 0.40789542730496886,
+    "wallAreaRatio": 0.9997170174087718
+   },
+   "seconds": 1.1,
+   "meshSeconds": 3.8
+  },
+  {
+   "shape": "naca_te",
+   "method": "constraintPlanner",
+   "cut": "on",
+   "asked": {
+    "nLayers": 5,
+    "thicknessRatio": 1.3,
+    "first": 0.003125,
+    "stack": 0.028259687500000002
+   },
+   "wallCell": 0.015625,
+   "stackPerWallCell": 1.8086200000000001,
+   "status": "PASS cells=77643 maxSkew=2.5927465 skewFaces=0 maxNonOrtho=74.610671 severe70=80 qualityPasses=1 time=0:05.42 memKB=216872",
+   "outcome": "PASS",
+   "detail": "PASS",
+   "cells": 77643,
+   "maxNonOrtho": 74.610671,
+   "maxSkew": 2.5927465,
+   "time": "0:05.42",
+   "failedChecks": 0,
+   "collapsed": 0,
+   "collapsedPerPatch": {},
+   "collapsedAudits": 1,
+   "coincident": 0,
+   "coincidentPerPatch": {},
+   "coincidentAudits": 1,
+   "layers": {
+    "wing_lower": {
+     "layers": 5,
+     "first": 0.0003405916309604896,
+     "stack": 0.003042277730407291,
+     "coveragePct": 99.98546095748938,
+     "allLayersPct": 99.24738014819727,
+     "stackRatio": 0.10765433023303216
+    },
+    "wing_upper": {
+     "layers": 5,
+     "first": 0.0003018001766989625,
+     "stack": 0.0026311374174930466,
+     "coveragePct": 99.98623064182783,
+     "allLayersPct": 99.44793523770888,
+     "stackRatio": 0.09310567986617144
+    }
+   },
+   "worstPatch": "wing_upper",
+   "stackRatioMin": 0.09310567986617144,
+   "coverageMin": 99.98546095748938,
+   "standoff": {
+    "tol": 0.005651937500000001,
+    "pointMax": 0.00378,
+    "pointFaces": 0,
+    "pointAreaPct": 0.0,
+    "centreMax": 0.00369,
+    "centreAreaPct": 0.0,
+    "spots": 0,
+    "wallArea": 0.40958,
+    "surfaceArea": 0.40789542730496886,
+    "wallAreaRatio": 1.0041299131646593
+   },
+   "seconds": 1.0,
+   "meshSeconds": 5.4
+  },
+  {
+   "shape": "naca_te",
+   "method": "offsetLayers",
+   "cut": "off",
+   "asked": {
+    "nLayers": 5,
+    "thicknessRatio": 1.3,
+    "first": 0.003125,
+    "stack": 0.028259687500000002
+   },
+   "wallCell": 0.015625,
+   "stackPerWallCell": 1.8086200000000001,
+   "status": "PASS cells=67141 maxSkew=3.4312239 skewFaces=0 maxNonOrtho=75.047771 severe70=2 qualityPasses=1 time=0:01.94 memKB=160912",
+   "outcome": "PASS",
+   "detail": "PASS",
+   "cells": 67141,
+   "maxNonOrtho": 75.047771,
+   "maxSkew": 3.4312239,
+   "time": "0:01.94",
+   "failedChecks": 0,
+   "layers": {
+    "wing_lower": {
+     "layers": 5,
+     "first": 0.003100638082368376,
+     "stack": 0.027663810184420774,
+     "coveragePct": 89.80482093648958,
+     "allLayersPct": 89.5162248967843,
+     "stackRatio": 0.978914228418866
+    },
+    "wing_upper": {
+     "layers": 5,
+     "first": 0.0030830094218777552,
+     "stack": 0.027373945828127643,
+     "coveragePct": 92.12253692401141,
+     "allLayersPct": 91.68108943459073,
+     "stackRatio": 0.9686570606319564
+    }
+   },
+   "worstPatch": "wing_upper",
+   "stackRatioMin": 0.9686570606319564,
+   "coverageMin": 89.80482093648958,
+   "standoff": {
+    "tol": 0.005651937500000001,
+    "pointMax": 8.44e-17,
+    "pointFaces": 0,
+    "pointAreaPct": 0.0,
+    "centreMax": 0.000152,
+    "centreAreaPct": 0.0,
+    "spots": 0,
+    "wallArea": 0.40788,
+    "surfaceArea": 0.40789542730496886,
+    "wallAreaRatio": 0.9999621782840991
+   },
+   "seconds": 0.9,
+   "meshSeconds": 1.9
   },
   {
    "shape": "naca_te",
@@ -420,35 +420,35 @@
    },
    "wallCell": 0.015625,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=62500 maxSkew=3.0944484 skewFaces=0 maxNonOrtho=74.461243 severe70=7 qualityPasses=1 time=0:03.71 memKB=143008",
+   "status": "PASS cells=67141 maxSkew=3.4312239 skewFaces=0 maxNonOrtho=75.047771 severe70=2 qualityPasses=1 time=0:01.90 memKB=160572",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 62500,
-   "maxNonOrtho": 74.461243,
-   "maxSkew": 3.0944484,
-   "time": "0:03.71",
+   "cells": 67141,
+   "maxNonOrtho": 75.047771,
+   "maxSkew": 3.4312239,
+   "time": "0:01.90",
    "failedChecks": 0,
    "layers": {
     "wing_lower": {
      "layers": 5,
-     "first": 0.0031399410639800537,
-     "stack": 0.02852673859705536,
-     "coveragePct": 88.13701661261015,
-     "allLayersPct": 87.85247729069006,
-     "stackRatio": 1.0094498956174005
+     "first": 0.003100638082368376,
+     "stack": 0.027663810184420774,
+     "coveragePct": 89.80482093648958,
+     "allLayersPct": 89.5162248967843,
+     "stackRatio": 0.978914228418866
     },
     "wing_upper": {
      "layers": 5,
-     "first": 0.003151486670547446,
-     "stack": 0.02873137626170017,
-     "coveragePct": 92.39292245401332,
-     "allLayersPct": 91.88589778779586,
-     "stackRatio": 1.0166912235565297
+     "first": 0.0030830094218777552,
+     "stack": 0.027373945828127643,
+     "coveragePct": 92.12253692401141,
+     "allLayersPct": 91.68108943459073,
+     "stackRatio": 0.9686570606319564
     }
    },
-   "worstPatch": "wing_lower",
-   "stackRatioMin": 1.0094498956174005,
-   "coverageMin": 88.13701661261015,
+   "worstPatch": "wing_upper",
+   "stackRatioMin": 0.9686570606319564,
+   "coverageMin": 89.80482093648958,
    "standoff": {
     "tol": 0.005651937500000001,
     "pointMax": 8.44e-17,
@@ -461,8 +461,8 @@
     "surfaceArea": 0.40789542730496886,
     "wallAreaRatio": 0.9999621782840991
    },
-   "seconds": 1.0,
-   "meshSeconds": 3.7
+   "seconds": 0.8,
+   "meshSeconds": 1.9
   },
   {
    "shape": "tip_gap",
@@ -476,13 +476,13 @@
    },
    "wallCell": 0.0125,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=180863 maxSkew=3.480448 skewFaces=0 maxNonOrtho=70.552281 severe70=1 qualityPasses=1 time=0:14.89 memKB=241980",
+   "status": "PASS cells=180863 maxSkew=3.480448 skewFaces=0 maxNonOrtho=70.552281 severe70=1 qualityPasses=1 time=0:06.99 memKB=243700",
    "outcome": "PASS",
    "detail": "PASS",
    "cells": 180863,
    "maxNonOrtho": 70.552281,
    "maxSkew": 3.480448,
-   "time": "0:14.89",
+   "time": "0:06.99",
    "failedChecks": 0,
    "layers": {
     "hub": {
@@ -525,8 +525,8 @@
     "surfaceArea": 0.8350529646018103,
     "wallAreaRatio": 0.9913263410719534
    },
-   "seconds": 2.1,
-   "meshSeconds": 14.9
+   "seconds": 2.4,
+   "meshSeconds": 7.0
   },
   {
    "shape": "tip_gap",
@@ -540,7 +540,7 @@
    },
    "wallCell": 0.0125,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "ERROR exit 1 (0:00.48): --> FOAM FATAL ERROR:  boundaryLayerArchitecture legacy cannot be combined with cut cells: choose legacyEnhanced or constraintPlanner",
+   "status": "ERROR exit 1 (0:00.21): --> FOAM FATAL ERROR:  boundaryLayerArchitecture legacy cannot be combined with cut cells: choose legacyEnhanced or constraintPlanner",
    "outcome": "REFUSED",
    "detail": "ERROR",
    "cells": null,
@@ -549,8 +549,8 @@
    "time": null,
    "failedChecks": null,
    "layers": {},
-   "seconds": 0.0,
-   "meshSeconds": 0.5
+   "seconds": 0.8,
+   "meshSeconds": 0.2
   },
   {
    "shape": "tip_gap",
@@ -564,14 +564,14 @@
    },
    "wallCell": 0.0125,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "FAIL(1) cells=159370 maxSkew=3.658109 skewFaces=0 maxNonOrtho=84.695619 severe70=36 qualityPasses=3 time=3:07.03 memKB=525580",
-   "outcome": "FAIL",
-   "detail": "FAIL(1)",
-   "cells": 159370,
-   "maxNonOrtho": 84.695619,
-   "maxSkew": 3.658109,
-   "time": "3:07.03",
-   "failedChecks": 1,
+   "status": "PASS cells=159309 maxSkew=3.4926356 skewFaces=0 maxNonOrtho=78.599575 severe70=27 qualityPasses=1 time=0:21.27 memKB=354208",
+   "outcome": "PASS",
+   "detail": "PASS",
+   "cells": 159309,
+   "maxNonOrtho": 78.599575,
+   "maxSkew": 3.4926356,
+   "time": "0:21.27",
+   "failedChecks": 0,
    "collapsed": 3286,
    "collapsedPerPatch": {
     "shroud": {
@@ -579,19 +579,15 @@
      "collapsed": 3286
     }
    },
-   "collapsedAudits": 3,
-   "coincident": 3288,
+   "collapsedAudits": 1,
+   "coincident": 3286,
    "coincidentPerPatch": {
     "shroud": {
      "faces": 10047,
      "coincident": 3286
-    },
-    "blade_tip": {
-     "faces": 1709,
-     "coincident": 2
     }
    },
-   "coincidentAudits": 3,
+   "coincidentAudits": 1,
    "layers": {
     "hub": {
      "layers": 5,
@@ -611,15 +607,165 @@
     },
     "blade": {
      "layers": 5,
-     "first": 0.000863013132403615,
-     "stack": 0.0077793362871060685,
-     "coveragePct": 98.92997745218108,
-     "allLayersPct": 96.48279689304398,
-     "stackRatio": 0.34410042074536684
+     "first": 0.0008648357621941485,
+     "stack": 0.0077877123307813064,
+     "coveragePct": 98.81537426663506,
+     "allLayersPct": 96.59404439217803,
+     "stackRatio": 0.3444709150968719
     }
    },
    "worstPatch": "blade",
-   "stackRatioMin": 0.34410042074536684,
+   "stackRatioMin": 0.3444709150968719,
+   "coverageMin": 98.42465914567343,
+   "standoff": {
+    "tol": 0.004521550000000001,
+    "pointMax": 0.00477,
+    "pointFaces": 24,
+    "pointAreaPct": 0.056,
+    "centreMax": 0.00303,
+    "centreAreaPct": 0.0,
+    "spots": 6,
+    "wallArea": 0.83361,
+    "surfaceArea": 0.8350529646018103,
+    "wallAreaRatio": 0.9982720082881229
+   },
+   "seconds": 2.3,
+   "meshSeconds": 21.3
+  },
+  {
+   "shape": "tip_gap",
+   "method": "legacyEnhanced",
+   "cut": "on",
+   "asked": {
+    "nLayers": 5,
+    "thicknessRatio": 1.3,
+    "first": 0.0025,
+    "stack": 0.022607750000000003
+   },
+   "wallCell": 0.0125,
+   "stackPerWallCell": 1.8086200000000001,
+   "status": "PASS cells=324680 maxSkew=3.4999438 skewFaces=0 maxNonOrtho=79.98851 severe70=291 qualityPasses=1 time=2:39.03 memKB=778772",
+   "outcome": "PASS",
+   "detail": "PASS",
+   "cells": 324680,
+   "maxNonOrtho": 79.98851,
+   "maxSkew": 3.4999438,
+   "time": "2:39.03",
+   "failedChecks": 0,
+   "collapsed": 0,
+   "collapsedPerPatch": {},
+   "collapsedAudits": 1,
+   "coincident": 0,
+   "coincidentPerPatch": {},
+   "coincidentAudits": 1,
+   "layers": {
+    "hub": {
+     "layers": 5,
+     "first": 0.0014356757998853467,
+     "stack": 0.012703122386439357,
+     "coveragePct": 100.0,
+     "allLayersPct": 99.71316942696949,
+     "stackRatio": 0.5618923770140485
+    },
+    "shroud": {
+     "layers": 5,
+     "first": 0.0012445302344458987,
+     "stack": 0.009564333794503162,
+     "coveragePct": 100.0,
+     "allLayersPct": 99.90417391370919,
+     "stackRatio": 0.4230555360220792
+    },
+    "blade": {
+     "layers": 5,
+     "first": 0.00022205744806685636,
+     "stack": 0.0019492687689942564,
+     "coveragePct": 97.9352253766277,
+     "allLayersPct": 95.97686545481172,
+     "stackRatio": 0.08622126346028491
+    }
+   },
+   "worstPatch": "blade",
+   "stackRatioMin": 0.08622126346028491,
+   "coverageMin": 97.9352253766277,
+   "standoff": {
+    "tol": 0.004521550000000001,
+    "pointMax": 0.0167,
+    "pointFaces": 433,
+    "pointAreaPct": 1.462,
+    "centreMax": 0.0146,
+    "centreAreaPct": 0.82,
+    "spots": 38,
+    "wallArea": 0.86248,
+    "surfaceArea": 0.8350529646018103,
+    "wallAreaRatio": 1.0328446656210222
+   },
+   "seconds": 2.7,
+   "meshSeconds": 159.0
+  },
+  {
+   "shape": "tip_gap",
+   "method": "constraintPlanner",
+   "cut": "off",
+   "asked": {
+    "nLayers": 5,
+    "thicknessRatio": 1.3,
+    "first": 0.0025,
+    "stack": 0.022607750000000003
+   },
+   "wallCell": 0.0125,
+   "stackPerWallCell": 1.8086200000000001,
+   "status": "PASS cells=158441 maxSkew=3.4926356 skewFaces=0 maxNonOrtho=78.599575 severe70=16 qualityPasses=1 time=0:21.55 memKB=353588",
+   "outcome": "PASS",
+   "detail": "PASS",
+   "cells": 158441,
+   "maxNonOrtho": 78.599575,
+   "maxSkew": 3.4926356,
+   "time": "0:21.55",
+   "failedChecks": 0,
+   "collapsed": 3286,
+   "collapsedPerPatch": {
+    "shroud": {
+     "faces": 10047,
+     "collapsed": 3286
+    }
+   },
+   "collapsedAudits": 1,
+   "coincident": 3286,
+   "coincidentPerPatch": {
+    "shroud": {
+     "faces": 10047,
+     "coincident": 3286
+    }
+   },
+   "coincidentAudits": 1,
+   "layers": {
+    "hub": {
+     "layers": 5,
+     "first": 0.0009798746243474684,
+     "stack": 0.008725586341467362,
+     "coveragePct": 99.99995414501149,
+     "allLayersPct": 13.815403847323028,
+     "stackRatio": 0.3859555392052442
+    },
+    "shroud": {
+     "layers": 5,
+     "first": 0.0024982929599828645,
+     "stack": 0.01551121360774992,
+     "coveragePct": 98.42465914567343,
+     "allLayersPct": 97.99014962749634,
+     "stackRatio": 0.6861016070926969
+    },
+    "blade": {
+     "layers": 5,
+     "first": 0.0008692575471547925,
+     "stack": 0.007703955323634701,
+     "coveragePct": 98.83782520214447,
+     "allLayersPct": 95.97706016847422,
+     "stackRatio": 0.34076612328226824
+    }
+   },
+   "worstPatch": "blade",
+   "stackRatioMin": 0.34076612328226824,
    "coverageMin": 98.42465914567343,
    "standoff": {
     "tol": 0.004521550000000001,
@@ -634,120 +780,7 @@
     "wallAreaRatio": 0.9982720082881229
    },
    "seconds": 2.2,
-   "meshSeconds": 187.0
-  },
-  {
-   "shape": "tip_gap",
-   "method": "legacyEnhanced",
-   "cut": "on",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 0.0025,
-    "stack": 0.022607750000000003
-   },
-   "wallCell": 0.0125,
-   "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=324678 maxSkew=3.4999438 skewFaces=0 maxNonOrtho=84.146444 severe70=384 qualityPasses=1 time=4:21.14 memKB=663580",
-   "outcome": "PASS",
-   "detail": "PASS",
-   "cells": 324678,
-   "maxNonOrtho": 84.146444,
-   "maxSkew": 3.4999438,
-   "time": "4:21.14",
-   "failedChecks": 0,
-   "collapsed": 0,
-   "collapsedPerPatch": {},
-   "collapsedAudits": 1,
-   "coincident": 0,
-   "coincidentPerPatch": {},
-   "coincidentAudits": 1,
-   "layers": {
-    "hub": {
-     "layers": 5,
-     "first": 0.0014356757998853467,
-     "stack": 0.012725791977125579,
-     "coveragePct": 100.0,
-     "allLayersPct": 99.74821507560077,
-     "stackRatio": 0.5628951123895822
-    },
-    "shroud": {
-     "layers": 5,
-     "first": 0.0012445302344458987,
-     "stack": 0.009564333794503162,
-     "coveragePct": 100.0,
-     "allLayersPct": 99.90417391370919,
-     "stackRatio": 0.4230555360220792
-    },
-    "blade": {
-     "layers": 5,
-     "first": 0.00022207337523974348,
-     "stack": 0.001914325507230185,
-     "coveragePct": 97.79851643686719,
-     "allLayersPct": 95.31617195423944,
-     "stackRatio": 0.0846756314639973
-    }
-   },
-   "worstPatch": "blade",
-   "stackRatioMin": 0.0846756314639973,
-   "coverageMin": 97.79851643686719,
-   "warnings": [
-    "Cut cells: patch blade: 6.5927323 % of its area is on a part thinner than the cells there (there the part is 0.006423571 thick on average and the cells 0.0125). The cut cannot follow a part thinner than a cell: it comes out blunt or stepped"
-   ],
-   "standoff": {
-    "tol": 0.004521550000000001,
-    "pointMax": 0.0167,
-    "pointFaces": 465,
-    "pointAreaPct": 1.61,
-    "centreMax": 0.0147,
-    "centreAreaPct": 1.022,
-    "spots": 42,
-    "wallArea": 0.865,
-    "surfaceArea": 0.8350529646018103,
-    "wallAreaRatio": 1.0358624382735648
-   },
-   "seconds": 280.0,
-   "meshSeconds": 261.1
-  },
-  {
-   "shape": "tip_gap",
-   "method": "constraintPlanner",
-   "cut": "off",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 0.0025,
-    "stack": 0.022607750000000003
-   },
-   "wallCell": 0.0125,
-   "stackPerWallCell": 1.8086200000000001,
-   "status": "ERROR exit 1 (1:24.70): --> FOAM FATAL ERROR:  Complex eigenvalues detected for symmTensor: (0.15999634 0.78382813 -2.3322922e-14 3.8400037 -1.1425988e-13 4)",
-   "outcome": "ERROR",
-   "detail": "ERROR",
-   "cells": null,
-   "maxNonOrtho": null,
-   "maxSkew": null,
-   "time": null,
-   "failedChecks": null,
-   "collapsed": 4419,
-   "collapsedPerPatch": {
-    "shroud": {
-     "faces": 11181,
-     "collapsed": 4419
-    }
-   },
-   "collapsedAudits": 2,
-   "coincident": 4419,
-   "coincidentPerPatch": {
-    "shroud": {
-     "faces": 11181,
-     "coincident": 4419
-    }
-   },
-   "coincidentAudits": 2,
-   "layers": {},
-   "seconds": 0.1,
-   "meshSeconds": 84.7
+   "meshSeconds": 21.6
   },
   {
    "shape": "tip_gap",
@@ -761,13 +794,13 @@
    },
    "wallCell": 0.0125,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=323108 maxSkew=3.4999438 skewFaces=0 maxNonOrtho=84.146444 severe70=380 qualityPasses=1 time=4:49.96 memKB=661160",
+   "status": "PASS cells=322751 maxSkew=3.4999438 skewFaces=0 maxNonOrtho=79.953627 severe70=276 qualityPasses=1 time=2:43.37 memKB=764516",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 323108,
-   "maxNonOrtho": 84.146444,
+   "cells": 322751,
+   "maxNonOrtho": 79.953627,
    "maxSkew": 3.4999438,
-   "time": "4:49.96",
+   "time": "2:43.37",
    "failedChecks": 0,
    "collapsed": 0,
    "collapsedPerPatch": {},
@@ -778,11 +811,11 @@
    "layers": {
     "hub": {
      "layers": 5,
-     "first": 0.0014920795331560721,
-     "stack": 0.012642655354301409,
-     "coveragePct": 100.0,
-     "allLayersPct": 99.75244573885475,
-     "stackRatio": 0.5592177617985605
+     "first": 0.0014920795331560747,
+     "stack": 0.012638148453020455,
+     "coveragePct": 99.99999999999999,
+     "allLayersPct": 99.71200560465672,
+     "stackRatio": 0.559018409749774
     },
     "shroud": {
      "layers": 5,
@@ -794,33 +827,30 @@
     },
     "blade": {
      "layers": 5,
-     "first": 0.0002230757148323398,
-     "stack": 0.0019245447401556853,
-     "coveragePct": 97.74818258818244,
-     "allLayersPct": 95.2710173111031,
-     "stackRatio": 0.08512765490399023
+     "first": 0.00021757885005351148,
+     "stack": 0.0018934110957355018,
+     "coveragePct": 97.3753750952622,
+     "allLayersPct": 95.16837120034248,
+     "stackRatio": 0.08375053226152543
     }
    },
    "worstPatch": "blade",
-   "stackRatioMin": 0.08512765490399023,
-   "coverageMin": 97.74818258818244,
-   "warnings": [
-    "Cut cells: patch blade: 6.5927323 % of its area is on a part thinner than the cells there (there the part is 0.006423571 thick on average and the cells 0.0125). The cut cannot follow a part thinner than a cell: it comes out blunt or stepped"
-   ],
+   "stackRatioMin": 0.08375053226152543,
+   "coverageMin": 97.3753750952622,
    "standoff": {
     "tol": 0.004521550000000001,
     "pointMax": 0.0163,
-    "pointFaces": 500,
-    "pointAreaPct": 1.748,
+    "pointFaces": 479,
+    "pointAreaPct": 1.546,
     "centreMax": 0.0145,
-    "centreAreaPct": 1.13,
-    "spots": 47,
-    "wallArea": 0.86614,
+    "centreAreaPct": 0.926,
+    "spots": 40,
+    "wallArea": 0.86274,
     "surfaceArea": 0.8350529646018103,
-    "wallAreaRatio": 1.0372276211401912
+    "wallAreaRatio": 1.0331560231169192
    },
-   "seconds": 309.0,
-   "meshSeconds": 290.0
+   "seconds": 2.6,
+   "meshSeconds": 163.4
   },
   {
    "shape": "tip_gap",
@@ -834,13 +864,13 @@
    },
    "wallCell": 0.0125,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=278443 maxSkew=3.4996647 skewFaces=0 maxNonOrtho=80.653257 severe70=2952 qualityPasses=3 time=4:39.09 memKB=555076",
+   "status": "PASS cells=274182 maxSkew=3.4998743 skewFaces=0 maxNonOrtho=79.995838 severe70=2074 qualityPasses=1 time=0:34.57 memKB=522380",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 278443,
-   "maxNonOrtho": 80.653257,
-   "maxSkew": 3.4996647,
-   "time": "4:39.09",
+   "cells": 274182,
+   "maxNonOrtho": 79.995838,
+   "maxSkew": 3.4998743,
+   "time": "0:34.57",
    "failedChecks": 0,
    "layers": {
     "hub": {
@@ -848,48 +878,43 @@
      "first": 0.002503496340105369,
      "stack": 0.02266746191696748,
      "coveragePct": 96.18701621996281,
-     "allLayersPct": 93.36853410629486,
+     "allLayersPct": 93.37187395105556,
      "stackRatio": 1.0026412144935908
     },
     "shroud": {
      "layers": 5,
-     "first": 0.0009100806591508282,
-     "stack": 0.007408322190057898,
-     "coveragePct": 99.84173905414984,
-     "allLayersPct": 99.69093289230256,
-     "stackRatio": 0.32768949541895576
+     "first": 0.000924938528000192,
+     "stack": 0.007498587459335033,
+     "coveragePct": 99.80768145727015,
+     "allLayersPct": 99.6743816229714,
+     "stackRatio": 0.33168216471497747
     },
     "blade": {
      "layers": 5,
-     "first": 0.0024612020481276815,
-     "stack": 0.02179250506406477,
-     "coveragePct": 89.51749747338563,
-     "allLayersPct": 88.51214397796839,
-     "stackRatio": 0.9639395810757271
+     "first": 0.002460677665062666,
+     "stack": 0.02171786049643481,
+     "coveragePct": 91.35508740527831,
+     "allLayersPct": 89.20733885139369,
+     "stackRatio": 0.9606378563295687
     }
    },
    "worstPatch": "shroud",
-   "stackRatioMin": 0.32768949541895576,
-   "coverageMin": 89.51749747338563,
-   "warnings": [
-    "Cut cells: patch blade: 6.5927323 % of its area is on a part thinner than the cells there (there the part is 0.006423571 thick on average and the cells 0.0125). The cut cannot follow a part thinner than a cell: it comes out blunt or stepped",
-    "Offset layers: at 5732 grid points the cells next to a layered wall are more than 1.5 times the layer thickness (up to 2.211631 times). Thin parts and sharp edges are not followed there: refine those walls to about the layer thickness, or a",
-    "Offset layers: the boundary layers end at their edge with patch side, which has none, and roll over that edge onto it (360 points of the layers' outer edge). The layer cells of such a roll are wedges; many end as single cells, or are absorb"
-   ],
+   "stackRatioMin": 0.33168216471497747,
+   "coverageMin": 91.35508740527831,
    "standoff": {
     "tol": 0.004521550000000001,
     "pointMax": 0.035,
-    "pointFaces": 827,
-    "pointAreaPct": 1.819,
+    "pointFaces": 303,
+    "pointAreaPct": 1.366,
     "centreMax": 0.033,
-    "centreAreaPct": 0.961,
-    "spots": 99,
-    "wallArea": 0.86495,
+    "centreAreaPct": 0.926,
+    "spots": 58,
+    "wallArea": 0.85734,
     "surfaceArea": 0.8350529646018103,
-    "wallAreaRatio": 1.035802561832046
+    "wallAreaRatio": 1.0266893674328994
    },
-   "seconds": 297.8,
-   "meshSeconds": 279.1
+   "seconds": 2.4,
+   "meshSeconds": 34.6
   },
   {
    "shape": "tip_gap",
@@ -903,13 +928,13 @@
    },
    "wallCell": 0.0125,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=275967 maxSkew=3.4995289 skewFaces=0 maxNonOrtho=81.311838 severe70=2719 qualityPasses=3 time=4:16.24 memKB=556480",
+   "status": "PASS cells=274177 maxSkew=3.4997576 skewFaces=0 maxNonOrtho=79.995838 severe70=2056 qualityPasses=1 time=0:33.28 memKB=523220",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 275967,
-   "maxNonOrtho": 81.311838,
-   "maxSkew": 3.4995289,
-   "time": "4:16.24",
+   "cells": 274177,
+   "maxNonOrtho": 79.995838,
+   "maxSkew": 3.4997576,
+   "time": "0:33.28",
    "failedChecks": 0,
    "layers": {
     "hub": {
@@ -917,48 +942,43 @@
      "first": 0.002503496340105369,
      "stack": 0.02266746191696748,
      "coveragePct": 96.18701621996281,
-     "allLayersPct": 93.35648719133617,
+     "allLayersPct": 93.37187395105556,
      "stackRatio": 1.0026412144935908
     },
     "shroud": {
      "layers": 5,
-     "first": 0.0009217502945494962,
-     "stack": 0.007499275239770421,
-     "coveragePct": 99.84842158533424,
-     "allLayersPct": 99.59450584326125,
-     "stackRatio": 0.33171258704516904
+     "first": 0.000924938528000192,
+     "stack": 0.007498587459335033,
+     "coveragePct": 99.80768145727015,
+     "allLayersPct": 99.6743816229714,
+     "stackRatio": 0.33168216471497747
     },
     "blade": {
      "layers": 5,
-     "first": 0.00247283071708297,
-     "stack": 0.022124330698725145,
-     "coveragePct": 90.59699114833958,
-     "allLayersPct": 89.33087168012916,
-     "stackRatio": 0.9786170980626175
+     "first": 0.00246092499394908,
+     "stack": 0.021767406779138965,
+     "coveragePct": 91.52230239948027,
+     "allLayersPct": 89.7172923013679,
+     "stackRatio": 0.9628294181923881
     }
    },
    "worstPatch": "shroud",
-   "stackRatioMin": 0.33171258704516904,
-   "coverageMin": 90.59699114833958,
-   "warnings": [
-    "Cut cells: patch blade: 6.5927323 % of its area is on a part thinner than the cells there (there the part is 0.006423571 thick on average and the cells 0.0125). The cut cannot follow a part thinner than a cell: it comes out blunt or stepped",
-    "Offset layers: at 5732 grid points the cells next to a layered wall are more than 1.5 times the layer thickness (up to 2.211631 times). Thin parts and sharp edges are not followed there: refine those walls to about the layer thickness, or a",
-    "Offset layers: the boundary layers end at their edge with patch side, which has none, and roll over that edge onto it (360 points of the layers' outer edge). The layer cells of such a roll are wedges; many end as single cells, or are absorb"
-   ],
+   "stackRatioMin": 0.33168216471497747,
+   "coverageMin": 91.52230239948027,
    "standoff": {
     "tol": 0.004521550000000001,
     "pointMax": 0.035,
-    "pointFaces": 787,
-    "pointAreaPct": 1.843,
+    "pointFaces": 305,
+    "pointAreaPct": 1.366,
     "centreMax": 0.033,
-    "centreAreaPct": 0.968,
-    "spots": 96,
-    "wallArea": 0.86424,
+    "centreAreaPct": 0.926,
+    "spots": 59,
+    "wallArea": 0.85736,
     "surfaceArea": 0.8350529646018103,
-    "wallAreaRatio": 1.0349523163624805
+    "wallAreaRatio": 1.026713318009507
    },
-   "seconds": 272.7,
-   "meshSeconds": 256.2
+   "seconds": 2.0,
+   "meshSeconds": 33.3
   },
   {
    "shape": "slot",
@@ -972,13 +992,13 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=42921 maxSkew=3.3575742 skewFaces=0 maxNonOrtho=76.846289 severe70=10 qualityPasses=1 time=0:04.59 memKB=105596",
+   "status": "PASS cells=42921 maxSkew=3.3575742 skewFaces=0 maxNonOrtho=76.846289 severe70=10 qualityPasses=1 time=0:02.26 memKB=104348",
    "outcome": "PASS",
    "detail": "PASS",
    "cells": 42921,
    "maxNonOrtho": 76.846289,
    "maxSkew": 3.3575742,
-   "time": "0:04.59",
+   "time": "0:02.26",
    "failedChecks": 0,
    "layers": {
     "body": {
@@ -1005,8 +1025,8 @@
     "surfaceArea": 1.9321767500020393,
     "wallAreaRatio": 0.7759124521079233
    },
-   "seconds": 1.1,
-   "meshSeconds": 4.6
+   "seconds": 0.5,
+   "meshSeconds": 2.3
   },
   {
    "shape": "slot",
@@ -1020,7 +1040,7 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "ERROR exit 1 (0:00.15): --> FOAM FATAL ERROR:  boundaryLayerArchitecture legacy cannot be combined with cut cells: choose legacyEnhanced or constraintPlanner",
+   "status": "ERROR exit 1 (0:00.05): --> FOAM FATAL ERROR:  boundaryLayerArchitecture legacy cannot be combined with cut cells: choose legacyEnhanced or constraintPlanner",
    "outcome": "REFUSED",
    "detail": "ERROR",
    "cells": null,
@@ -1044,13 +1064,13 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=40758 maxSkew=3.3247554 skewFaces=0 maxNonOrtho=75.698989 severe70=8 qualityPasses=1 time=0:06.16 memKB=126392",
+   "status": "PASS cells=40742 maxSkew=3.2149083 skewFaces=0 maxNonOrtho=75.698989 severe70=8 qualityPasses=1 time=0:03.04 memKB=138728",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 40758,
+   "cells": 40742,
    "maxNonOrtho": 75.698989,
-   "maxSkew": 3.3247554,
-   "time": "0:06.16",
+   "maxSkew": 3.2149083,
+   "time": "0:03.04",
    "failedChecks": 0,
    "collapsed": 0,
    "collapsedPerPatch": {},
@@ -1061,10 +1081,10 @@
    "layers": {
     "body": {
      "layers": 5,
-     "first": 0.0019351261320807805,
+     "first": 0.0019360014746300476,
      "stack": 0.01781721926121709,
      "coveragePct": 99.99999999999999,
-     "allLayersPct": 99.56726085861723,
+     "allLayersPct": 99.47889279858708,
      "stackRatio": 0.3940511386851209
     }
    },
@@ -1083,8 +1103,8 @@
     "surfaceArea": 1.9321767500020393,
     "wallAreaRatio": 0.776067717406504
    },
-   "seconds": 1.1,
-   "meshSeconds": 6.2
+   "seconds": 0.5,
+   "meshSeconds": 3.0
   },
   {
    "shape": "slot",
@@ -1098,13 +1118,13 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=54563 maxSkew=3.432811 skewFaces=0 maxNonOrtho=79.771605 severe70=362 qualityPasses=1 time=0:32.29 memKB=150932",
+   "status": "PASS cells=54557 maxSkew=3.432811 skewFaces=0 maxNonOrtho=79.771605 severe70=362 qualityPasses=1 time=0:23.17 memKB=159588",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 54563,
+   "cells": 54557,
    "maxNonOrtho": 79.771605,
    "maxSkew": 3.432811,
-   "time": "0:32.29",
+   "time": "0:23.17",
    "failedChecks": 0,
    "collapsed": 0,
    "collapsedPerPatch": {},
@@ -1115,30 +1135,30 @@
    "layers": {
     "body": {
      "layers": 5,
-     "first": 0.0010260552245407656,
-     "stack": 0.009323875030720059,
-     "coveragePct": 99.26527065157335,
-     "allLayersPct": 91.04304108616816,
-     "stackRatio": 0.2062097075277296
+     "first": 0.0010264272607281586,
+     "stack": 0.00931943744060251,
+     "coveragePct": 99.60470161514966,
+     "allLayersPct": 91.22112570801877,
+     "stackRatio": 0.20611156441048994
     }
    },
    "worstPatch": "body",
-   "stackRatioMin": 0.2062097075277296,
-   "coverageMin": 99.26527065157335,
+   "stackRatioMin": 0.20611156441048994,
+   "coverageMin": 99.60470161514966,
    "standoff": {
     "tol": 0.009043100000000002,
-    "pointMax": 0.026,
-    "pointFaces": 135,
-    "pointAreaPct": 2.807,
-    "centreMax": 0.027,
-    "centreAreaPct": 4.44,
+    "pointMax": 0.0167,
+    "pointFaces": 104,
+    "pointAreaPct": 2.171,
+    "centreMax": 0.0169,
+    "centreAreaPct": 3.943,
     "spots": 17,
-    "wallArea": 2.0876,
+    "wallArea": 2.0745,
     "surfaceArea": 1.9321767500020393,
-    "wallAreaRatio": 1.0804394577244534
+    "wallAreaRatio": 1.073659539686424
    },
-   "seconds": 1.1,
-   "meshSeconds": 32.3
+   "seconds": 0.5,
+   "meshSeconds": 23.2
   },
   {
    "shape": "slot",
@@ -1152,13 +1172,13 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=40758 maxSkew=3.3247554 skewFaces=0 maxNonOrtho=75.698989 severe70=8 qualityPasses=1 time=0:06.31 memKB=126144",
+   "status": "PASS cells=40718 maxSkew=3.2149083 skewFaces=0 maxNonOrtho=75.698989 severe70=8 qualityPasses=1 time=0:03.37 memKB=139060",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 40758,
+   "cells": 40718,
    "maxNonOrtho": 75.698989,
-   "maxSkew": 3.3247554,
-   "time": "0:06.31",
+   "maxSkew": 3.2149083,
+   "time": "0:03.37",
    "failedChecks": 0,
    "collapsed": 0,
    "collapsedPerPatch": {},
@@ -1169,10 +1189,10 @@
    "layers": {
     "body": {
      "layers": 5,
-     "first": 0.001982671418309031,
+     "first": 0.0019829447480783696,
      "stack": 0.01781721926121709,
      "coveragePct": 99.99999999999999,
-     "allLayersPct": 98.53022591440019,
+     "allLayersPct": 98.1372192712477,
      "stackRatio": 0.3940511386851209
     }
    },
@@ -1191,8 +1211,8 @@
     "surfaceArea": 1.9321767500020393,
     "wallAreaRatio": 0.776067717406504
    },
-   "seconds": 0.8,
-   "meshSeconds": 6.3
+   "seconds": 0.7,
+   "meshSeconds": 3.4
   },
   {
    "shape": "slot",
@@ -1206,13 +1226,13 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=54563 maxSkew=3.432811 skewFaces=0 maxNonOrtho=79.771605 severe70=362 qualityPasses=1 time=0:33.67 memKB=154848",
+   "status": "PASS cells=54168 maxSkew=3.4677432 skewFaces=0 maxNonOrtho=79.664659 severe70=245 qualityPasses=1 time=0:22.78 memKB=159784",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 54563,
-   "maxNonOrtho": 79.771605,
-   "maxSkew": 3.432811,
-   "time": "0:33.67",
+   "cells": 54168,
+   "maxNonOrtho": 79.664659,
+   "maxSkew": 3.4677432,
+   "time": "0:22.78",
    "failedChecks": 0,
    "collapsed": 0,
    "collapsedPerPatch": {},
@@ -1223,30 +1243,30 @@
    "layers": {
     "body": {
      "layers": 5,
-     "first": 0.0010260552245407656,
-     "stack": 0.009323875030720059,
-     "coveragePct": 99.26527065157335,
-     "allLayersPct": 91.04304108616816,
-     "stackRatio": 0.2062097075277296
+     "first": 0.0010226997151908147,
+     "stack": 0.00929916332546345,
+     "coveragePct": 99.61310703014651,
+     "allLayersPct": 90.04162964731668,
+     "stackRatio": 0.2056631758017372
     }
    },
    "worstPatch": "body",
-   "stackRatioMin": 0.2062097075277296,
-   "coverageMin": 99.26527065157335,
+   "stackRatioMin": 0.2056631758017372,
+   "coverageMin": 99.61310703014651,
    "standoff": {
     "tol": 0.009043100000000002,
-    "pointMax": 0.026,
-    "pointFaces": 135,
-    "pointAreaPct": 2.807,
-    "centreMax": 0.027,
-    "centreAreaPct": 4.44,
+    "pointMax": 0.0167,
+    "pointFaces": 104,
+    "pointAreaPct": 2.171,
+    "centreMax": 0.0169,
+    "centreAreaPct": 3.943,
     "spots": 17,
-    "wallArea": 2.0876,
+    "wallArea": 2.0747,
     "surfaceArea": 1.9321767500020393,
-    "wallAreaRatio": 1.0804394577244534
+    "wallAreaRatio": 1.0737630498854778
    },
-   "seconds": 1.2,
-   "meshSeconds": 33.7
+   "seconds": 0.7,
+   "meshSeconds": 22.8
   },
   {
    "shape": "slot",
@@ -1260,26 +1280,26 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=48515 maxSkew=3.4894233 skewFaces=0 maxNonOrtho=79.438921 severe70=127 qualityPasses=1 time=0:03.55 memKB=135604",
+   "status": "PASS cells=48523 maxSkew=3.4894233 skewFaces=0 maxNonOrtho=78.883535 severe70=119 qualityPasses=1 time=0:01.54 memKB=136932",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 48515,
-   "maxNonOrtho": 79.438921,
+   "cells": 48523,
+   "maxNonOrtho": 78.883535,
    "maxSkew": 3.4894233,
-   "time": "0:03.55",
+   "time": "0:01.54",
    "failedChecks": 0,
    "layers": {
     "body": {
      "layers": 5,
      "first": 0.00500254398882625,
-     "stack": 0.04568538448018293,
+     "stack": 0.04568538448018292,
      "coveragePct": 87.09924711940744,
      "allLayersPct": 85.22034586859567,
-     "stackRatio": 1.0103921106740592
+     "stackRatio": 1.010392110674059
     }
    },
    "worstPatch": "body",
-   "stackRatioMin": 1.0103921106740592,
+   "stackRatioMin": 1.010392110674059,
    "coverageMin": 87.09924711940744,
    "standoff": {
     "tol": 0.009043100000000002,
@@ -1293,8 +1313,8 @@
     "surfaceArea": 1.9321767500020393,
     "wallAreaRatio": 0.9325751383759784
    },
-   "seconds": 1.2,
-   "meshSeconds": 3.5
+   "seconds": 0.7,
+   "meshSeconds": 1.5
   },
   {
    "shape": "slot",
@@ -1308,26 +1328,26 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=48515 maxSkew=3.4894233 skewFaces=0 maxNonOrtho=79.438921 severe70=127 qualityPasses=1 time=0:03.94 memKB=136132",
+   "status": "PASS cells=48523 maxSkew=3.4894233 skewFaces=0 maxNonOrtho=78.883535 severe70=119 qualityPasses=1 time=0:01.73 memKB=136204",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 48515,
-   "maxNonOrtho": 79.438921,
+   "cells": 48523,
+   "maxNonOrtho": 78.883535,
    "maxSkew": 3.4894233,
-   "time": "0:03.94",
+   "time": "0:01.73",
    "failedChecks": 0,
    "layers": {
     "body": {
      "layers": 5,
      "first": 0.00500254398882625,
-     "stack": 0.04568538448018293,
+     "stack": 0.04568538448018292,
      "coveragePct": 87.09924711940744,
      "allLayersPct": 85.22034586859567,
-     "stackRatio": 1.0103921106740592
+     "stackRatio": 1.010392110674059
     }
    },
    "worstPatch": "body",
-   "stackRatioMin": 1.0103921106740592,
+   "stackRatioMin": 1.010392110674059,
    "coverageMin": 87.09924711940744,
    "standoff": {
     "tol": 0.009043100000000002,
@@ -1341,8 +1361,8 @@
     "surfaceArea": 1.9321767500020393,
     "wallAreaRatio": 0.9325751383759784
    },
-   "seconds": 1.1,
-   "meshSeconds": 3.9
+   "seconds": 0.6,
+   "meshSeconds": 1.7
   },
   {
    "shape": "cube_rotated",
@@ -1356,7 +1376,7 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "ERROR exit 1 (0:16.30): --> FOAM FATAL ERROR:  Complex eigenvalues detected for symmTensor: (1.3454915 -0.47552826 -0.80901699 1.6545085 -0.58778525 1)",
+   "status": "ERROR exit 1 (0:09.13): --> FOAM FATAL ERROR:  Complex eigenvalues detected for symmTensor: (1.309017 0.95105652 -6.6613381e-16 0.69098301 9.4368957e-16 2)",
    "outcome": "ERROR",
    "detail": "ERROR",
    "cells": null,
@@ -1366,7 +1386,7 @@
    "failedChecks": null,
    "layers": {},
    "seconds": 0.0,
-   "meshSeconds": 16.3
+   "meshSeconds": 9.1
   },
   {
    "shape": "cube_rotated",
@@ -1380,7 +1400,7 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "ERROR exit 1 (0:00.18): --> FOAM FATAL ERROR:  boundaryLayerArchitecture legacy cannot be combined with cut cells: choose legacyEnhanced or constraintPlanner",
+   "status": "ERROR exit 1 (0:00.05): --> FOAM FATAL ERROR:  boundaryLayerArchitecture legacy cannot be combined with cut cells: choose legacyEnhanced or constraintPlanner",
    "outcome": "REFUSED",
    "detail": "ERROR",
    "cells": null,
@@ -1390,7 +1410,7 @@
    "failedChecks": null,
    "layers": {},
    "seconds": 0.0,
-   "meshSeconds": 0.2
+   "meshSeconds": 0.1
   },
   {
    "shape": "cube_rotated",
@@ -1404,47 +1424,47 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=77574 maxSkew=3.3848733 skewFaces=0 maxNonOrtho=77.546163 severe70=22 qualityPasses=2 time=0:25.62 memKB=189072",
+   "status": "PASS cells=67795 maxSkew=3.3770421 skewFaces=0 maxNonOrtho=79.599027 severe70=23 qualityPasses=1 time=0:06.73 memKB=196376",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 77574,
-   "maxNonOrtho": 77.546163,
-   "maxSkew": 3.3848733,
-   "time": "0:25.62",
+   "cells": 67795,
+   "maxNonOrtho": 79.599027,
+   "maxSkew": 3.3770421,
+   "time": "0:06.73",
    "failedChecks": 0,
    "collapsed": 0,
    "collapsedPerPatch": {},
-   "collapsedAudits": 2,
+   "collapsedAudits": 1,
    "coincident": 0,
    "coincidentPerPatch": {},
-   "coincidentAudits": 2,
+   "coincidentAudits": 1,
    "layers": {
     "body": {
      "layers": 5,
-     "first": 0.001777942506783315,
-     "stack": 0.015760316877203084,
-     "coveragePct": 100.0,
-     "allLayersPct": 99.08567943974681,
-     "stackRatio": 0.3485600485940238
+     "first": 0.0018747150295370155,
+     "stack": 0.016526856530531913,
+     "coveragePct": 99.90272530027298,
+     "allLayersPct": 98.72007421919162,
+     "stackRatio": 0.3655130769433471
     }
    },
    "worstPatch": "body",
-   "stackRatioMin": 0.3485600485940238,
-   "coverageMin": 100.0,
+   "stackRatioMin": 0.3655130769433471,
+   "coverageMin": 99.90272530027298,
    "standoff": {
     "tol": 0.009043100000000002,
-    "pointMax": 0.00653,
+    "pointMax": 0.00717,
     "pointFaces": 0,
     "pointAreaPct": 0.0,
-    "centreMax": 0.00587,
+    "centreMax": 0.0051,
     "centreAreaPct": 0.0,
     "spots": 0,
-    "wallArea": 2.1615,
+    "wallArea": 2.1618,
     "surfaceArea": 2.1599999999991075,
-    "wallAreaRatio": 1.000694444444858
+    "wallAreaRatio": 1.000833333333747
    },
-   "seconds": 1.4,
-   "meshSeconds": 25.6
+   "seconds": 0.6,
+   "meshSeconds": 6.7
   },
   {
    "shape": "cube_rotated",
@@ -1458,18 +1478,18 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=76803 maxSkew=3.4347496 skewFaces=0 maxNonOrtho=74.945277 severe70=4 qualityPasses=1 time=0:14.11 memKB=188524",
+   "status": "PASS cells=76810 maxSkew=3.4545647 skewFaces=0 maxNonOrtho=77.44281 severe70=4 qualityPasses=1 time=0:07.51 memKB=214812",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 76803,
-   "maxNonOrtho": 74.945277,
-   "maxSkew": 3.4347496,
-   "time": "0:14.11",
+   "cells": 76810,
+   "maxNonOrtho": 77.44281,
+   "maxSkew": 3.4545647,
+   "time": "0:07.51",
    "failedChecks": 0,
    "collapsed": 2,
    "collapsedPerPatch": {
     "body_7": {
-     "faces": 1046,
+     "faces": 1047,
      "collapsed": 1
     },
     "body_9": {
@@ -1481,7 +1501,7 @@
    "coincident": 2,
    "coincidentPerPatch": {
     "body_7": {
-     "faces": 1046,
+     "faces": 1047,
      "coincident": 1
     },
     "body_9": {
@@ -1493,30 +1513,30 @@
    "layers": {
     "body": {
      "layers": 5,
-     "first": 0.0011841379493937718,
-     "stack": 0.010755642945780419,
-     "coveragePct": 99.99635853711575,
-     "allLayersPct": 96.8975659115375,
-     "stackRatio": 0.2378751301164516
+     "first": 0.0011828162586065725,
+     "stack": 0.010741960275710182,
+     "coveragePct": 99.9990742585971,
+     "allLayersPct": 97.21215424857651,
+     "stackRatio": 0.23757251994803066
     }
    },
    "worstPatch": "body",
-   "stackRatioMin": 0.2378751301164516,
-   "coverageMin": 99.99635853711575,
+   "stackRatioMin": 0.23757251994803066,
+   "coverageMin": 99.9990742585971,
    "standoff": {
     "tol": 0.009043100000000002,
-    "pointMax": 0.0011,
+    "pointMax": 8.86e-12,
     "pointFaces": 0,
     "pointAreaPct": 0.0,
     "centreMax": 0.00735,
     "centreAreaPct": 0.0,
     "spots": 0,
-    "wallArea": 2.1593,
+    "wallArea": 2.1592,
     "surfaceArea": 2.1599999999991075,
-    "wallAreaRatio": 0.999675925926339
+    "wallAreaRatio": 0.9996296296300425
    },
-   "seconds": 1.3,
-   "meshSeconds": 14.1
+   "seconds": 0.7,
+   "meshSeconds": 7.5
   },
   {
    "shape": "cube_rotated",
@@ -1530,47 +1550,47 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=82299 maxSkew=3.3848008 skewFaces=0 maxNonOrtho=81.119851 severe70=26 qualityPasses=2 time=0:28.75 memKB=195972",
+   "status": "PASS cells=67687 maxSkew=3.4524054 skewFaces=0 maxNonOrtho=77.46529 severe70=11 qualityPasses=1 time=0:06.50 memKB=180532",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 82299,
-   "maxNonOrtho": 81.119851,
-   "maxSkew": 3.3848008,
-   "time": "0:28.75",
+   "cells": 67687,
+   "maxNonOrtho": 77.46529,
+   "maxSkew": 3.4524054,
+   "time": "0:06.50",
    "failedChecks": 0,
    "collapsed": 0,
    "collapsedPerPatch": {},
-   "collapsedAudits": 2,
+   "collapsedAudits": 1,
    "coincident": 0,
    "coincidentPerPatch": {},
-   "coincidentAudits": 2,
+   "coincidentAudits": 1,
    "layers": {
     "body": {
      "layers": 5,
-     "first": 0.0017332473573970094,
-     "stack": 0.015211219104532228,
-     "coveragePct": 100.0,
-     "allLayersPct": 97.02153917967925,
-     "stackRatio": 0.3364160322131178
+     "first": 0.0018916784096949112,
+     "stack": 0.01623707708263071,
+     "coveragePct": 99.90289580873177,
+     "allLayersPct": 96.13751106663182,
+     "stackRatio": 0.3591042249368183
     }
    },
    "worstPatch": "body",
-   "stackRatioMin": 0.3364160322131178,
-   "coverageMin": 100.0,
+   "stackRatioMin": 0.3591042249368183,
+   "coverageMin": 99.90289580873177,
    "standoff": {
     "tol": 0.009043100000000002,
-    "pointMax": 0.00694,
+    "pointMax": 0.00717,
     "pointFaces": 0,
     "pointAreaPct": 0.0,
-    "centreMax": 0.00511,
+    "centreMax": 0.0051,
     "centreAreaPct": 0.0,
     "spots": 0,
-    "wallArea": 2.162,
+    "wallArea": 2.1618,
     "surfaceArea": 2.1599999999991075,
-    "wallAreaRatio": 1.0009259259263394
+    "wallAreaRatio": 1.000833333333747
    },
-   "seconds": 1.2,
-   "meshSeconds": 28.8
+   "seconds": 0.6,
+   "meshSeconds": 6.5
   },
   {
    "shape": "cube_rotated",
@@ -1584,18 +1604,18 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=76803 maxSkew=3.4347496 skewFaces=0 maxNonOrtho=74.945277 severe70=4 qualityPasses=1 time=0:14.27 memKB=189964",
+   "status": "PASS cells=76778 maxSkew=3.4545647 skewFaces=0 maxNonOrtho=77.44281 severe70=4 qualityPasses=1 time=0:06.85 memKB=214628",
    "outcome": "PASS",
    "detail": "PASS",
-   "cells": 76803,
-   "maxNonOrtho": 74.945277,
-   "maxSkew": 3.4347496,
-   "time": "0:14.27",
+   "cells": 76778,
+   "maxNonOrtho": 77.44281,
+   "maxSkew": 3.4545647,
+   "time": "0:06.85",
    "failedChecks": 0,
    "collapsed": 2,
    "collapsedPerPatch": {
     "body_7": {
-     "faces": 1046,
+     "faces": 1047,
      "collapsed": 1
     },
     "body_9": {
@@ -1607,7 +1627,7 @@
    "coincident": 2,
    "coincidentPerPatch": {
     "body_7": {
-     "faces": 1046,
+     "faces": 1047,
      "coincident": 1
     },
     "body_9": {
@@ -1619,30 +1639,30 @@
    "layers": {
     "body": {
      "layers": 5,
-     "first": 0.0011841379493937718,
-     "stack": 0.010755642945780419,
-     "coveragePct": 99.99635853711575,
-     "allLayersPct": 96.8975659115375,
-     "stackRatio": 0.2378751301164516
+     "first": 0.0011829546300421274,
+     "stack": 0.01073996011132812,
+     "coveragePct": 99.9990742585971,
+     "allLayersPct": 97.09138017756709,
+     "stackRatio": 0.23752828369316095
     }
    },
    "worstPatch": "body",
-   "stackRatioMin": 0.2378751301164516,
-   "coverageMin": 99.99635853711575,
+   "stackRatioMin": 0.23752828369316095,
+   "coverageMin": 99.9990742585971,
    "standoff": {
     "tol": 0.009043100000000002,
-    "pointMax": 0.0011,
+    "pointMax": 8.86e-12,
     "pointFaces": 0,
     "pointAreaPct": 0.0,
     "centreMax": 0.00735,
     "centreAreaPct": 0.0,
     "spots": 0,
-    "wallArea": 2.1593,
+    "wallArea": 2.1592,
     "surfaceArea": 2.1599999999991075,
-    "wallAreaRatio": 0.999675925926339
+    "wallAreaRatio": 0.9996296296300425
    },
-   "seconds": 1.2,
-   "meshSeconds": 14.3
+   "seconds": 0.7,
+   "meshSeconds": 6.8
   },
   {
    "shape": "cube_rotated",
@@ -1656,13 +1676,13 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=68318 maxSkew=3.4987973 skewFaces=0 maxNonOrtho=79.835315 severe70=165 qualityPasses=1 time=0:05.57 memKB=168348",
+   "status": "PASS cells=68318 maxSkew=3.4987973 skewFaces=0 maxNonOrtho=79.835315 severe70=165 qualityPasses=1 time=0:02.50 memKB=169692",
    "outcome": "PASS",
    "detail": "PASS",
    "cells": 68318,
    "maxNonOrtho": 79.835315,
    "maxSkew": 3.4987973,
-   "time": "0:05.57",
+   "time": "0:02.50",
    "failedChecks": 0,
    "layers": {
     "body": {
@@ -1689,8 +1709,8 @@
     "surfaceArea": 2.1599999999991075,
     "wallAreaRatio": 0.9958796296300411
    },
-   "seconds": 1.2,
-   "meshSeconds": 5.6
+   "seconds": 0.7,
+   "meshSeconds": 2.5
   },
   {
    "shape": "cube_rotated",
@@ -1704,13 +1724,13 @@
    },
    "wallCell": 0.025,
    "stackPerWallCell": 1.8086200000000001,
-   "status": "PASS cells=68318 maxSkew=3.4987973 skewFaces=0 maxNonOrtho=79.835315 severe70=165 qualityPasses=1 time=0:05.76 memKB=168784",
+   "status": "PASS cells=68318 maxSkew=3.4987973 skewFaces=0 maxNonOrtho=79.835315 severe70=165 qualityPasses=1 time=0:02.33 memKB=170120",
    "outcome": "PASS",
    "detail": "PASS",
    "cells": 68318,
    "maxNonOrtho": 79.835315,
    "maxSkew": 3.4987973,
-   "time": "0:05.76",
+   "time": "0:02.33",
    "failedChecks": 0,
    "layers": {
     "body": {
@@ -1737,556 +1757,8 @@
     "surfaceArea": 2.1599999999991075,
     "wallAreaRatio": 0.9958796296300411
    },
-   "seconds": 1.0,
-   "meshSeconds": 5.8
-  },
-  {
-   "shape": "rotor37",
-   "method": "legacy",
-   "cut": "off",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 5e-05,
-    "stack": 0.0004521550000000001
-   },
-   "wallCell": 0.002,
-   "stackPerWallCell": 0.22607750000000004,
-   "status": "FAIL(1) cells=422191 maxSkew=3.4973578 skewFaces=0 maxNonOrtho=83.812435 severe70=218 qualityPasses=3 time=4:36.76 memKB=577316",
-   "outcome": "FAIL",
-   "detail": "FAIL(1)",
-   "cells": 422191,
-   "maxNonOrtho": 83.812435,
-   "maxSkew": 3.4973578,
-   "time": "4:36.76",
-   "failedChecks": 1,
-   "layers": {
-    "hub": {
-     "layers": 4,
-     "first": 4.828689672623189e-05,
-     "stack": 0.00029771874257099556,
-     "coveragePct": 99.91529773711619,
-     "allLayersPct": 0.02143588064588594,
-     "stackRatio": 0.65844399060277
-    },
-    "shroud": {
-     "layers": 5,
-     "first": 2.075182093752795e-05,
-     "stack": 0.00018719863386315938,
-     "coveragePct": 99.9994279462523,
-     "allLayersPct": 6.5676517952635605,
-     "stackRatio": 0.4140142956799313
-    },
-    "blade_1": {
-     "layers": 5,
-     "first": 1.508939685201658e-05,
-     "stack": 0.00010510952681007924,
-     "coveragePct": 99.02198263246073,
-     "allLayersPct": 10.242602267674135,
-     "stackRatio": 0.23246348444688042
-    },
-    "blade_2": {
-     "layers": 5,
-     "first": 2.2407065321039614e-05,
-     "stack": 0.0001945911393751532,
-     "coveragePct": 99.77420895815236,
-     "allLayersPct": 5.451263303907234,
-     "stackRatio": 0.4303637897958734
-    },
-    "blade_3": {
-     "layers": 5,
-     "first": 3.513234438139127e-05,
-     "stack": 0.0002933029492532776,
-     "coveragePct": 99.72472526483641,
-     "allLayersPct": 12.937447637652202,
-     "stackRatio": 0.6486778853562993
-    },
-    "blade_4": {
-     "layers": 5,
-     "first": 1.2250769550968869e-05,
-     "stack": 0.00010104124310973691,
-     "coveragePct": 99.94764303029068,
-     "allLayersPct": 54.623747895749645,
-     "stackRatio": 0.22346594223161725
-    }
-   },
-   "worstPatch": "blade_4",
-   "stackRatioMin": 0.22346594223161725,
-   "coverageMin": 99.02198263246073,
-   "standoff": {
-    "tol": 9.043100000000003e-05,
-    "pointMax": 0.00475,
-    "pointFaces": 3352,
-    "pointAreaPct": 12.195,
-    "centreMax": 0.00379,
-    "centreAreaPct": 8.937,
-    "spots": 51,
-    "wallArea": 0.014125,
-    "surfaceArea": 0.015050316903377641,
-    "wallAreaRatio": 0.9385184438760902
-   },
-   "seconds": 5.2,
-   "meshSeconds": 276.8
-  },
-  {
-   "shape": "rotor37",
-   "method": "legacy",
-   "cut": "on",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 5e-05,
-    "stack": 0.0004521550000000001
-   },
-   "wallCell": 0.002,
-   "stackPerWallCell": 0.22607750000000004,
-   "status": "ERROR exit 1 (0:01.47): --> FOAM FATAL ERROR:  boundaryLayerArchitecture legacy cannot be combined with cut cells: choose legacyEnhanced or constraintPlanner",
-   "outcome": "REFUSED",
-   "detail": "ERROR",
-   "cells": null,
-   "maxNonOrtho": null,
-   "maxSkew": null,
-   "time": null,
-   "failedChecks": null,
-   "layers": {},
-   "seconds": 0.0,
-   "meshSeconds": 1.5
-  },
-  {
-   "shape": "rotor37",
-   "method": "legacyEnhanced",
-   "cut": "off",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 5e-05,
-    "stack": 0.0004521550000000001
-   },
-   "wallCell": 0.002,
-   "stackPerWallCell": 0.22607750000000004,
-   "status": "TIMEOUT after 5 min 2 s",
-   "lastBadFaces": 32,
-   "outcome": "STALL",
-   "detail": "TIMEOUT",
-   "cells": null,
-   "maxNonOrtho": null,
-   "maxSkew": null,
-   "time": null,
-   "failedChecks": null,
-   "collapsed": 6098,
-   "collapsedPerPatch": {
-    "shroud": {
-     "faces": 22909,
-     "collapsed": 6067
-    },
-    "blade_1": {
-     "faces": 2738,
-     "collapsed": 9
-    },
-    "blade_2": {
-     "faces": 10665,
-     "collapsed": 9
-    },
-    "blade_3": {
-     "faces": 15173,
-     "collapsed": 13
-    }
-   },
-   "collapsedAudits": 2,
-   "coincident": 6103,
-   "coincidentPerPatch": {
-    "shroud": {
-     "faces": 22909,
-     "coincident": 6067
-    },
-    "blade_1": {
-     "faces": 2738,
-     "coincident": 9
-    },
-    "blade_2": {
-     "faces": 10665,
-     "coincident": 9
-    },
-    "blade_3": {
-     "faces": 15173,
-     "coincident": 13
-    },
-    "blade_tip": {
-     "faces": 1352,
-     "coincident": 5
-    }
-   },
-   "coincidentAudits": 2,
-   "layers": {},
-   "seconds": 0.0,
-   "meshSeconds": 302.0
-  },
-  {
-   "shape": "rotor37",
-   "method": "legacyEnhanced",
-   "cut": "on",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 5e-05,
-    "stack": 0.0004521550000000001
-   },
-   "wallCell": 0.002,
-   "stackPerWallCell": 0.22607750000000004,
-   "status": "TIMEOUT after 5 min 2 s",
-   "lastBadFaces": 120195,
-   "outcome": "STALL",
-   "detail": "TIMEOUT",
-   "cells": null,
-   "maxNonOrtho": null,
-   "maxSkew": null,
-   "time": null,
-   "failedChecks": null,
-   "collapsed": 31477,
-   "collapsedPerPatch": {
-    "shroud": {
-     "faces": 65999,
-     "collapsed": 31474
-    },
-    "blade_2": {
-     "faces": 17420,
-     "collapsed": 1
-    },
-    "blade_3": {
-     "faces": 16614,
-     "collapsed": 2
-    }
-   },
-   "collapsedAudits": 1,
-   "coincident": 31481,
-   "coincidentPerPatch": {
-    "shroud": {
-     "faces": 65999,
-     "coincident": 31474
-    },
-    "blade_2": {
-     "faces": 17420,
-     "coincident": 1
-    },
-    "blade_3": {
-     "faces": 16614,
-     "coincident": 2
-    },
-    "blade_tip": {
-     "faces": 14507,
-     "coincident": 4
-    }
-   },
-   "coincidentAudits": 1,
-   "layers": {},
-   "seconds": 0.0,
-   "meshSeconds": 302.0
-  },
-  {
-   "shape": "rotor37",
-   "method": "constraintPlanner",
-   "cut": "off",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 5e-05,
-    "stack": 0.0004521550000000001
-   },
-   "wallCell": 0.002,
-   "stackPerWallCell": 0.22607750000000004,
-   "status": "TIMEOUT after 5 min 2 s",
-   "lastBadFaces": 9,
-   "outcome": "STALL",
-   "detail": "TIMEOUT",
-   "cells": null,
-   "maxNonOrtho": null,
-   "maxSkew": null,
-   "time": null,
-   "failedChecks": null,
-   "collapsed": 6098,
-   "collapsedPerPatch": {
-    "shroud": {
-     "faces": 22909,
-     "collapsed": 6067
-    },
-    "blade_1": {
-     "faces": 2738,
-     "collapsed": 9
-    },
-    "blade_2": {
-     "faces": 10665,
-     "collapsed": 9
-    },
-    "blade_3": {
-     "faces": 15173,
-     "collapsed": 13
-    }
-   },
-   "collapsedAudits": 2,
-   "coincident": 6103,
-   "coincidentPerPatch": {
-    "shroud": {
-     "faces": 22909,
-     "coincident": 6067
-    },
-    "blade_1": {
-     "faces": 2738,
-     "coincident": 9
-    },
-    "blade_2": {
-     "faces": 10665,
-     "coincident": 9
-    },
-    "blade_3": {
-     "faces": 15173,
-     "coincident": 13
-    },
-    "blade_tip": {
-     "faces": 1352,
-     "coincident": 5
-    }
-   },
-   "coincidentAudits": 2,
-   "layers": {},
-   "seconds": 0.0,
-   "meshSeconds": 302.0
-  },
-  {
-   "shape": "rotor37",
-   "method": "constraintPlanner",
-   "cut": "on",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 5e-05,
-    "stack": 0.0004521550000000001
-   },
-   "wallCell": 0.002,
-   "stackPerWallCell": 0.22607750000000004,
-   "status": "TIMEOUT after 5 min 2 s",
-   "lastBadFaces": 120195,
-   "outcome": "STALL",
-   "detail": "TIMEOUT",
-   "cells": null,
-   "maxNonOrtho": null,
-   "maxSkew": null,
-   "time": null,
-   "failedChecks": null,
-   "collapsed": 31477,
-   "collapsedPerPatch": {
-    "shroud": {
-     "faces": 65999,
-     "collapsed": 31474
-    },
-    "blade_2": {
-     "faces": 17420,
-     "collapsed": 1
-    },
-    "blade_3": {
-     "faces": 16614,
-     "collapsed": 2
-    }
-   },
-   "collapsedAudits": 1,
-   "coincident": 31481,
-   "coincidentPerPatch": {
-    "shroud": {
-     "faces": 65999,
-     "coincident": 31474
-    },
-    "blade_2": {
-     "faces": 17420,
-     "coincident": 1
-    },
-    "blade_3": {
-     "faces": 16614,
-     "coincident": 2
-    },
-    "blade_tip": {
-     "faces": 14507,
-     "coincident": 4
-    }
-   },
-   "coincidentAudits": 1,
-   "layers": {},
-   "seconds": 0.0,
-   "meshSeconds": 302.0
-  },
-  {
-   "shape": "rotor37",
-   "method": "offsetLayers",
-   "cut": "off",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 5e-05,
-    "stack": 0.0004521550000000001
-   },
-   "wallCell": 0.002,
-   "stackPerWallCell": 0.22607750000000004,
-   "status": "PASS cells=715758 maxSkew=3.4999781 skewFaces=0 maxNonOrtho=79.98357 severe70=1330 qualityPasses=2 time=4:35.58 memKB=1352068",
-   "outcome": "PASS",
-   "detail": "PASS",
-   "cells": 715758,
-   "maxNonOrtho": 79.98357,
-   "maxSkew": 3.4999781,
-   "time": "4:35.58",
-   "failedChecks": 0,
-   "layers": {
-    "hub": {
-     "layers": 5,
-     "first": 5.002029854332636e-05,
-     "stack": 0.00045256219909707395,
-     "coveragePct": 98.7876590283937,
-     "allLayersPct": 96.27117126236757,
-     "stackRatio": 1.0009005741329275
-    },
-    "shroud": {
-     "layers": 5,
-     "first": 4.3122914667981734e-05,
-     "stack": 0.000362930663927321,
-     "coveragePct": 99.06715110104277,
-     "allLayersPct": 98.42184793109087,
-     "stackRatio": 0.8026686953087347
-    },
-    "blade_1": {
-     "layers": 5,
-     "first": 4.8427343350139345e-05,
-     "stack": 0.00040686208378265293,
-     "coveragePct": 61.037778080195366,
-     "allLayersPct": 46.902444917386035,
-     "stackRatio": 0.8998287838963471
-    },
-    "blade_2": {
-     "layers": 5,
-     "first": 4.924920252247758e-05,
-     "stack": 0.000430684557919134,
-     "coveragePct": 90.53766040781863,
-     "allLayersPct": 81.98936036864269,
-     "stackRatio": 0.9525153054132629
-    },
-    "blade_3": {
-     "layers": 5,
-     "first": 4.923689795608304e-05,
-     "stack": 0.00043135975245892414,
-     "coveragePct": 92.04904891045074,
-     "allLayersPct": 84.56602697899065,
-     "stackRatio": 0.9540085865663855
-    },
-    "blade_4": {
-     "layers": 5,
-     "first": 4.813153546249347e-05,
-     "stack": 0.00043093317611625145,
-     "coveragePct": 49.58598984359176,
-     "allLayersPct": 37.5215881921126,
-     "stackRatio": 0.9530651571170314
-    }
-   },
-   "worstPatch": "shroud",
-   "stackRatioMin": 0.8026686953087347,
-   "coverageMin": 49.58598984359176,
-   "standoff": {
-    "tol": 9.043100000000003e-05,
-    "pointMax": 0.00258,
-    "pointFaces": 11012,
-    "pointAreaPct": 10.051,
-    "centreMax": 0.00112,
-    "centreAreaPct": 11.244,
-    "spots": 653,
-    "wallArea": 0.015315,
-    "surfaceArea": 0.015050316903377641,
-    "wallAreaRatio": 1.017586546404412
-   },
-   "seconds": 9.8,
-   "meshSeconds": 275.6
-  },
-  {
-   "shape": "rotor37",
-   "method": "offsetLayers",
-   "cut": "on",
-   "asked": {
-    "nLayers": 5,
-    "thicknessRatio": 1.3,
-    "first": 5e-05,
-    "stack": 0.0004521550000000001
-   },
-   "wallCell": 0.002,
-   "stackPerWallCell": 0.22607750000000004,
-   "status": "PASS cells=715909 maxSkew=3.4999781 skewFaces=0 maxNonOrtho=79.98357 severe70=1351 qualityPasses=2 time=4:39.95 memKB=1329748",
-   "outcome": "PASS",
-   "detail": "PASS",
-   "cells": 715909,
-   "maxNonOrtho": 79.98357,
-   "maxSkew": 3.4999781,
-   "time": "4:39.95",
-   "failedChecks": 0,
-   "layers": {
-    "hub": {
-     "layers": 5,
-     "first": 5.0020298543337755e-05,
-     "stack": 0.0004525621990970637,
-     "coveragePct": 98.7876590283937,
-     "allLayersPct": 96.34976357640635,
-     "stackRatio": 1.000900574132905
-    },
-    "shroud": {
-     "layers": 5,
-     "first": 4.3243680237318614e-05,
-     "stack": 0.0003637671070692304,
-     "coveragePct": 99.06503696338625,
-     "allLayersPct": 98.73603414634131,
-     "stackRatio": 0.8045185988637311
-    },
-    "blade_1": {
-     "layers": 5,
-     "first": 4.8427343350139345e-05,
-     "stack": 0.00040735846837010726,
-     "coveragePct": 61.037778080189,
-     "allLayersPct": 46.931053788525865,
-     "stackRatio": 0.9009266034216301
-    },
-    "blade_2": {
-     "layers": 5,
-     "first": 4.929123641032087e-05,
-     "stack": 0.00043154517866971854,
-     "coveragePct": 90.93926078127463,
-     "allLayersPct": 81.01403506953993,
-     "stackRatio": 0.9544186809163195
-    },
-    "blade_3": {
-     "layers": 5,
-     "first": 4.934648368723487e-05,
-     "stack": 0.0004340046351834324,
-     "coveragePct": 91.92048727499876,
-     "allLayersPct": 84.07783263367364,
-     "stackRatio": 0.9598580911046706
-    },
-    "blade_4": {
-     "layers": 5,
-     "first": 4.8111704272177286e-05,
-     "stack": 0.0004308394781033409,
-     "coveragePct": 49.581070162080806,
-     "allLayersPct": 37.51134077247544,
-     "stackRatio": 0.9528579316901081
-    }
-   },
-   "worstPatch": "shroud",
-   "stackRatioMin": 0.8045185988637311,
-   "coverageMin": 49.581070162080806,
-   "standoff": {
-    "tol": 9.043100000000003e-05,
-    "pointMax": 0.00258,
-    "pointFaces": 11005,
-    "pointAreaPct": 10.051,
-    "centreMax": 0.00112,
-    "centreAreaPct": 11.248,
-    "spots": 649,
-    "wallArea": 0.015314,
-    "surfaceArea": 0.015050316903377641,
-    "wallAreaRatio": 1.0175201026207747
-   },
-   "seconds": 7.5,
-   "meshSeconds": 279.9
+   "seconds": 0.6,
+   "meshSeconds": 2.3
   }
  ]
 }

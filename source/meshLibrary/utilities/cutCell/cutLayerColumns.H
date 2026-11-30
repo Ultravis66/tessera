@@ -722,6 +722,8 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
             {
                 if( !keLimit || noHair[i] || rimFoot[i] || kf[i] >= 0 ) continue;
                 edgeOf[i] = surface.knifeEdgeAt(W[i], 1e-4*mag(P[capPoints[i]] - W[i]));
+                // (an edge the layers do not thin towards - thin layers there, knifeEdgeThinFrom - bends no hair)
+                if( edgeOf[i] >= 0 && surface.keTmin[edgeOf[i]] >= GREAT ) edgeOf[i] = -1;
                 if( edgeOf[i] >= 0 ) need[i] = 3;
             }
             if( layerEdgeFans_ )
@@ -1331,6 +1333,20 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
         std::vector<char> why(nF0, 0);
         std::vector<label> whyLayer(nF0, -1);          // the layer it failed at (diagnostics)
         std::vector<scalar> whyValue(nF0, 0);
+        // a column of a stack several grid cells thick: its height (volume over mean cross-section)
+        // against the size of the grid cell its cap face was cut from
+        auto tallColumn = [&](const label r) -> bool
+        {
+            if( layerTallColumn_ <= 0 ) return false;
+            const label own = nfOwn[r];
+            if( own < 0 || own >= label(refVol.size()) || refVol[own] <= 0 ) return false;
+            std::vector<loop> whole;
+            vector ws;
+            groupCell(r, 0, nLay, whole, ws);
+            const cellShape qw = shapeOf(whole);
+            const scalar a0 = mag(ws), a1 = capArea[r];
+            return qw.vol > 0 && a1 > VSMALL && 3*qw.vol/(a0 + a1 + std::sqrt(a0*a1)) >= layerTallColumn_*std::cbrt(refVol[own]);
+        };
         auto layersFit = [&](const label r) -> bool
         {
             std::vector<loop> cellFaces;
@@ -1388,52 +1404,79 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                 core[r] = m; coreSet[r] = 1; top[r] = nTop;
                 return true;
             }
-            for( label j = jFirst; j < nLay; ++j )
+            // A column many times taller than wide (a stack several cells thick) is a poor
+            // single cell: twenty layer cells of each column beside it meet it at 85 degrees
+            // (wing tip in fine cells, 2026-11-29: 252 such cells carried 5000 of those faces, and
+            // the final repair spent its time merging the layers round them). Such a column
+            // keeps its layers above a first cell that takes the first m of them, where the
+            // first layers on their own have no volume or do not see their centre. (The lean
+            // allowed is the same for every column: layer cells leaning 63 degrees stopped the
+            // Rotor 37 flow run.)
+            const bool tall = tallColumn(r);
+            auto fitsFrom = [&](const label m) -> bool
             {
-                groupCell(r, j, j + 1, cellFaces, wallSide);
-                const cellShape q = shapeOf(cellFaces);
-                if( q.vol <= 0 ) { why[r] = 1; whyLayer[r] = j; return false; }
-                if( block ? q.worstHeight < 0.05 : q.worstFace < 0.05 )
+                for( label j = jFirst; j < nLay; ++j )
                 {
-                    why[r] = 2; whyLayer[r] = j; whyValue[r] = block ? q.worstHeight : q.worstFace;
-                    // diagnostics: the faces of that cell that hardly see its centre
-                    if( block && getenv("CFMESH_LAYER_DEBUG") )
+                    // (the first m layers are one cell)
+                    if( j == 0 && m > 1 ) { groupCell(r, 0, m, cellFaces, wallSide); }
+                    else if( j > 0 && j < m ) continue;
+                    else groupCell(r, j, j + 1, cellFaces, wallSide);
+                    const cellShape q = shapeOf(cellFaces);
+                    if( q.vol <= 0 ) { why[r] = 1; whyLayer[r] = j; return false; }
+                    if( block ? q.worstHeight < 0.05 : q.worstFace < 0.05 )
                     {
-                        std::ofstream ob((std::string(getenv("CFMESH_LAYER_DEBUG")) + ".blockcell").c_str(), std::ios::app);
-                        ob << "block " << r << " layer " << j << " vol " << q.vol << " centre " << q.centre.x() << ' ' << q.centre.y() << ' ' << q.centre.z()
-                           << " faces " << label(cellFaces.size()) << "\n";
-                        for( const loop& X : cellFaces )
+                        why[r] = 2; whyLayer[r] = j; whyValue[r] = block ? q.worstHeight : q.worstFace;
+                        // diagnostics: the faces of that cell that hardly see its centre
+                        if( block && getenv("CFMESH_LAYER_DEBUG") )
                         {
-                            vector A; point C;
-                            loopGeometry(X, A, C);
-                            if( mag(A) < VSMALL ) continue;
-                            const scalar hgt = (A & (C - q.centre))/mag(A);
-                            ob << (hgt < 0 ? " BAD" : " ok ") << " height " << hgt << " area " << mag(A) << " :";
-                            for( const point& x : X ) ob << " (" << x.x() << ' ' << x.y() << ' ' << x.z() << ")";
-                            ob << "\n";
+                            std::ofstream ob((std::string(getenv("CFMESH_LAYER_DEBUG")) + ".blockcell").c_str(), std::ios::app);
+                            ob << "block " << r << " layer " << j << " vol " << q.vol << " centre " << q.centre.x() << ' ' << q.centre.y() << ' ' << q.centre.z()
+                               << " faces " << label(cellFaces.size()) << "\n";
+                            for( const loop& X : cellFaces )
+                            {
+                                vector A; point C;
+                                loopGeometry(X, A, C);
+                                if( mag(A) < VSMALL ) continue;
+                                const scalar hgt = (A & (C - q.centre))/mag(A);
+                                ob << (hgt < 0 ? " BAD" : " ok ") << " height " << hgt << " area " << mag(A) << " :";
+                                for( const point& x : X ) ob << " (" << x.x() << ' ' << x.y() << ' ' << x.z() << ")";
+                                ob << "\n";
+                            }
                         }
+                        return false;
                     }
-                    return false;
+                    if( j == 0 )
+                    {
+                        // the wall faces: at least a quarter of the cap's area,
+                        // or the cells next to the wall are slivers
+                        // (a wedge of a fan stands on the edge by design)
+                        bool wedge = true;
+                        for( const label f : members[r] ) if( !wedgeFace[f] ) { wedge = false; break; }
+                        // (a tall column narrows gently whatever it stands on: like a wedge, it may stand on a line or a point)
+                        if( !wedge && !tall && mag(wallSide) < 0.25*capArea[r] ) { why[r] = 3; return false; }
+                    }
+                    else
+                    {
+                        // the faces between this cell and the one below against
+                        // the line joining their centres
+                        const vector d = below - q.centre;
+                        if( (d & wallSide) < cosMaxSkew*mag(d)*mag(wallSide) ) { why[r] = 4; whyLayer[r] = j; return false; }
+                    }
+                    below = q.centre;
                 }
-                if( j == 0 )
-                {
-                    // the wall faces: at least a quarter of the cap's area,
-                    // or the cells next to the wall are slivers
-                    // (a wedge of a fan stands on the edge by design)
-                    bool wedge = true;
-                    for( const label f : members[r] ) if( !wedgeFace[f] ) { wedge = false; break; }
-                    if( !wedge && mag(wallSide) < 0.25*capArea[r] ) { why[r] = 3; return false; }
-                }
-                else
-                {
-                    // the faces between this cell and the one below against
-                    // the line joining their centres
-                    const vector d = below - q.centre;
-                    if( (d & wallSide) < cosMaxSkew*mag(d)*mag(wallSide) ) { why[r] = 4; return false; }
-                }
-                below = q.centre;
+                return true;
+            };
+            if( fitsFrom(1) ) return true;
+            if( !tall || why[r] == 0 ) return false;
+            const char why0 = why[r]; const label layer0 = whyLayer[r]; const scalar value0 = whyValue[r];
+            for( label m = max(label(2), layer0 + 1); m < nLay; )
+            {
+                why[r] = 0; whyLayer[r] = -1;
+                if( fitsFrom(m) ) { core[r] = m; coreSet[r] = 1; why[r] = 0; return true; }
+                m = max(m + 1, whyLayer[r] + 1);
             }
-            return true;
+            why[r] = why0; whyLayer[r] = layer0; whyValue[r] = value0;
+            return false;
         };
         // is the group valid as one cell from cap to wall?
         auto oneCellFits = [&](const label r) -> bool
@@ -1510,6 +1553,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
         // where it is, the layer thickness off the wall. That fills a corner
         // of the flow with solid no larger than the face times the layer
         // thickness, and is always valid; it is the last resort, and counted.
+        // (a sliver many times taller than wide: with layers, see layersFit)
         std::vector<char> mode(nF0, 0);
         std::vector<label> roots;
         for( label f = 0; f < nF0; ++f ) if( capFace[f] && gRoot(f) == f ) roots.push_back(f);
@@ -1519,7 +1563,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
             const label r = roots[k];
             if( members[r].size() == 1 )
             {
-                mode[r] = (!sliver[r] && layersFit(r)) ? 0 : (oneCellFits(r) ? 1 : 2);
+                mode[r] = (!(sliver[r] && !tallColumn(r)) && layersFit(r)) ? 0 : (oneCellFits(r) ? 1 : 2);
                 continue;
             }
             if( layersFit(r) ) { mode[r] = 0; continue; }
@@ -1554,7 +1598,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
             }
             for( const label f : parts )
             {
-                mode[f] = (!sliver[f] && layersFit(f)) ? 0 : (oneCellFits(f) ? 1 : 2);
+                mode[f] = (!(sliver[f] && !tallColumn(f)) && layersFit(f)) ? 0 : (oneCellFits(f) ? 1 : 2);
                 if( f != r ) roots.push_back(f);
             }
         }
@@ -1764,7 +1808,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
             if( !capFace[f] || gRoot(f) != f || mode[f] != 0 ) continue;
             bool wedge = true;
             for( const label g : members[f] ) if( !wedgeFace[g] ) { wedge = false; break; }
-            if( !wedge ) { core[f] = 1; continue; }
+            if( !wedge ) { if( !coreSet[f] ) core[f] = 1; else if( core[f] > 1 ) ++nCoreCells; continue; }
             scalar hair = 0, longest = 0; label nH = 0;
             for( const label g : members[f] )
             {
@@ -1803,6 +1847,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                 }
         std::vector<label> colBase(nF0, -1);
         label nColumns = 0, nLayerCells = 0, nSingle = 0, nSingleFaces = 0, nNoColumn = 0;
+        label nSingleWhy[6] = {0, 0, 0, 0, 0, 0};
         scalar areaAll = 0, areaSingle = 0, areaNone = 0;
         for( label f = 0; f < nF0; ++f )
         {
@@ -1818,7 +1863,11 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                 const label nC = nLay - core[f] - top[f] + 2;
                 nNewCells += nC; nLayerCells += nC; ++nColumns;
             }
-            else { nNewCells += 1; ++nSingle; nSingleFaces += members[f].size(); areaSingle += capArea[f]; }
+            else
+            {
+                nNewCells += 1; ++nSingle; nSingleFaces += members[f].size(); areaSingle += capArea[f];
+                ++nSingleWhy[sliver[f] ? 5 : min(max(label(why[f]), label(0)), label(4))];
+            }
         }
         // a face without a column is not a cap face any more: a wall face.
         // Where it stands over a wall without layers (in a roll over the
@@ -2309,7 +2358,9 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
             << " of a grid face merged into a neighbour (" << nTakenApart << " merged groups taken apart again); "
             << nSingle << " columns (" << nSingleFaces << " cap faces, " << 100*areaSingle/max(areaAll, VSMALL)
             << " % of the layered area) made as one cell without layers, because their layer cells would be"
-            << " invalid, pinched at the wall or lean more than " << layerMaxSkewDeg_ << " degrees; "
+            << " invalid, pinched at the wall or lean more than " << layerMaxSkewDeg_ << " degrees ("
+            << nSingleWhy[1] << " a layer cell without volume, " << nSingleWhy[2] << " a layer cell with a face that does not see its centre, "
+            << nSingleWhy[3] << " pinched, " << nSingleWhy[4] << " leaning, " << nSingleWhy[5] + nSingleWhy[0] << " other); "
             << nJoined << " faces under which nothing fits, and " << nJoinedSkew << " cells without layers whose wall face"
             << " would be skewed, built as one cell with a face next to them; "
             << nOpen << " faces (" << 100*areaOpen/max(areaAll, VSMALL)

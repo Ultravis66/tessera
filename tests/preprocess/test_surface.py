@@ -268,6 +268,13 @@ if cad.available():
     check(len(fine.T) > 2 * len(m.T), 'more per circle gives more triangles (%d against %d)' % (len(fine.T), len(m.T)))
     lo, hi = m.P.min(0), m.P.max(0)
     check(np.allclose(hi - lo, [1, 1, 2], atol=0.02), 'its size is that of the cylinder (%s)' % np.round(hi - lo, 3))
+    # a bracket (block, through hole, boss, sphere cut) in the three CAD formats: closed in each. IGES holds
+    # its faces unjoined and is sewn on reading.
+    for ext in ('step', 'iges', 'brep'):
+        b = S.Model.load(step.parent / ('bracket.' + ext), per_circle=24)
+        c = b.checks()
+        check(len(b.patches) == 10 and c['openEdges'] == 0 and c['nonManifoldEdges'] == 0,
+              'bracket.%s: ten faces as patches, closed (%d triangles, %d open edges)' % (ext, len(b.T), c['openEdges']))
 else:
     try:
         S.Model.load(step)

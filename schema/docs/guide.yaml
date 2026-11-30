@@ -304,6 +304,11 @@
 "/meshQuality validityGate":
   use: Leave on. If the kept mesh still fails regular checkMesh it is repaired locally.
   typical: On.
+"/ moveStrandedEdgeVertices":
+  use: Leave on. Off gives the meshes of before 2026-11-30 (a comparison with an older result).
+  pros: No spikes where a vertex of the grid was left off the edge between two patches.
+  cons: None known.
+  typical: On.
 "/ verboseLog":
   use: Only when investigating a problem. It writes one line per cell, point, edge or repair candidate.
   cons: A very large log and a slower run.
@@ -663,6 +668,11 @@
   pros: The gap stays open. Without it a layer stack thicker than the gap closes it without a word (Rotor37 lost its whole tip clearance).
   cons: Inside the gap the layers are thinner than asked, so the first cell is too. Two parts of the same patch facing each other are not detected.
   typical: 0.33 (each wall's layers take a third); 0.25 when both walls are layered and the gap has few cells; 0 to switch off.
+"/boundaryLayers tallLayerColumn":
+  use: Offset layers - leave at the default. It acts only where the layers are several cells thick and do not thin (smooth walls, or knifeEdgeThinFrom 0).
+  pros: Stacks several cells thick keep their layers on strongly curved walls and round sharp edges.
+  cons: None known.
+  typical: 3.
 "/boundaryLayers maxLayerSkewAngle":
   use: Offset layers on geometry with sharp edges. Leave it at the default. Lower it if the solver still struggles at leading or trailing edges; raise it to keep more layers there.
   pros: Layer cells that a solver cannot use are not built - the place gets one sound cell. The mesher's log says how much wall area lost its layers.
@@ -688,6 +698,11 @@
   pros: Separates real edges from the facets of a round surface.
   cons: None known.
   typical: 70 degrees.
+"/boundaryLayers knifeEdgeThinFrom":
+  use: Offset layers - leave at the default. Set 0 to keep the full thickness up to every sharp edge (thin stacks are not touched either way).
+  pros: Thick layer stacks finish quickly and without lumps of wall at tips, trailing edges and their corners.
+  cons: Near those edges the layers (also the first cell) are thinner than asked - within about twice the layer thickness of the edge.
+  typical: 2.
 "/boundaryLayers knifeEdgeThickness":
   use: Offset layers, experimental - try 0.5 to 1 when a sharp edge that is not along a grid direction (a swept or curved blade edge) loses its layers and the layers are thicker than the cells there.
   pros: Far fewer columns without layers at such edges.

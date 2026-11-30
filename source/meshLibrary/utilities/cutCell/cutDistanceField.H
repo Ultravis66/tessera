@@ -260,10 +260,69 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
     // neighbour. The side spreads from the points next to the surface, edge
     // by edge (sweeps over the faces, forwards and backwards, until settled)
     label nFarSided = 0, nFarConflicts = 0;
+    // Points that no surface separates. A grid edge whose one end lies farther
+    // from every triangle than the edge is long cannot cross the surface, so
+    // its two ends are on the same side; so are the ends of an edge at a far
+    // point. The points joined by such edges form groups, and a group has one
+    // side: that of most of its points whose own side is known from the
+    // surface. A point's own side goes by the nearest triangle found and the
+    // pseudo-normal of the feature the nearest point lies on, and that is
+    // wrong where two features are equally near to within rounding (a wing's
+    // trailing edge at the tip, its last panel 0.1 mm long: a grid point 1.4 m
+    // away, 2.7 of its cell's size, took the neighbouring vertex for the
+    // nearest and came out inside the wing; the cells round it were cut away
+    // and left a closed pocket of wall faces in mid-air). Not with flat
+    // boundaries cut exactly: the surface continued past its edges is no
+    // triangle, and can pass between such points (see below).
+    label nSideCorrected = 0, nSideGroups = 0;
+    std::vector<signed char> groupSide;
+    if( !nClipPlanes )
+    {
+        std::vector<label> parent(nPoints);
+        for( label p = 0; p < nPoints; ++p ) parent[p] = p;
+        auto root = [&](label x)
+        {
+            while( parent[x] != x ) { parent[x] = parent[parent[x]]; x = parent[x]; }
+            return x;
+        };
+        for( label fI = 0; fI < nFaces; ++fI )
+        {
+            const face& f = faces[fI];
+            forAll(f, i)
+            {
+                const label a = f[i], b = f.nextLabel(i);
+                if( a > b ) continue;                   // (each edge of a face once; an edge comes up in several faces)
+                const scalar len = 1.01*mag(points[a] - points[b]);
+                if( !(farPoint[a] || farPoint[b] || mag(raw[a]) > len || mag(raw[b]) > len) ) continue;
+                const label ra = root(a), rb = root(b);
+                if( ra != rb ) parent[ra] = rb;
+            }
+        }
+        std::vector<label> votes(nPoints, 0);
+        for( label p = 0; p < nPoints; ++p )
+            if( !farPoint[p] && phi[p] != 0 ) votes[root(p)] += phi[p] > 0 ? 1 : -1;
+        groupSide.assign(nPoints, 0);
+        for( label p = 0; p < nPoints; ++p )
+        {
+            const label r = root(p);
+            if( r == p && votes[r] != 0 ) ++nSideGroups;
+            const signed char sd = votes[r] > 0 ? 1 : (votes[r] < 0 ? -1 : 0);
+            groupSide[p] = sd;
+            if( !sd || farPoint[p] || phi[p] == 0 || (phi[p] > 0) == (sd > 0) ) continue;
+            // (only a point that is itself more than an edge from the surface, or tied to one: a point
+            // in a group of its own keeps its side)
+            phi[p] = -phi[p];
+            raw[p] = -raw[p];
+            ++nSideCorrected;
+        }
+    }
     {
         std::vector<signed char> side(nPoints, 0);
         for( label p = 0; p < nPoints; ++p )
             if( !farPoint[p] && phi[p] != 0 ) side[p] = phi[p] > 0 ? 1 : -1;
+        if( !groupSide.empty() )
+            for( label p = 0; p < nPoints; ++p )
+                if( farPoint[p] && groupSide[p] ) { side[p] = groupSide[p]; ++nFarSided; }
         // With flat boundaries cut exactly, the surface in the distance
         // field is continued past its edges, without limit, so it can pass
         // between two points that are far from every triangle (the floor
@@ -311,9 +370,44 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
             settle(p);
         }
     }
+    if( const char* probe = std::getenv("CFMESH_CUT_PROBE") )
+    {
+        // debugging: "x y z;x y z;...": the grid point nearest each, with what decided its side
+        std::string str(probe);
+        std::size_t at = 0;
+        while( at < str.size() )
+        {
+            std::size_t e = str.find(';', at);
+            if( e == std::string::npos ) e = str.size();
+            scalar x, y, z;
+            if( std::sscanf(str.substr(at, e - at).c_str(), "%lf %lf %lf", &x, &y, &z) == 3 )
+            {
+                const point q(x, y, z);
+                label best = -1; scalar bd = GREAT;
+                for( label pp = 0; pp < nPoints; ++pp ) { const scalar dd = magSqr(points[pp] - q); if( dd < bd ) { bd = dd; best = pp; } }
+                if( best >= 0 )
+                {
+                    const label pp = best;
+                    Info<< "CUT_PROBE asked " << q << " grid point " << points[pp] << " h " << hP[pp] << " far " << label(farPoint[pp])
+                        << " raw " << raw[pp] << " phi " << phi[pp] << " octree " << label(known[pp])
+                        << " tri " << nearTri[pp] << " feature " << nearFeature[pp];
+                    if( nearTri[pp] >= 0 )
+                        Info<< " patch " << surf[nearTri[pp]].region() << " nearest " << nearestP[pp]
+                            << " pseudoNormal " << surface.pseudoNormal(nearTri[pp], nearFeature[pp]) << " faceNormal " << fn[nearTri[pp]]
+                            << " tri points " << sp[surf[nearTri[pp]][0]] << sp[surf[nearTri[pp]][1]] << sp[surf[nearTri[pp]][2]];
+                    Info<< endl;
+                }
+            }
+            at = e + 1;
+        }
+    }
     Info<< "Cut cells: " << nFar << " points far from the surface took their side from their"
         << " neighbours (" << nFar - nFarSided << " not reached, "
         << nFarConflicts << " edges between far points of opposite sides)" << endl;
+    if( nSideCorrected )
+        Info<< "Cut cells: " << nSideCorrected << " points that no surface separates from their neighbours"
+            << " (farther from it than their grid edges are long) had taken the other side by their nearest"
+            << " triangle: they take the side of their group of points (" << nSideGroups << " groups)" << endl;
     Info<< "Cut cells: " << nOctreeOverruled << " points where the octree's inside/outside"
         << " disagreed with the surface follow the surface" << endl;
     Info<< "Cut cells: orientation votes " << agree << " for, " << disagree
@@ -527,7 +621,17 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
                 const point m = 0.5*(sp[a] + sp[b]);
                 const label leaf = octree_.findLeafContainingVertex(m);
                 if( leaf < 0 ) continue;
-                const scalar tMin = layerEdgeThickness_*octree_.returnLeaf(leaf).size(octree_.rootBox());
+                // the thickness the layers keep at this edge: the asked number of cells; without one, a
+                // cell where the layers are several cells thick (round such an edge the columns all
+                // run into the edge: a stack of 4 to 17 cells at a wing's tip and trailing edge gave
+                // lumps of wall at the corners and thousands of steep faces, 2026-11-29), else all of it
+                const scalar hEdge = octree_.returnLeaf(leaf).size(octree_.rootBox());
+                const scalar thickEdge = max(thick[A], thick[surf[o].region()]);
+                // (not with the fans in blocks: they are made for thick stacks, and thinning on top of them
+                // cost the lens with a curved rim 45 -> 118 faces over 70 degrees)
+                const bool thinAuto = layerEdgeThickness_ <= 0 && layerEdgeThinFrom_ > 0 && !layerEdgeFansOblique_
+                                   && thickEdge > layerEdgeThinFrom_*hEdge;
+                const scalar tMin = layerEdgeThickness_ > 0 ? layerEdgeThickness_*hEdge : (thinAuto ? hEdge : scalar(0));
                 // away from the solid, midway between the walls: against the
                 // directions that run from the edge into each wall (the sum
                 // of the normals vanishes at a knife edge)
@@ -567,7 +671,8 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
                 }
                 keFan.push_back(layerEdgeFans_ && max(mag(tng.x()), max(mag(tng.y()), mag(tng.z()))) > 1 - 1e-8 ? 1 : 0);
                 keTmin.push_back(tMin);
-                if( layerEdgeThickness_ > 0 && tMin < max(thick[A], thick[surf[o].region()]) ) { ++nLimiting; thinnest = min(thinnest, tMin); }
+                if( tMin > 0 && tMin < thickEdge ) { ++nLimiting; thinnest = min(thinnest, tMin); }
+                else if( layerEdgeThickness_ <= 0 ) keTmin.back() = GREAT;      // (no limit from this edge)
             }
         }
         keLimit = nLimiting > 0;
@@ -839,7 +944,9 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
                 Info<< ", " << nFanEdges << " of them along a grid direction: those get a fan of wedge columns";
             if( keLimit )
                 Info<< "; the layers thin towards " << nLimiting << " of them, down to " << thinnest << " at the edge ("
-                    << layerEdgeThickness_ << " x the cells there), growing by " << layerEdgeSlope_
+                    << (layerEdgeThickness_ > 0 ? layerEdgeThickness_ : scalar(1)) << " x the cells there"
+                    << (layerEdgeThickness_ > 0 ? "" : ": the layers are more than ") << (layerEdgeThickness_ > 0 ? "" : Foam::name(layerEdgeThinFrom_).c_str())
+                    << (layerEdgeThickness_ > 0 ? "" : " cells thick at those edges, knifeEdgeThinFrom") << "), growing by " << layerEdgeSlope_
                     << " x the distance from it";
             Info<< endl;
         }
@@ -880,7 +987,7 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
         // are no larger than about the layer thickness
         scalar worst = 0; label nCoarse = 0;
         for( label p = 0; p < nPoints; ++p )
-            if( offsetOf[p] > 0 )
+            if( offsetOf[p] > 0 && mag(phi[p]) < hP[p] )      // (points within a cell of the layers' outer edge: the cells it cuts)
             {
                 const scalar r = hP[p]/offsetOf[p];
                 worst = max(worst, r);

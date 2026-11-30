@@ -55,6 +55,10 @@ STATIC = HERE / 'static'
 # Browser self-tests (tests/gui): a server started with MESHER_SELFTEST_DIR also serves that
 # folder's scripts at /selftest/, which the page loads on ?selftest=<name>. Not set in normal use.
 SELFTEST_DIR = Path(os.environ['MESHER_SELFTEST_DIR']).resolve() if os.environ.get('MESHER_SELFTEST_DIR') else None
+# What the running self-tests have reported so far, by run id (test mode only): the page sends its checks as it
+# makes them, the runner reads them here. So the runner knows the moment a test ends, and where one that hangs
+# had got to.
+SELFTEST_REPORTS = {}
 TOKEN = None
 
 
@@ -850,6 +854,8 @@ def api_prep_post(action, body):
     if action == 'undo':
         return prep.undo()
     if action == 'export':
+        if body.get('folder'):
+            body = dict(body, folder=local_path(body['folder']))
         return prep.export(body, mcp.WORK_ROOT, api_new_case)
     raise prep.PrepError('unknown pre-processor action %s' % action)
 
@@ -1438,10 +1444,21 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length', 0))
         body = json.loads(self.rfile.read(n) or b'{}')
         try:
+            if url.path == '/api/selftest/report':
+                if SELFTEST_DIR is None:
+                    return self.send_json({'error': 'not in test mode'}, 404)
+                run = re.sub(r'[^A-Za-z0-9_.-]', '', str(body.get('run', '')))[:80]
+                if run:
+                    if len(SELFTEST_REPORTS) > 200:
+                        SELFTEST_REPORTS.clear()
+                    SELFTEST_REPORTS[run] = {k: body.get(k) for k in ('name', 'log', 'errors', 'done', 'toast', 'title', 'asked')}
+                return self.send_json({'ok': bool(run)})
             if url.path == '/api/savesettings':
                 return self.send_json(api_save_settings(body))
             if url.path == '/api/roots':
                 return self.send_json(api_roots_post(body))
+            if body.get('folder'):
+                body['folder'] = local_path(body['folder'])
             if url.path == '/api/newcase':
                 return self.send_json(api_new_case(body))
             if url.path.startswith('/api/prep/'):
@@ -1511,8 +1528,10 @@ class Handler(BaseHTTPRequestHandler):
             return api_schema()
         if path == '/api/guide':
             return api_guide(arg('search'))
+        if path == '/api/selftest/report':
+            return (SELFTEST_REPORTS.get(arg('run', '')) or {}) if SELFTEST_DIR is not None else {}
         if path == '/api/info':
-            return {'cores': physical_cores(), 'workRoot': str(mcp.WORK_ROOT), 'workRoots': [str(r) for r in mcp.WORK_ROOTS],
+            return {'selftest': SELFTEST_DIR is not None, 'cores': physical_cores(), 'workRoot': str(mcp.WORK_ROOT), 'workRoots': [str(r) for r in mcp.WORK_ROOTS],
                     'ai': ai_public(), 'build': str(mcp.BUILD), 'builds': mcp.builds()}
         if path == '/api/ai':
             return ai_public()

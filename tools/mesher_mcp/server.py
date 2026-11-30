@@ -377,6 +377,16 @@ def t_apply_change(args):
     name = args.get('name') or (src.name.replace(' ', '_') + '_' + stamp)
     # next to the source when that stays inside a case folder, else in the work root
     parent = src.parent if root_of(src.parent) is not None and src != root_of(src) else WORK_ROOT
+    if args.get('folder') and os.environ.get('MESHER_AI') != '1':
+        # a folder of the user's choosing (it joins the case folders)
+        parent = Path(str(args['folder'])).expanduser()
+        if not parent.is_dir():
+            raise ToolError('no such folder: %s' % parent)
+        parent = parent.resolve()
+        if (parent / 'system' / 'meshDict').exists():
+            raise ToolError('%s is itself a case: choose the folder above it' % parent)
+        if root_of(parent / name) is None:
+            add_case_root(str(parent))
     dst = (parent / name).resolve()
     if root_of(dst) is None:
         raise ToolError('target must be inside a case folder')
@@ -1018,9 +1028,28 @@ def new_case(body):
     name = re.sub(r'[^A-Za-z0-9_.-]', '_', (body.get('name') or '').strip())
     if not name or name.startswith('.'):
         raise ToolError('give the case a name (letters, digits, _ - .)')
-    case = WORK_ROOT / name
+    # where: a folder of the user's choosing (a project folder; it joins the case folders, so that its cases are
+    # listed), else the default case folder
+    root = WORK_ROOT
+    if body.get('folder') and os.environ.get('MESHER_AI') != '1':
+        root = Path(str(body['folder'])).expanduser()
+        if not root.is_dir():
+            raise ToolError('no such folder: %s (make it first, or choose another)' % root)
+        root = root.resolve()
+        if (root / 'system' / 'meshDict').exists():
+            raise ToolError('%s is itself a case: choose the folder above it' % root)
+        add_case_root(str(root))
+    case = root / name
     if case.exists():
-        raise ToolError('%s exists already; choose another name' % name)
+        if not body.get('replace') or os.environ.get('MESHER_AI') == '1':
+            raise ToolError('%s exists already; choose another name' % name)
+        if is_running(case):
+            raise ToolError('%s is being meshed right now: stop the run before replacing the case' % name)
+        # replaced on the user's word: the old case is kept once, as <name>_previous (an older one of that name goes)
+        prev = root / (name + '_previous')
+        if prev.exists():
+            shutil.rmtree(prev)
+        case.rename(prev)
     if body.get('upload'):
         src = (WORK_ROOT / '.uploads' / body['upload']).resolve()
         if (WORK_ROOT / '.uploads') not in src.parents or not src.is_file():

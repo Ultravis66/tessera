@@ -1,7 +1,7 @@
 # meshDict settings reference
 
 Generated from `schema/meshDict.schema.yaml` by `tools/schema/make_reference.py`;
-do not edit by hand. 226 settings. `<name>` stands for a patch or object name.
+do not edit by hand. 229 settings. `<name>` stands for a patch or object name.
 For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 
 ## Geometry
@@ -118,7 +118,8 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/knifeEdgeFansFrom` | scalar | cells | 1.2 | *(experimental)* Offset layers only, with knifeEdgeFansOblique - a sharp edge that does not run along the grid gets a fan in blocks where the layers are at least this many cell sizes thick (on average along the line). |
 | `boundaryLayers/knifeEdgeFansOblique` | bool |  | False | *(experimental)* Offset layers only - fans in blocks round sharp convex edges that do not run along the grid (a swept trailing edge, a blade's edges, the rim of a lens), where the layers are thick against the cells. |
 | `boundaryLayers/knifeEdgeSlope` | scalar |  | 0.5 | *(experimental)* Offset layers only, with knifeEdgeThickness - the layer thickness grows by this much per distance from the sharp edge. |
-| `boundaryLayers/knifeEdgeThickness` | scalar |  | 0 | *(experimental)* Offset layers only - thin the layers towards sharp convex edges, down to this many cell sizes at the edge (0 - keep the thickness). |
+| `boundaryLayers/knifeEdgeThickness` | scalar |  | 0 | *(experimental)* Offset layers only - thin the layers towards every sharp convex edge, down to this many cell sizes at the edge (0 - only where knifeEdgeThinFrom says so). |
+| `boundaryLayers/knifeEdgeThinFrom` | scalar |  | 2 | Offset layers only - where the layers are more than this many cells thick at a sharp convex edge they thin to one cell at the edge (0 - never). |
 | `boundaryLayers/layerCellRows` | label |  | 1 | Legacy enhanced and Constraint planner only - how many rows of cells at the wall the layer stack is taken from. 1 is the stack these methods always made, a part of the first cell. With 2, 3, ... the stack may be up to half of that many rows, and the cells of those rows are pressed together to make room. |
 | `boundaryLayers/maxFirstLayerThickness` | scalar | m |  | Upper limit on the first layer's thickness (with Offset layers - the exact height). |
 | `boundaryLayers/maxGapFraction` | scalar |  | 0.3333 | Offset layers only - the largest share of a gap between two facing walls that the layers of each wall may take. |
@@ -134,6 +135,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/patchRoles` | dict |  |  | Which patches are blade, hub, shroud, periodic or inlet/outlet - for rotor and stator cases. |
 | `boundaryLayers/postBLSnap` | bool |  |  | Re-project drifted wall points onto the surface before the layers are split. |
 | `boundaryLayers/postBLSnapTolerance` | scalar | m | 1e-06 | Distance from the surface above which a point is re-projected. |
+| `boundaryLayers/tallLayerColumn` | scalar |  | 3 | Offset layers only - a column of a stack at least this many grid cells thick keeps its layers where a shorter one would be made as one cell (0 - never). |
 | `boundaryLayers/terminationPatches` | wordList |  |  | Patches where layers on neighbouring walls must end. |
 | `boundaryLayers/thicknessRatio` | scalar |  |  | Growth ratio between neighbouring layers. |
 | `boundaryLayers/untangleLayers` | bool |  |  | Allow the final untangling to move layer points. |
@@ -180,6 +182,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | Setting | Type | Units | Default | Meaning |
 |---|---|---|---|---|
 | `meshQuality` | dict |  |  | Quality targets and the repair loop (on by default). |
+| `moveStrandedEdgeVertices` | bool |  | True | Snapped meshes - a boundary vertex on the edge between two patches that the projection left in the air is moved onto that edge. |
 | `verboseLog` | bool |  | False | Write the per-item diagnostics to the log (one line per cell, point, edge or repair candidate). |
 | `meshQuality/enabled` | bool |  | True | Run the quality loop (on by default). |
 | `meshQuality/maxAcceptableSkewness` | scalar |  | 3.8 | Passes at or above this skewness count as failing (checkMesh fails at 4). |

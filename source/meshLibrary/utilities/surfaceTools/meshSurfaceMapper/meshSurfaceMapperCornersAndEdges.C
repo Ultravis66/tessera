@@ -2268,7 +2268,72 @@ void meshSurfaceMapper::mapEdgeNodes
               continue;
           }
 
-          if( distSq > 1.2 * distSqApprox )
+          // The feature-edge search came back with a point clearly further
+          // away than the approximate one. That approximate point is the
+          // limit of projecting onto each of the vertex's patches in turn;
+          // where it lies on every one of those patches it IS a point of
+          // their intersection curve, and the vertex goes there. (Left
+          // where it was, a vertex of the grid stays in the air: wing in a
+          // sphere, 2026-11-29, four vertices of the tip's rim stood 8 mm
+          // off the wing, each a spike.) Only where the approximate point
+          // is not on all the patches is the vertex left unchanged.
+          // Only for a vertex that stands in the air: further from the surface
+          // than half the distance a vertex may be moved (about three quarters
+          // of a cell). One that lies on a wall is left as before: the rule was
+          // made for the corners of Rotor 37, where sliding such vertices along
+          // a wall onto the edge cost quality (with every rejected vertex
+          // moved, that mesh needed two more quality passes and 30 % more
+          // cells).
+          bool approxOnFeature = false;
+          bool inTheAir = surfaceMappingSettings::moveStrandedEdgeVertices() && distSq > 1.2 * distSqApprox;
+          if( inTheAir )
+          {
+              // (far from the whole surface, not only from its own patches: a vertex
+              // that lies on the wall of another patch is no stranded vertex)
+              point np;
+              scalar dSq;
+              label nt, nr;
+              meshOctree_.findNearestSurfacePoint(np, dSq, nt, nr, liveP);
+              if( nt >= 0 && magSqr(np - liveP) <= 0.25*maxDist ) inTheAir = false;
+          }
+          if( inTheAir )
+          {
+              approxOnFeature = true;
+              const scalar tolSq = 1e-4*maxDist;
+              forAll(patches, patchI)
+              {
+                  point np;
+                  scalar dSq;
+                  label nt;
+                  meshOctree_.findNearestSurfacePointInRegion
+                  (
+                      np,
+                      dSq,
+                      nt,
+                      patches[patchI],
+                      mapPointApprox
+                  );
+                  if( nt < 0 || magSqr(np - mapPointApprox) > tolSq )
+                  {
+                      approxOnFeature = false;
+                      break;
+                  }
+              }
+              if( approxOnFeature )
+              {
+                  # ifdef USE_OMP
+                  # pragma omp critical(edgeMapInTheAir)
+                  # endif
+                  DiagInfo<< "[EDGEMAP_IN_THE_AIR] bpI=" << bpI << " patches=" << patches
+                      << " from=" << liveP << " to=" << mapPointApprox
+                      << " dist=" << Foam::sqrt(distSqApprox) << " allowed=" << Foam::sqrt(maxDist)
+                      << " edgeSearchDist=" << Foam::sqrt(distSq) << endl;
+                  mapPoint = mapPointApprox;
+                  distSq = distSqApprox;
+              }
+          }
+
+          if( !approxOnFeature && distSq > 1.2 * distSqApprox )
         {
             edgeDiagDecision[i] = 4;
             // v7 tap: capture production's RATIO_REJECTED outcome for

@@ -15,15 +15,12 @@ export async function run(ctx) {
     t.check(groups.length >= 5, 'setting groups: ' + groups.join(' | '));
     const method = t.all('details.group', tab).find((d) => d.querySelector('summary').textContent.startsWith('Boundary-layer method'));
     if (t.check(!!method, 'the boundary-layer method is its own group')) {
-      t.check(!method.open, 'it is closed until clicked');
-      method.open = true; await t.sleep(200);
-      const cards = t.all('.card b', method).map((b) => b.textContent.replace('(default)', '').trim());
+      t.check(method.open && method.querySelector('summary').textContent === 'Boundary-layer method', 'it is open, with the methods and their descriptions in sight');
+      const cards = t.all('.card b', method).map((b) => b.textContent.trim());
       t.check(cards.join(',') === 'Legacy,Legacy enhanced,Constraint planner,Offset layers', 'methods: ' + cards.join(', '));
-      method.open = false;
     }
-    const patches = t.all('details.group', tab).find((d) => d.querySelector('summary').textContent.trim() === 'Patches');
-    if (!t.check(!!patches, 'there is a Patches group')) return;
-    patches.open = true;
+    const patches = t.one('.setup', tab);            // the per-patch size table is step 2 of Setup
+    if (!t.check(!!patches, 'Setup is there (its step 2 is the size table)')) return;
     await t.until(() => t.all('.psizes tr[data-patch]', patches).length > 0, 'the per-patch size table');
     const rows = t.all('.psizes tr[data-patch]', patches);
     if (!t.check(rows.length > 0, 'the table lists the surface patches (' + rows.map((r) => r.dataset.patch).join(', ') + ')')) { t.note(t.one('.psizes', patches) ? t.one('.psizes', patches).textContent.slice(0, 200) : 'no table'); return; }
@@ -48,11 +45,10 @@ export async function run(ctx) {
     t.check(!t.one('#reviewEdits').disabled, 'Review changes is enabled');
     t.click('#discardEdits'); await t.sleep(600);
     t.check(Object.keys(S.edits).length === 0, 'Discard drops the edits');
-    const again = t.all('details.group', t.one('#tab-settings')).find((d) => d.querySelector('summary').textContent.trim() === 'Patches');
-    if (again) again.open = true;
+    const again = t.one('#tab-settings .setup');
     await t.until(() => { const r = t.one('.psizes tr[data-patch="' + name + '"] .uses'); return r && r.textContent === usesBefore; }, 'the original size to return');
     t.check(t.one('.psizes tr[data-patch="' + name + '"] .uses').textContent === usesBefore, 'after Discard the table shows the saved sizes again');
-    const table = t.one('.psizes table'); const body = again.querySelector('.body');
+    const table = t.one('.psizes table'); const body = again;
     t.check(table.getBoundingClientRect().right <= body.getBoundingClientRect().right + 1, 'the table fits the panel (' + Math.round(table.getBoundingClientRect().width) + ' of ' + Math.round(body.getBoundingClientRect().width) + ' px)');
     again.scrollIntoView({ block: 'start' });
     await t.sleep(300);

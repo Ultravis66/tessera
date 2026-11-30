@@ -43,5 +43,10 @@ export async function run(ctx, app) {
     t.check(/mesh written · checking/.test(t.one('#statusChip').textContent) && !t.one('#stopMesh').hidden, 'it stays so while the checks run, with Stop at hand');
     await app.onRunStatus({ running: false, status: 'PASS cells=1' });
     t.check(S.shownWhileChecking === false && t.one('#stopMesh').hidden && !/checking/.test(t.one('#statusChip').textContent), 'when the run ends the case shows its result');
+    // New case: made in the folder worked in (the one the open case lies in) unless another is chosen
+    t.click('#newCase');
+    await t.until(() => !!t.one('#ncFolder'), 'the New case dialog');
+    t.check(t.one('#ncFolder').value === S.case.replace(/\/[^/]+$/, '') && !!t.one('[data-pick=ncFolder]'), 'New case offers the folder worked in (' + t.one('#ncFolder').value + '), with Browse');
+    t.modalButton('Cancel');
   });
 }

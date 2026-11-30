@@ -21,6 +21,12 @@ writeLineageStages ( postTemplateGeneration postSurfaceTopology postPatchAssignm
 
 surfaceFile     "constant/triSurface/Rotor37_cfmesh.stl";
 
+// Kept off for this case: its projection onto the feature edges rejects a third of the edge vertices
+// by design, and moving the nine that stand in the air (default, since 2026-11-30) costs it more than
+// it gains (measured: 508297 cells and a largest non-orthogonality of 89.5 degrees, against 473801
+// and 85.0 with it off).
+moveStrandedEdgeVertices no;
+
 maxCellSize     0.012;
 
 boundaryCellSize 0.004;
