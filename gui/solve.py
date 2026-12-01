@@ -8,6 +8,7 @@ change; the OpenFOAM files are written only by 'write' and 'run'.
 """
 import difflib
 import sys
+from threading import Lock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -239,7 +240,8 @@ def results_get(route, case, arg, build):
         return fields.field_stats(case, arg('time'), arg('field'), model)
     if route == 'scenes':
         # the recorded views of the case, each with the times recorded so far
-        return {'scenes': scenes.listing(case, model) if model else [], 'running': run.running(case)}
+        running = run.running(case)
+        return {'scenes': scenes.listing(case, model, settled=running) if model else [], 'running': running}
     raise SolveError('unknown endpoint')
 
 
@@ -250,30 +252,57 @@ def ensure_fields(case, time, ids, model, build):
     fields.ensure(case, time, names, bashrc_of(build), solver)
 
 
-IMAGE_TYPES = {'data:image/png;base64,': 'png', 'data:image/jpeg;base64,': 'jpg'}
+IMAGE_TYPES = {'data:image/png;base64,': ('png', bytes.fromhex('89504e470d0a1a0a')),
+               'data:image/jpeg;base64,': ('jpg', bytes.fromhex('ffd8ff'))}
+_FRAME_LOCK = Lock()
 
 
 def save_frame(case, body):
     """One frame of an animation, or a snapshot, as the browser drew it: <case>/images/<name>/frame_0001.png (or .jpg).
     index 'next': the number after the highest one in the folder."""
-    import base64, re
+    import base64
+    import binascii
+    import re
+    from tempfile import NamedTemporaryFile
+
     name = re.sub(r'[^A-Za-z0-9_.-]', '_', str(body.get('name') or 'movie'))[:80].lstrip('.') or 'movie'
     data = body.get('image') or body.get('png', '')
-    ext = next((e for head, e in IMAGE_TYPES.items() if data.startswith(head)), None)
-    if ext is None:
+    image_type = next((kind for head, kind in IMAGE_TYPES.items() if isinstance(data, str) and data.startswith(head)), None)
+    if image_type is None:
         raise SolveError('not a PNG or JPEG image')
-    raw = base64.b64decode(data.split(',', 1)[1])
+    ext, signature = image_type
+    try:
+        raw = base64.b64decode(data.split(',', 1)[1], validate=True)
+    except (ValueError, binascii.Error) as e:
+        raise SolveError('invalid image data') from e
     if len(raw) > 64 * 1024 * 1024:
         raise SolveError('the image is too large')
+    if not raw.startswith(signature):
+        raise SolveError('the image does not match its format')
     folder = Path(case) / 'images' / name
     folder.mkdir(parents=True, exist_ok=True)
-    if body.get('index') == 'next':
-        have = [int(m.group(1)) for m in (re.match(r'frame_(\d+)\.(png|jpg)$', f.name) for f in folder.iterdir()) if m]
-        index = max(have + [0]) + 1
-    else:
-        index = int(body.get('index', 1))
-    (folder / ('frame_%04d.%s' % (index, ext))).write_bytes(raw)
-    return {'folder': str(folder), 'name': name, 'file': 'frame_%04d.%s' % (index, ext), 'index': index}
+    with _FRAME_LOCK:
+        index = body.get('index', 1)
+        if index == 'next':
+            have = [int(m[1]) for f in folder.iterdir() if (m := stitch.FRAME.fullmatch(f.name))]
+            index = max(have, default=0) + 1
+        else:
+            try:
+                index = int(index)
+            except (TypeError, ValueError) as e:
+                raise SolveError('invalid frame number') from e
+        if index < 1:
+            raise SolveError('the frame number must be positive')
+        target = folder / ('frame_%04d.%s' % (index, ext))
+        with NamedTemporaryFile(dir=folder, delete=False) as tmp:
+            temp = Path(tmp.name)
+            try:
+                tmp.write(raw)
+                tmp.close()
+                temp.replace(target)
+            finally:
+                temp.unlink(missing_ok=True)
+    return {'folder': str(folder), 'name': name, 'file': target.name, 'index': index}
 
 
 def save_scene(case, body, build):
@@ -298,7 +327,7 @@ def save_scene(case, body, build):
             model['scenes'][name]['estimateError'] = str(e)
     setup.save(case, model)
     ctx = setup.Ctx(case, model)
-    return {'scenes': scenes.listing(case, model), 'disk': setup.scene_disk_text(ctx, model['scenes'][name]),
+    return {'scenes': scenes.listing(case, model, settled=run.running(case)), 'disk': setup.scene_disk_text(ctx, model['scenes'][name]),
             'problems': [p for p in setup.problems(case, model) if p['where'].startswith('scenes.')]}
 
 
@@ -310,7 +339,7 @@ def results_post(route, body, case, build):
     if route == 'scene_remove':
         model = setup.remove_scene(setup.load(case), str(body.get('name', '')))
         setup.save(case, model)
-        return {'scenes': scenes.listing(case, model)}
+        return {'scenes': scenes.listing(case, model, settled=run.running(case))}
     if route == 'sceneframe':
         return scenes.frame(case, _model(case), str(body.get('name', '')), str(body.get('time', '')))
     if route == 'stitch':

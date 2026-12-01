@@ -426,11 +426,12 @@ def render_2d(case, model, name, s, times, out, size, fmt, label_pos, title, phy
 
 
 def frames(case, name, out=None, size=None, fmt='png', every=1, title=None, label=None, two_d=False, say=print):
+    import run
     import setup
     case = Path(case).resolve()
     model = setup.load(case)
     s = SC.scene_of(model, name)
-    times = SC.scene_times(case, model, name)[::max(1, int(every))]
+    times = SC.scene_times(case, model, name, settled=run.running(case))[::max(1, int(every))]
     if not times:
         raise FramesError('%s has no recorded times yet (it is recorded while the solver runs)' % name)
     view = s.get('view') or {}

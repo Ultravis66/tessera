@@ -161,15 +161,21 @@ export function init(ctx) {
     if (!RS.time || !S.case) return;
     if (L.scene) { await loadSceneFrame(RS.time); return; }
     L.error = null; L.loading = true; RS.busy++; ctx.busy(true, 'Reading ' + (KIND_NAME[L.kind] || 'layer').toLowerCase() + '…');
+    const request = requestOf(L);
+    const current = () => S.case === request.case && RS.time === request.time && RS.layers.includes(L);
     try {
-      const d = await post('results/surface', requestOf(L));
+      const d = await post('results/surface', request);
+      if (!current()) return;
       clearObjects(L);
       for (const p of d.parts) { const part = buildPart(L, p); if (part) L.parts.push(part); }
       L.count_ = d.parts.reduce((a, p) => a + (p.n || 0), 0);
       if (d.parts[0] && d.parts[0].isoRange) L.isoRange = d.parts[0].isoRange;
       if (!L.parts.length) L.error = L.kind === 'iso' ? 'nothing at this value' : 'nothing to show here';
-    } catch (e) { L.error = e.message; clearObjects(L); }
-    L.loading = false; RS.busy--; if (RS.busy <= 0) { RS.busy = 0; ctx.busy(false); }
+    } catch (e) { if (current()) { L.error = e.message; clearObjects(L); } }
+    finally {
+      L.loading = false;
+      if (--RS.busy <= 0) { RS.busy = 0; ctx.busy(false); }
+    }
     applyColours(); renderLayers(); renderScale();
   }
   const timers = {};
@@ -339,10 +345,11 @@ export function init(ctx) {
       legend.hidden = true; drawTimeLabel(); return;
     }
     const times = timesNow();
+    const follow = scene && info.running && times.length > 0;
     let h = '<div class="row"><b>Results</b><span class="grow"></span>' + (info.running ? '<span class="chip run">solver running</span>' : '') + '</div>';
     if (RS.scenes.length) {
       // the saved results, or one of the views recorded during the run (many more times, read from small files)
-      h += '<div class="row"><label>Show</label><select id="resSource" class="grow" title="The saved results, or a view recorded during the run">'
+      h += '<div class="row"><label>Show</label><select id="resSource" class="grow" title="The saved results, or a view recorded during the run"' + (RS.play ? ' disabled' : '') + '>'
         + '<option value="saved"' + (scene ? '' : ' selected') + '>Saved results (' + info.times.length + ' times)</option>'
         + RS.scenes.map((x) => '<option value="' + esc(x.name) + '"' + (x.name === RS.source ? ' selected' : '') + '>Recorded view ' + esc(x.name) + ' (' + x.times.length + ' times)</option>').join('')
         + '</select></div>';
@@ -350,10 +357,10 @@ export function init(ctx) {
     h += '<div class="row timerow"><label>Time</label><button class="btn ghost" id="resPrev" title="Earlier time">&#9664;</button><select id="resTime" class="grow">'
       + times.map((t) => '<option value="' + esc(t) + '"' + (t === RS.time ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>'
       + '<button class="btn ghost" id="resNext" title="Later time">&#9654;</button><button class="btn ghost" id="resLatest" title="Look for new results and go to the latest">Latest</button></div>';
-    if (times.length > 1) {
+    if (times.length > 1 || follow || RS.play) {
       h += '<div class="row timerow"><label>Animate</label>'
-        + '<button class="btn ghost" id="resPlay" title="Step through the times, from the first">' + (RS.play ? 'Stop' : 'Play') + '</button>'
-        + '<button class="btn ghost" id="resRecord" title="Step through the times and save every frame: numbered image files in the case folder (images/), and a video of them"' + (RS.play ? ' disabled' : '') + '>Record</button>'
+        + '<button class="btn ghost" id="resPlay" title="Step through the times, from the first"' + (!RS.play && times.length < 2 ? ' disabled' : '') + '>' + (RS.play ? 'Stop' : 'Play') + '</button>'
+        + '<button class="btn ghost" id="resRecord" title="Save numbered images of the selected view' + (follow ? ' and follow new samples until the solver finishes' : '') + '"' + (RS.play ? ' disabled' : '') + '>Record</button>'
         + '<select id="resFps" title="Frames per second" class="grow">' + [1, 2, 5, 10, 15, 24, 30].map((f) => '<option value="' + f + '"' + (f === RS.fps ? ' selected' : '') + '>' + f + ' per second</option>').join('') + '</select></div>'
         + (RS.play ? '<div class="small muted" id="resPlayNote">' + esc(RS.play.note || '') + '</div>' : '');
     }
@@ -392,6 +399,9 @@ export function init(ctx) {
       await loadScenes(); const sc = currentScene();
       render(); if (sc && sc.times.length) await loadSceneFrame(sc.times[sc.times.length - 1]);
     };
+    if (RS.play) {
+      for (const id of ['resTime', 'resPrev', 'resNext', 'resLatest']) $('#' + id).disabled = true;
+    }
     if ($('#resPlay')) {
       $('#resPlay').onclick = () => { if (RS.play) RS.play.stop = true; else playTimes(false); };
       $('#resRecord').onclick = () => playTimes(true);
@@ -428,7 +438,7 @@ export function init(ctx) {
       + '<div class="row buttons"><button class="btn" id="resSnapshot" title="The view now, with its time and colour scale, as the next numbered image in images/snapshots of the case">Snapshot</button>'
       + '<button class="btn ghost" id="resMakeVideo"' + (m && m.frames > 1 ? '' : ' disabled') + ' title="The frames of the last recording as an animated GIF and WebP (and an MP4 when ffmpeg is installed), made by the server next to the frames">Make video</button></div>'
       + (m ? '<p class="small muted">Last recording: ' + m.frames + ' frames in ' + esc(m.folder) + (m.stitched ? '; ' + esc(Object.values(m.stitched.written).join(', ')) : '') + '</p>' : '')
-      + '<p class="small muted">Record saves every frame as images/&lt;name&gt;/frame_0001.' + (lb.format === 'jpg' ? 'jpg' : 'png') + ', frame_0002 ... in the case folder: any tool can stitch them (guide, Movies).</p>';
+      + '<p class="small muted">Record saves every frame as images/&lt;name&gt;/frame_0001.' + (lb.format === 'jpg' ? 'jpg' : 'png') + ', frame_0002 ... in the case folder. Make video stitches them with Python.</p>';
     $('#resLabelPos').onchange = () => { lb.pos = $('#resLabelPos').value; drawLegend(); };
     $('#resLabelTitle').onchange = () => { lb.title = $('#resLabelTitle').value.trim(); drawTimeLabel(); };
     $('#resImageFormat').onchange = () => { lb.format = $('#resImageFormat').value; renderPictures(); };
@@ -441,7 +451,7 @@ export function init(ctx) {
     const host = $('#resRec'); if (!host) return;
     const r = RS.rec, it = RS.info && RS.info.iterating;
     let h = '<p class="small muted">The run writes the surfaces of the visible layers (not the whole flow) every N ' + (it ? 'iterations' : 'time steps or every given interval of solution time')
-      + ': small files, so many more frames than saved results. Streamlines cannot be recorded.</p>'
+      + '. Open the recorded view and click Record to save its frames as images. Streamlines need saved results.</p>'
       + '<div class="row"><label>Name</label><input type="text" id="resRecName" class="grow" spellcheck="false" value="' + esc(r.name) + '"></div>';
     if (!it) {
       h += '<div class="row"><label>Every</label><select id="resRecEvery" class="grow"><option value="steps"' + (r.every === 'steps' ? ' selected' : '') + '>N time steps</option>'
@@ -646,12 +656,15 @@ export function init(ctx) {
   // time (results/sceneframe); no volume data is read. The layers of the saved results are kept aside meanwhile.
   const currentScene = () => RS.scenes.find((x) => x.name === RS.source) || null;
   async function loadScenes() {
-    if (!S.case) { RS.scenes = []; return; }
+    const casePath = S.case;
+    if (!casePath) { RS.scenes = []; return false; }
     try {
-      const d = await api('results/scenes', { case: S.case });
+      const d = await api('results/scenes', { case: casePath });
+      if (S.case !== casePath) return false;
       RS.scenes = d.scenes || [];
       if (RS.info) RS.info.running = d.running;
-    } catch (e) { RS.scenes = []; }
+      return true;
+    } catch (e) { return false; }
   }
   function applyCamera(cam) {
     if (!cam || !cam.position || !cam.target) return false;
@@ -685,11 +698,12 @@ export function init(ctx) {
     return applyCamera(v.camera);
   }
   async function loadSceneFrame(time) {
-    const sc = currentScene();
-    if (!sc || !time) return;
+    const sc = currentScene(), casePath = S.case;
+    if (!sc || !time) return false;
     RS.busy++; ctx.busy(true, 'Reading the recorded view…');
     try {
-      const d = await post('results/sceneframe', { case: S.case, name: sc.name, time });
+      const d = await post('results/sceneframe', { case: casePath, name: sc.name, time });
+      if (S.case !== casePath || RS.source !== sc.name) return false;
       RS.time = d.time;
       for (const item of d.layers) {
         const L = RS.layers.find((x) => x.scene === item.index);
@@ -698,10 +712,11 @@ export function init(ctx) {
         for (const p of item.parts) { const part = buildPart(L, p); if (part) L.parts.push(part); }
         L.error = item.error || (L.parts.length ? null : 'nothing recorded here at this time');
       }
-    } catch (e) { toast('Error: ' + e.message, 6000); }
-    RS.busy--; if (RS.busy <= 0) { RS.busy = 0; ctx.busy(false); }
-    applyColours(); renderLayers();
-    const sel = $('#resTime'); if (sel && sel.value !== RS.time) sel.value = RS.time;
+      applyColours(); renderLayers();
+      const sel = $('#resTime'); if (sel && sel.value !== RS.time) sel.value = RS.time;
+      return true;
+    } catch (e) { toast('Error: ' + e.message, 6000); return false; }
+    finally { if (--RS.busy <= 0) { RS.busy = 0; ctx.busy(false); } }
   }
   // choose what is shown: 'saved' or the name of a recorded view
   async function setSource(name, time) {
@@ -734,7 +749,7 @@ export function init(ctx) {
     if (!placed && S.mode === 'results') ctx.fitView();
   }
   async function goTo(time) {
-    if (RS.source === 'saved') await refresh(time); else await loadSceneFrame(time);
+    return RS.source === 'saved' ? refresh(time) : loadSceneFrame(time);
   }
   // the view as a scene for the run: its visible layers, the camera and the colours
   function sceneOfView() {
@@ -808,8 +823,10 @@ export function init(ctx) {
   async function loadOutline() {
     groups.resOutline.clear();
     if (!RS.time) return;
+    const casePath = S.case, time = RS.time;
     try {
-      const d = await post('results/surface', { case: S.case, time: RS.time, kind: 'outline' });
+      const d = await post('results/surface', { case: casePath, time, kind: 'outline' });
+      if (S.case !== casePath || RS.time !== time) return;
       const p = d.parts[0];
       if (!p || !p.n) return;
       const g = new THREE.BufferGeometry();
@@ -820,16 +837,22 @@ export function init(ctx) {
     } catch (e) { /* the outline is only decoration */ }
   }
   async function refresh(time) {
-    if (!S.case) { RS.info = null; render(); return; }
+    const casePath = S.case;
+    if (!casePath) { RS.info = null; render(); return false; }
     ctx.busy(true, 'Reading results…');
     try {
-      const q = { case: S.case }; if (time && RS.source === 'saved') q.time = time;
-      RS.info = await api('results/info', q);
-    } catch (e) { ctx.busy(false); panel.innerHTML = '<p class="bad small">' + esc(e.message) + '</p>'; return; }
-    ctx.busy(false);
+      const q = { case: casePath }; if (time && RS.source === 'saved') q.time = time;
+      const info = await api('results/info', q);
+      if (S.case !== casePath) return false;
+      RS.info = info;
+    } catch (e) {
+      if (S.case === casePath) panel.innerHTML = '<p class="bad small">' + esc(e.message) + '</p>';
+      return false;
+    } finally { ctx.busy(false); }
     if (!RS.play) await loadScenes();
+    if (S.case !== casePath) return false;
     if (RS.source !== 'saved') {
-      if (currentScene()) { render(); if (time) await loadSceneFrame(time); return; }
+      if (currentScene()) { render(); return time ? loadSceneFrame(time) : true; }
       // (the recorded view shown was removed): back to the saved results
       for (const L of RS.layers) clearObjects(L);
       RS.layers = RS.savedLayers || []; RS.savedLayers = null; RS.source = 'saved'; RS.sceneLoaded = null; RS.time = null;
@@ -845,6 +868,7 @@ export function init(ctx) {
       for (const L of RS.layers) await loadLayer(L);
       if (S.mode === 'results' && !RS.play) ctx.fitView();
     }
+    return S.case === casePath;
   }
 
   // ------------------------------------------------------------ line plot --
@@ -911,20 +935,30 @@ export function init(ctx) {
   // ------------------------------------------------------------ animation --
   // The picture with its colour scale drawn in (the scale on screen is HTML, not part of the 3D canvas).
   function snapshot() {
-    ctx.drawView();
     const src = renderer.domElement;
     const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
     const g = c.getContext('2d');
     const bg = getComputedStyle(document.body).backgroundColor || '#ffffff';
-    g.fillStyle = bg;
-    g.fillRect(0, 0, c.width, c.height);
-    g.drawImage(src, 0, 0);
-    const L = RS.layers.find((x) => x.id === RS.selected) || RS.layers.find((x) => x.visible);
+    const outline = groups.resOutline, marker = groups.res.getObjectByName('resLineMarker');
+    const showOutline = outline.visible, showMarker = marker?.visible;
+    try {
+      outline.visible = false;
+      if (marker) marker.visible = false;
+      renderer.setViewport(0, 0, src.clientWidth, src.clientHeight);
+      renderer.setScissorTest(false);
+      renderer.render(ctx.scene, camera);
+      g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(src, 0, 0);
+    } finally {
+      outline.visible = showOutline;
+      if (marker) marker.visible = showMarker;
+    }
+    const L = RS.layers.find((x) => x.id === RS.selected && x.visible) || RS.layers.find((x) => x.visible);
     if (!L) return c;
     const k = src.width / Math.max(1, src.clientWidth);                 // device pixels per CSS pixel
     const cs = getComputedStyle(legend.hidden ? document.body : legend);
     const ink = cs.color || '#000000', font = cs.fontFamily || 'sans-serif';
-    const w = 320 * k, x0 = c.width - w - 20 * k, y0 = c.height - 96 * k;
+    const w = Math.min(320 * k, c.width - 40 * k), x0 = c.width - w - 20 * k, y0 = c.height - 96 * k;
     const big = RS.label.pos !== 'none';
     g.fillStyle = bg; g.globalAlpha = 0.85;
     g.fillRect(x0 - 10 * k, y0 - 24 * k, w + 20 * k, (big ? 68 : 86) * k); g.globalAlpha = 1;
@@ -944,7 +978,7 @@ export function init(ctx) {
       g.fillText(txt, x0 + t * w, y0 + 30 * k);
     });
     g.textAlign = 'left';
-    if (!big) { g.fillText('time ' + RS.time, x0, y0 + 48 * k); return c; }
+    if (!big) { g.fillText(timeText(RS.time), x0, y0 + 48 * k); return c; }
     // the solution time, large, in a fixed-width face (the digits do not shift from frame to frame); a title above it
     const lines = (RS.label.title ? [[RS.label.title, '600 ' + (20 * k) + 'px ' + font]] : []).concat([[timeText(RS.time), '600 ' + (24 * k) + 'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace']]);
     let bw = 0;
@@ -959,90 +993,76 @@ export function init(ctx) {
     g.textBaseline = 'alphabetic';
     return c;
   }
-  const imageOf = (c) => c.toDataURL(RS.label.format === 'jpg' ? 'image/jpeg' : 'image/png', 0.92);
-  // (a short wait, not an animation frame: a hidden or headless page gets no animation frames; snapshot() draws the scene itself)
-  const nextFrame = () => new Promise((res) => setTimeout(res, 30));
+  const imageOf = (c, format = RS.label.format) => c.toDataURL(format === 'jpg' ? 'image/jpeg' : 'image/png', 0.92);
   const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-  // Step through the times from the first: the saved times, or the times of the recorded view shown. record: every
-  // frame is saved as a numbered image in the case folder (images/<name>/frame_0001.png ...); a short recording is
-  // then also played into a video file (WebM, made by the browser) that is offered for download; any recording can be
-  // made into a video by the server afterwards (Make video).
-  const BROWSER_VIDEO_FRAMES = 150;          // (the browser's video keeps every frame in memory until it is made)
+
+  // A Recorded view has new times while the solver runs. Only those completed samples are read.
   async function playTimes(record) {
-    const times = timesNow().slice();
-    if (RS.play || !RS.info || times.length < 2) return;
-    if (!RS.layers.length) { toast('Add something to the view first (a surface, a plane cut, ...)'); return; }
-    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
-    const name = (RS.source === 'saved' ? 'movie' : RS.source) + '_' + stamp;
-    RS.play = { stop: false, note: (record ? 'Recording' : 'Playing') + '…' };
-    render();                                 // (Stop instead of Play, and the note; a recorded view does not redraw the panel per frame)
-    // One colour scale for the whole animation: a quantity whose range follows what is shown keeps
-    // the range it has now (set a fixed range first for another one). Restored afterwards.
-    const kept = {};
+    const initial = timesNow().slice(), casePath = S.case, source = RS.source;
+    const follow = record && source !== 'saved' && RS.info?.running;
+    if (RS.play || !RS.info || !initial.length || (!follow && initial.length < 2)) return;
+    if (!RS.layers.some((L) => L.visible)) { toast('Add a visible layer first'); return; }
+    const stamp = new Date().toISOString().replace(/[-:.]/g, '').replace('T', '_').replace('Z', '');
+    const name = (source === 'saved' ? 'movie' : source) + '_' + stamp + '_' + Math.random().toString(36).slice(2, 8);
+    const format = RS.label.format;
+    const play = { stop: false, note: record ? 'Starting recording…' : 'Starting playback…' };
+    RS.play = play;
+    const sameView = () => S.case === casePath && RS.source === source;
+    const active = () => !play.stop && S.mode === 'results' && sameView();
+    const note = (text) => { play.note = text; const el = $('#resPlayNote'); if (el) el.textContent = text; };
+    render();
+
+    // Keep the scale from the setup of the view for comparisons across frames.
+    const ranges = RS.ranges, kept = {};
     for (const L of RS.layers) {
-      if (!L.visible || L.field in kept) continue;
-      const r = RS.ranges[L.field];
-      if (r && r.mode === 'fixed') continue;
+      if (!L.visible || L.field in kept || ranges[L.field]?.mode === 'fixed') continue;
       const now = rangeOf(L.field);
       if (!(now[1] > now[0])) continue;
-      kept[L.field] = r ? Object.assign({}, r) : null;
-      RS.ranges[L.field] = { mode: 'fixed', min: now[0], max: now[1] };
+      kept[L.field] = ranges[L.field] || null;
+      ranges[L.field] = { mode: 'fixed', min: now[0], max: now[1] };
     }
-    const frames = [], keep = record && times.length <= BROWSER_VIDEO_FRAMES;
-    let folder = null, saved = 0;
+
+    let folder = null, saved = 0, last = -Infinity, failure;
+    let pending = initial, index = 0;
     try {
-      for (let i = 0; i < times.length && !RS.play.stop; i++) {
-        RS.play.note = (record ? 'Recording' : 'Playing') + ': time ' + times[i] + ' (' + (i + 1) + ' of ' + times.length + ')';
-        const note = $('#resPlayNote'); if (note) note.textContent = RS.play.note;
+      while (active()) {
+        const time = pending[index++];
+        if (time === undefined) {
+          if (!follow || !RS.info.running) break;
+          note('Waiting for the next recorded time… (' + saved + ' images saved)');
+          await wait(1000);
+          if (!active()) break;
+          if (!await loadScenes()) throw new Error('could not read the list of recorded times');
+          pending = timesNow().filter((t) => Number(t) > last);
+          index = 0;
+          render();
+          continue;
+        }
+        note((record ? 'Recording ' : 'Playing ') + timeText(time) + (record ? ' (' + saved + ' images saved)' : ''));
         const t0 = performance.now();
-        await goTo(times[i]);
-        await nextFrame();
+        const loaded = await goTo(time);
+        if (!active()) break;
+        if (!loaded) throw new Error('could not read ' + timeText(time));
+        last = Number(time);
         if (record) {
-          const c = snapshot();
-          if (keep) frames.push(c);
-          const out = await post('results/frame', { case: S.case, name, index: i + 1, image: imageOf(c) });
+          const out = await post('results/frame', { case: casePath, name, index: saved + 1, image: imageOf(snapshot(), format) });
           folder = out.folder; saved++;
         } else {
           const left = 1000 / RS.fps - (performance.now() - t0);
           if (left > 0) await wait(left);
         }
       }
-      if (record && saved) {
-        RS.lastMovie = { name, frames: saved, folder, video: null };
-        if (frames.length > 1 && !RS.play.stop) {
-          RS.play.note = 'Making the video…'; render();
-          RS.lastMovie.video = await video(frames, RS.fps, name);
-        }
-        const v = RS.lastMovie.video;
-        toast(saved + ' frames saved in ' + folder + (v ? '; the video is in your downloads (' + v + ')'
-          : (keep ? '; this browser cannot make the video' : '') + '; "Make video" (Pictures and video) stitches them on the server'), 9000);
+    } catch (e) { failure = e; }
+    finally {
+      for (const [field, value] of Object.entries(kept)) {
+        if (value) ranges[field] = value; else delete ranges[field];
       }
-    } catch (e) { toast('Error: ' + e.message, 6000); console.error(e); }
-    for (const f of Object.keys(kept)) { if (kept[f]) RS.ranges[f] = kept[f]; else delete RS.ranges[f]; }
-    RS.play = null; render(); renderLayers(); renderScale(); applyColours();
-  }
-  // the frames, each shown for 1 / fps seconds, recorded from a canvas by the browser
-  async function video(frames, fps, name) {
-    if (typeof MediaRecorder === 'undefined' || !frames[0].captureStream) return null;
-    // (not in the browser self-tests: a recorder never finishes under their virtual clock)
-    if (new URLSearchParams(location.search).has('selftest')) return null;
-    const type = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t));
-    if (!type) return null;
-    const c = document.createElement('canvas'); c.width = frames[0].width; c.height = frames[0].height;
-    const g = c.getContext('2d'); g.drawImage(frames[0], 0, 0);
-    const stream = c.captureStream(Math.max(fps, 10));
-    const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 12e6 });
-    const chunks = []; rec.ondataavailable = (ev) => { if (ev.data.size) chunks.push(ev.data); };
-    const done = new Promise((res) => { rec.onstop = res; });
-    rec.start();
-    for (const f of frames) { g.drawImage(f, 0, 0); await wait(1000 / fps); }
-    await wait(1000 / fps);
-    rec.stop(); await Promise.race([done, wait(5000)]);
-    if (!chunks.length) return null;
-    const blob = new Blob(chunks, { type: 'video/webm' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name + '.webm'; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    return name + '.webm';
+      RS.play = null;
+      if (saved && S.case === casePath) RS.lastMovie = { name, frames: saved, folder };
+      if (S.mode === 'results' && sameView()) { render(); applyColours(); }
+    }
+    if (failure) toast(failure.message + (saved ? ' (' + saved + ' frames saved in ' + folder + ')' : ''), 9000);
+    else if (saved) toast(saved + ' frames saved in ' + folder + '. Make video stitches them with Python.', 9000);
   }
 
   // ---------------------------------------------------------------- probe --
@@ -1085,8 +1105,12 @@ export function init(ctx) {
       const scene = RS.source !== 'saved';
       refresh(RS.loadedCase === S.case ? RS.time : null).then(() => { drawLegend(); if (!scene) ctx.fitView(); });
     },
-    leave() { legend.hidden = true; timeLabelBox.hidden = true; clearInterval(pollTimer); pollTimer = null; },
+    leave() {
+      if (RS.play) RS.play.stop = true;
+      legend.hidden = true; timeLabelBox.hidden = true; clearInterval(pollTimer); pollTimer = null;
+    },
     caseChanged() {
+      if (RS.play) RS.play.stop = true;
       for (const L of RS.layers) clearObjects(L);
       for (const L of RS.savedLayers || []) clearObjects(L);
       RS.layers = []; RS.selected = null; RS.info = null; RS.time = null; RS.ranges = {}; RS.report = null; RS.loadedCase = null;

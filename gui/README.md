@@ -264,13 +264,21 @@ The **Results** tab draws the saved solution as layers, each coloured by any qua
 * One **colour scale** per quantity: Turbo, Jet, Spectral, Viridis, Plasma, Inferno, Magma,
   Cividis, blue-to-red, blue-white-red, black body or grey, each also reversed; smooth or in
   bands; the range follows what is shown or is fixed by hand.
-* **Animate** (shown when there is more than one saved time): *Play* steps through the saved
-  times; *Record* does the same and saves every frame as a numbered PNG in the case folder
-  (`images/movie_<stamp>/frame_0001.png` ...), then plays the frames into a WebM video that
-  the browser offers for download. The view stays as you set it, and the colour scale keeps
-  the range it had at the start (set a fixed range first for another one).
-* The **PNG** button and every recorded frame have the colour scale, the quantity and the
-  time drawn into the picture.
+* **Animate**: *Play* steps through the saved times. *Record* saves numbered PNG or JPEG frames
+  in `images/<name>/` under the case. Each image shows the field, colour scale and time.
+  Choose the image format and label under **Pictures and video**. Recording keeps the colour
+  range from the start of the capture. Set a fixed range first to use another one.
+* **Record this view during the run** saves the visible layers and the sampling interval
+  in the solver setup. OpenFOAM samples surfaces, plane cuts, iso-surfaces and arrows.
+  Temperature can include solid patches and cuts spanning the fluid and solids. Open the
+  recorded view in Results and click *Record* to capture new samples while the solver runs.
+  The browser stays one sample behind a running solver and includes the final sample
+  when the run finishes. Keep Results open while it captures.
+* **Make video** stitches the saved images using Python. Run
+  `python3 tools/post/stitch.py <case>/images/<name> --fps 10` to do it from the command line.
+  GIF and supported WebP output use Pillow. MP4 uses ffmpeg when available.
+  `tools/post/scene_frames.py` can render a saved solver recording to numbered images,
+  with `--video` to stitch them in the same command.
 * **Plot along a line**: up to three quantities sampled along a straight line between two
   points, as a chart, with the line drawn in the view and the numbers as a CSV file. Points
   outside the mesh leave gaps.

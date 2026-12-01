@@ -37,6 +37,12 @@ export async function run(ctx, app) {
     const k = c.width / Math.max(1, ctx.renderer.domElement.clientWidth);
     const px = g.getImageData(Math.round(c.width - 180 * k), Math.round(c.height - 90 * k), 1, 1).data;
     t.check(c.width === ctx.renderer.domElement.width && px[3] === 255, 'the saved picture has the size of the view (' + c.width + ' x ' + c.height + ') and the colour scale drawn in');
+    const pixels = g.getImageData(Math.floor(c.width * 0.25), Math.floor(c.height * 0.25), Math.floor(c.width * 0.5), Math.floor(c.height * 0.5)).data;
+    let colours = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (Math.max(pixels[i], pixels[i+1], pixels[i+2]) - Math.min(pixels[i], pixels[i+1], pixels[i+2]) > 15) colours++;
+    }
+    t.check(colours > 100, 'the picture carries the plotted field (' + colours + ' coloured central pixels)');
 
     // record
     t.change(t.one('#resFps'), '10');
@@ -46,7 +52,12 @@ export async function run(ctx, app) {
     const m = app.MODES.results.lastMovie();
     if (t.check(!!m && m.frames === times.length, 'one frame for every saved time (' + (m ? m.frames : 0) + ' of ' + times.length + ')')) {
       t.check(/images[\\/]movie_/.test(m.folder), 'the frames are in the case folder (' + m.folder + ')');
-      t.note(m.video ? 'video made by the browser: ' + m.video : 'no video in this browser (the frames are saved)');
+      t.one('#resPicGroup').open = true;
+      await t.sleep(100);
+      t.click('#resMakeVideo');
+      await t.until(() => app.MODES.results.lastMovie()?.stitched, 'the Python stitch');
+      t.check(m.stitched?.written.gif?.endsWith('.gif') && m.stitched.frames === times.length,
+        'Python stitches the reported frame count into an animated GIF');
     }
     t.check(t.one('#resTime').value === times[times.length - 1], 'the view ends on the last time');
     ctx.fitView();

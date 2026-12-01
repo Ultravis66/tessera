@@ -2924,9 +2924,32 @@ def scene_iso(ctx, of, value):
     return of, v, None
 
 
-def scene_function_name(name, i):
-    """The function object (and postProcessing folder) of layer i (from 1) of a scene."""
-    return 'scene_%s_%d' % (name, i)
+def scene_function_name(name, i, solid=None):
+    """The function object of layer i (from 1), with a separate name for each solid region sampled."""
+    base = 'scene_%s_%d' % (name, i)
+    return base + '_' + solid if solid else base
+
+
+def scene_patch_names(ctx):
+    return {None: {p['name'] for p in ctx.patches},
+            **{r: {p['name'] for p in read_patches(ctx.case, r)} for r in ctx.regions}}
+
+
+def scene_targets(ctx, layer, patch_names):
+    """(Solid region or None for the fluid, patch names) for each mesh sampled by the layer."""
+    temperature = layer.get('field') == 'T'
+    kind = layer.get('kind')
+    if kind == 'slice' and temperature:
+        return [(r, None) for r in [None, *ctx.regions]]
+    if kind != 'patches':
+        return [(None, None)]
+    groups = {}
+    for full in layer.get('patches') or []:
+        region, sep, patch = full.partition(':')
+        region, patch = (region, patch) if sep else (None, region)
+        if (region is None or temperature) and patch in patch_names.get(region, ()):
+            groups.setdefault(region, []).append(patch)
+    return list(groups.items())
 
 
 def scene_control(ctx, s):
@@ -2942,6 +2965,7 @@ def scene_functions(ctx):
     if not scenes:
         return {}
     known = scene_known(ctx)
+    patch_names = scene_patch_names(ctx)
     lib_f = Raw('libs            ("libfieldFunctionObjects.so");')
     need, mags, surfaces = {}, {}, {}
     for name, s in sorted(scenes.items()):
@@ -2965,24 +2989,24 @@ def scene_functions(ctx):
                     need[need_iso] = need.get(need_iso, set()) | {ctl}
                 d = {'type': 'isoSurface', 'isoField': iso, 'isoValue': value, 'interpolate': True}
             else:
-                names = {p['name'] for p in ctx.patches}
-                patches = [p for p in L.get('patches') or [] if p in names]
-                if not patches:
-                    continue
-                d = {'type': 'patch', 'patches': patches, 'interpolate': True}
+                d = {'type': 'patch', 'interpolate': True}
             fields = []
             for f in sampled:
                 if f in known and f not in fields:
                     fields.append(f)
                     if f in SCENE_COMPUTED:
                         need[f] = need.get(f, set()) | {ctl}
-            # one function object per layer, so that each samples only the quantities it shows:
-            # postProcessing/scene_<name>_<i>/<time>/layer<i>.vtk
-            surfaces[scene_function_name(name, i)] = {
-                'type': 'surfaces', 'libs': Raw('libs            ("libsampling.so");'),
-                'writeControl': ctl[0], 'writeInterval': ctl[1],
-                'surfaceFormat': 'vtk', 'writeFormat': 'binary', 'interpolationScheme': 'cellPoint',
-                'fields': fields, 'surfaces': {'layer%d' % i: d}}
+            for solid, patches in scene_targets(ctx, L, patch_names):
+                # OpenFOAM samples one region per object. The reader combines the pieces of a layer.
+                surface = dict(d, patches=patches) if patches is not None else d
+                obj = {
+                    'type': 'surfaces', 'libs': Raw('libs            ("libsampling.so");'),
+                    'writeControl': ctl[0], 'writeInterval': ctl[1],
+                    'surfaceFormat': 'vtk', 'writeFormat': 'binary', 'interpolationScheme': 'cellPoint',
+                    'fields': ['T'] if solid else fields, 'surfaces': {'layer%d' % i: surface}}
+                if solid:
+                    obj['region'] = solid
+                surfaces[scene_function_name(name, i, solid)] = obj
     for v in mags:
         if v in SCENE_COMPUTED:
             need[v] = need.get(v, set()) | mags[v]
@@ -3008,9 +3032,12 @@ def scene_functions(ctx):
 
 
 def scene_problems(ctx, add):
+    scenes = scenes_of(ctx.m)
+    if not scenes:
+        return
     known = scene_known(ctx)
-    names = {p['name'] for p in ctx.patches}
-    for name, s in scenes_of(ctx.m).items():
+    patch_names = scene_patch_names(ctx)
+    for name, s in scenes.items():
         where = 'scenes.%s.record' % name
         if not SCENE_NAME.match(name):
             add('error', where, 'the recorded view "%s" needs a name of letters, digits and _ (starting with a letter)' % name)
@@ -3039,8 +3066,8 @@ def scene_problems(ctx, add):
                     add('error', where, '%s: an iso-surface of %s cannot be recorded (choose a field itself, such as p, Q or a phase fraction)' % (what, L.get('of')))
                 elif (vector or iso) not in known:
                     add('error', where, '%s: %s is not computed in this setup' % (what, L.get('of')))
-            if L.get('kind') == 'patches' and not [p for p in L.get('patches') or [] if p in names]:
-                add('error', where, '%s: none of its patches is in this mesh' % what)
+            if L.get('kind') == 'patches' and not scene_targets(ctx, L, patch_names):
+                add('error', where, '%s: no selected patch carries %s (solid patches carry temperature)' % (what, L.get('field')))
 
 
 def scene_frames(ctx, s):
