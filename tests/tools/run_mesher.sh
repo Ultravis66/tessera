@@ -90,7 +90,12 @@ if [ -n "$verdict" ]; then
 fi
 if [ -n "$signal" ]; then echo "CRASH signal $signal ($elapsed)" > STATUS; finish 3; fi
 if [ "${mesh_code:-$code}" != "0" ]; then
-    echo "ERROR exit ${mesh_code:-$code} ($elapsed): $(grep -m1 -A2 'FOAM FATAL' log.cartesianMesh | tr '\n' ' ' | cut -c1-160)" > STATUS; finish 2
+    reason=$(grep -m1 '^Mesh generation refused:' log.cartesianMesh)
+    if [ -z "$reason" ]; then
+        reason=$(grep -m1 -A2 'FOAM FATAL' log.cartesianMesh | tr '\n' ' ')
+    fi
+    echo "ERROR exit ${mesh_code:-$code} ($elapsed): ${reason:0:160}" > STATUS
+    finish 2
 fi
 # The mesh is written: from here on only checks run (the GUI shows the mesh while they do).
 touch .checking
