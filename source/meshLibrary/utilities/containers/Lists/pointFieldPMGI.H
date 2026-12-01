@@ -73,6 +73,11 @@ inline label pointFieldPMG::size() const
     return nElmts_;
 }
 
+inline pointField pointFieldPMG::snapshot() const
+{
+    return pointField(SubList<point>(*this, nElmts_));
+}
+
 inline void pointFieldPMG::setSize(const label nElmts)
 {
     if( nElmts >= pointField::size() )

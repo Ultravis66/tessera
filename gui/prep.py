@@ -10,6 +10,7 @@ replace the surface the user has open in the tab."""
 import base64
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -155,8 +156,7 @@ def export_target(body, work_root):
 
 
 def export(body, work_root, new_case, st=None):
-    """Write the surface to <work root>/.preprocess/<name>.fms (or .stl) and, when
-    asked, make a new case from it with the patch types set here."""
+    """Export a surface file or create a case with the patch types set here."""
     st = STATE if st is None else st
     m = _model(st)
     name, f = export_target(body, work_root)
@@ -164,24 +164,20 @@ def export(body, work_root, new_case, st=None):
         raise PrepError('%s exists already; choose another name' % f.name)
     c = m.checks()
     angle = body.get('featureAngle')
-    m.write(f, feature_angle=float(angle) if angle else None)
-    out = {'file': str(f), 'checks': c}
+    feature_angle = float(angle) if angle else None
     if body.get('newCase'):
-        r = new_case({'name': name, 'path': str(f), 'template': body.get('template') or 'blank', 'replace': bool(body.get('replace')), 'folder': body.get('folder') or None})
-        out['case'] = r['case']
-        md = Path(r['case']) / 'system' / 'meshDict'
-        text = md.read_text()
-        for p in m.patches:
-            text = re.sub(r'(?m)^(\s*%s\s*\{\s*newName\s+%s;\s*type\s+)\w+(;\s*\})' % (re.escape(p['name']), re.escape(p['name'])),
-                          r'\g<1>%s\g<2>' % p['type'], text)
-        md.write_text(text)
-        # the file written on the way is not kept: the case has its own copy, and nothing is left outside the
-        # folder the user works in
-        if '.preprocess' in f.parts:
-            try:
-                f.unlink()
-                out['file'] = str(Path(r['case']) / 'constant' / 'triSurface' / f.name)
-            except OSError:
-                pass
+        work_root = Path(work_root)
+        work_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='.preprocess-', dir=work_root) as temporary:
+            surface = Path(temporary) / f.name
+            m.write(surface, feature_angle=feature_angle)
+            r = new_case({'name': name, 'path': str(surface), 'template': body.get('template') or 'blank',
+                          'replace': body.get('replace'), 'folder': body.get('folder') or None},
+                         patch_types={p['name']: p['type'] for p in m.patches})
+        out = {'file': str(Path(r['case']) / 'constant' / 'triSurface' / f.name),
+               'checks': c, 'case': r['case']}
+    else:
+        m.write(f, feature_angle=feature_angle)
+        out = {'file': str(f), 'checks': c}
     st['history'].append('export %s' % f.name + (' and case %s' % name if body.get('newCase') else ''))
     return out

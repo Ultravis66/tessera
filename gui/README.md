@@ -16,7 +16,7 @@ below the work root (default `cases/` in the repository, `--work-root` to change
 ## Starting a case
 
 * **Open**: click the case box for the list of cases (newest first), type to filter.
-  Pre-processor, Mesher, Solver and Results are views of the one open case.
+  Pre-processor, Mesher, Simulation and Results are views of the one open case.
 * **New**: a case from a geometry file, uploaded from your PC or a file on this machine
   (.stl with solid names as patches, .fms, .ftr, .obj, .vtk). Start from blank settings
   (cell sizes suggested from the geometry's size, patch types guessed from the names) or
@@ -33,7 +33,7 @@ below the work root (default `cases/` in the repository, `--work-root` to change
 
 ## Boundary layers: what you will get
 
-Settings, Boundary layers starts with **What these settings will give**: for every patch
+Setup → Boundary layers starts with **What these settings will give**: for every patch
 with layers the first layer height, growth ratio, stack thickness and the size of the cell above
 the layers, worked out from the wall cell size and the layer method, and updated as you edit
 (before saving). It warns where a setting will not do what it seems to ask for. The same
@@ -47,13 +47,19 @@ the mesher has written the mesh the view shows it and the status reads "mesh wri
 it…"; pass or fail and the quality numbers follow when the checks end. Quality also lists what
 the mesher itself warned about ("The mesher warns").
 
-Three things to know (from the settings check of 2026-11-20, `tests/settings/check_settings.py`):
+### Boundary-layer settings
 
-* With Legacy, Legacy enhanced and Constraint planner the layer stack is about three quarters of
-  the wall cell thick, whatever is asked for; ratio and layer count only divide it. A thicker
-  stack needs larger wall cells or the Offset layers method.
-* maxFirstLayerThickness is an upper limit, except with Offset layers, where it is the exact height.
+* In a 3D Cartesian case using **Constraint Planner** or **Legacy Enhanced**, enter a **total
+  layer thickness** in metres for at least two layers. A patch override of zero opts that wall out.
+  Geometric clearance and cell quality can limit the achieved height, particularly at tips and
+  shared edges. Check measured coverage and the regular and extended quality results after the run.
+  See the [qualification and measured limits](../docs/BOUNDARY_LAYER_HEIGHT_STUDY.md).
+* Without a physical target these sheet-based methods generally divide the existing wall-adjacent
+  cell sheet. First-layer thickness limits and the growth ratio determine how it is subdivided.
 * nLayers at the top applies to every patch, inlets and outlets too. Set layers per patch.
+* Offset layers requires cut cells. Other settings shows the switch as on while that
+  method is selected. With Legacy enhanced or Constraint planner it can be switched off
+  to use the snapped core.
 
 ## Running the mesher
 
@@ -93,15 +99,16 @@ percent of the model). This needs the optional Gmsh package (`pip install gmsh`)
 says so, and every other format opens as before. From a terminal:
 `tools/preprocess/cad.py part.step part.stl`.
 
-The top bar switches between **Mesher** and **Pre-processor**. The pre-processor prepares a
+The **Pre-processor** tab prepares a
 triangulated surface before meshing; it holds one working surface in the server's memory
 and writes nothing until you export.
 
 | Section | What it does |
 |---|---|
 | Geometry | open a file on this machine, upload one, or take the surface of the case open in the Mesher (.stl with solids as patches, .fms, .obj, .vtk); shows size and whether the surface is closed. *Add ... to this geometry* brings in another file as a further part: its patches are added (with a name prefix if you give one); parts that overlap are meshed as their union |
-| Patches | tick patches to rename, merge, split at sharp edges, flip or delete them; set each patch's type; with **Pick** on, click a face in the view and its smooth region moves to the patch named in Name |
 | Units and position | scale (mm or inches to metres), move, rotate, mirror |
+| Patches | tick patches to rename, merge, split at sharp edges, flip or delete them; set each patch's type; with **Pick** on, click a face in the view and its smooth region moves to the patch named in Name |
+| Chamfer, blend and heal | Chamfer by equal setbacks, round an edge by radius, or remove a feature and fill its planar rim. Select the face patches in **Patches**. |
 | Far field / enclosure | add a box, sphere or cylinder around the body, sized in body lengths; a box can be six patches. With type *wall* the shape is a solid body or a duct instead of a flow boundary |
 | Bodies | on the ticked patches: split into separate bodies (pieces that share no point); copies along a line or round an axis (a blade into a rotor, a fin into a row), in the same patch or each in its own; unite, subtract or intersect two closed bodies. The result of a combination is checked (closed surface, volume against the parts) and refused if it fails, which is what happens when faces of the two bodies lie in the same plane: move one a little. Bodies that merely overlap need no uniting, the mesher meshes them as one |
 | Repair | weld points, fill holes |
@@ -109,13 +116,46 @@ and writes nothing until you export.
 | History | every step, with undo |
 | Export | write an .fms (patches with their types, sharp edges kept) or .stl, or create a case from it and open it in the Mesher |
 
-It works on triangles only (no CAD kernel): it prepares geometry, it does not model it (no
-fillets or blends; unite / subtract / intersect use VTK's loop boolean filter on the triangles). The
-engine is `tools/preprocess/surface.py` and can be used from Python without the GUI.
+### Editing a feature
 
-## Solver
+For a **Chamfer** or a **Round blend**, select two planar patches sharing one straight, convex
+edge. **Split at edges** or face picking can separate the faces of a single-patch STL first.
+Enter the setback along each face or the circular radius in the imported geometry's units.
+The blend uses 2–32 segments across the arc. Each new feature gets a named wall patch.
+Other bodies, including an enclosure, keep their geometry. An edit that would cut through or detach an internal cavity is refused.
 
-The **Solver** tab sets up and runs an OpenFOAM (Foundation 13) simulation on the open case's
+For **Remove and heal**, select the patches of one connected feature, such as the top and
+sides of a boss. Its rim must be planar. Enter an existing patch to extend it, enter a new
+name for a wall, or leave the name blank to extend the neighbour sharing the greatest rim
+length. The tool checks manifold edges, winding and the replacement face before accepting
+the edit. The separate **Delete (leave open)** command deliberately opens the surface.
+
+All three operate on the triangulated working surface, including when the source is STEP.
+**History → Undo last** restores the last accepted edit. Export **FMS** to keep patch names
+and OpenFOAM types. The Python interface is in `tools/preprocess/surface.py`.
+
+#### Mesh checks on edited features
+
+On a 2-unit box with 0.0625-unit cut cells, Foundation 13 and 14 produced identical mesh
+payloads. Regular `checkMesh` passed in all six runs. The exported FMS and the volume
+mesh can differ in the area assigned to an individual patch.
+
+| Edited patch | FMS area | Mesh area | Mesh faces | Extended checks |
+|---|---:|---:|---:|---|
+| 0.2 setback chamfer | 0.56569 | 0.56569 | 223 | 65 concave cells, one face-tet flag |
+| 0.2 radius, six-segment blend | 0.62653 | 0.68794 | 267 | 63 concave cells |
+| Flat cap after boss removal | 0.49000 | 0.47266 | 121 | 62 concave cells |
+
+The unedited box also had 62 concave cells. With the blend cell size halved to 0.03125
+on Foundation 13, its patch-area error fell from +9.80% to +1.82%. For a small wall used in a
+force or heat-transfer integral, compare its meshed area against the surface area in **Patches**.
+
+The geometry regressions run with `python3 tests/preprocess/test_surface.py`. The browser
+regression is `tests/gui/run_selftest.py solid_features` with the usual GUI test case folder.
+
+## Simulation
+
+The **Simulation** tab sets up and runs an OpenFOAM Foundation 13 or 14 simulation on the open case's
 mesh. Everything is entered in SI units and physical quantities; the conversion to what the
 solver wants is done for you (an incompressible solver works with pressure divided by
 density: you still enter and read Pa).
@@ -158,14 +198,37 @@ The setup is saved in `system/solverSetup.json` at every change. OpenFOAM files 
 only by **Write files** and **Run solver**, after a list of what will change. **Run solver**
 on a case with results asks whether to continue from the latest saved time or start fresh
 (which deletes the earlier results it lists). The **Monitor** view plots residuals,
-continuity error or Courant number, forces and mass flow while the solver runs.
+continuity error or Courant number, forces and mass flow while the solver runs. A case opened
+with existing saved times offers **Look at the results** even when its solve was run outside the GUI.
+
+**Force coefficients.** The monitor shows the reference speed, density and projected area used
+to divide the force by `0.5 * rho * U² * area`. Set the **Reference speed** under **Starting values**
+for any flow model. A speed of zero uses the fastest starting velocity, prescribed inlet velocity,
+or free stream. Set **Reference density** under **Monitors** to change the coefficient scale.
+A density of zero uses the setup density, or the density of Fluid 1 for VOF. This setting only affects
+the coefficients. For an airfoil section, use chord times the simulated span in square metres and project
+drag along the incident flow. The drag contribution chart uses the pressure and viscous forces in
+`postProcessing/forces/*/forces.dat`. If present, a porous contribution is also included.
+Total-only records give total force and coefficients. The chart preserves the latest 100 native records
+and samples earlier history to keep the plot responsive. When a case restarts from an earlier checkpoint,
+its new native monitor records supersede the old continuation. This also applies to the mass
+balance and steady stop. Preserve native file modification times when copying a case with overlapping
+restart branches so the monitor can identify which run came last. Numerical validation uses the full
+accepted force history. Select **Force history → Last 100 samples**
+to inspect the settled part of a run on its own vertical scale. Open **Latest values** below the charts
+for the numbers at the last sampled time. Dimensional force stays available if the coefficient
+reference is missing or invalid. The monitor explains which setting needs attention.
+
+Run `python3 -B tests/solver/force_monitor.py` for the force-file checks. The optional
+`force_monitor` browser self-test takes a disposable saved case with pressure and viscous
+force histories, changes its reference area to zero, and restores it while checking the charts.
 
 ## From one stage to the next
 
 The four tabs work on the one open case. The Pre-processor's *Create case and open it* writes
 the geometry, makes the case and opens it in the Mesher. When a mesh has passed its checks,
 **Continue to Solver** appears beside *Run mesher*. When a solver run has finished, **Look at
-the results** appears at the top of the Solver tab.
+the results** appears at the top of the Simulation tab.
 
 ## Results
 
@@ -222,7 +285,7 @@ URL parameters (bookmarks): `?case=cfmesh_lean_v1/propeller_8&tab=mesh&slice=y,0
   reports via the MCP tool functions in `tools/mesher_mcp/server.py`; chat proxy).
 * `static/index.html`, `static/style.css`, `static/app.js` — the client (three.js).
 * `solve.py` — the Solver and Results endpoints (`/api/solve/...`, `/api/results/...`) over
-  `tools/solver` (setup.py, run.py) and `tools/post/fields.py`. The form the Solver tab shows
+  `tools/solver` (setup.py, run.py) and `tools/post/fields.py`. The form the Simulation tab shows
   is described by `setup.form()`; the client only draws it.
 * `static/solver.js`, `static/results.js`, `static/chart.js` — the two tabs and the monitor
   charts, loaded separately so a fault in them cannot stop the mesher tabs.

@@ -2,7 +2,7 @@
 
 Plain-language notes for the person using the GUI and for the assistant inside it. Every number
 here was measured on this code; the last section says where the evidence is. Last updated
-2026-11-21.
+2026-12-01.
 
 ## The mesher in one page
 
@@ -26,21 +26,22 @@ gets on it, which is why the validation cases exist.
 
 | | Snapped (default) | Cut cells | Offset layers |
 |---|---|---|---|
-| How | grid points are moved onto the surface | cubes are sliced by the surface | sliced, then layers of exact thickness are built between the cut and the wall |
+| How | grid points are moved onto the surface | cubes are sliced by the surface | sliced at the outer edge of the requested layer stack |
 | Setting | nothing to set | Cut cells tab: Enabled | Boundary layers: method "Offset layers" |
 | Cells at the wall | regular, follow the surface | irregular pieces | regular layer cells, irregular behind them |
 | Cell count | lowest | 1.7 to 2.3 times the snapped mesh | between the two |
-| Sharp or thin features | can fail (cells turn inside out) | always gives a mesh | always gives a mesh |
-| Boundary-layer thickness | tied to the wall cell: the whole stack is about 0.75 of it | about 0.25 to 0.5 of the wall cell | exactly what you ask: first cell, ratio, number |
+| Sharp or thin features | snapping can invert cells | cutting can leave pits at a tip | local thinning can keep the stack usable |
+| Conventional boundary-layer thickness | tied to the wall cell: the whole stack is about 0.75 of it | about 0.25 to 0.5 of the wall cell | requested first cell, ratio and count, subject to corner thinning and repair |
 | Use it for | pipes, ducts, bluff bodies, rotors: anything without knife-thin edges | geometry the snapped mesher cannot follow; compressible flow without layers | external flow where the first cell height matters (airfoils, plates) |
 
 Things that are easy to miss:
 
 - **Offset layers use the cut-cell machinery even with "Cut cells" switched off.** A mesh with
   offset layers is a cut-cell mesh at the outer edge of the layers.
-- **Snapped layers cannot be sized for the flow.** `nLayers` and the ratio only divide a stack
-  whose total height is set by the wall cell. `maxFirstLayerThickness` is an upper limit, not a
-  target. If you need a particular first cell, use offset layers.
+- **Legacy Enhanced and Constraint Planner accept a physical total thickness** in 3D for
+  both snapped and cut cores. When that field is empty, the sheet normally follows the wall
+  cell size. The first-height field caps the first cell. Quality repair may reduce the final
+  thickness or count, especially near tips.
 - **Snapped layers fail at a sharp trailing edge with many layers.** On a NACA 0012 turned
   8 degrees, three layers mesh cleanly and eight leave cells turned inside out at the trailing
   edge. Cut cells with eight layers, and offset layers, mesh it cleanly.
@@ -117,7 +118,7 @@ there. Measured on the turbulent pipe: wall functions gave friction -2.9 %, a fi
 y+ 5 gave -9.6 %, wall-resolved gave -3.0 %.
 
 For a resolved wall with a k-based model (k-omega SST, k-epsilon) set the wall's **Near-wall
-cells** to **Resolved** in the Solver tab. The wall y+ shown with the results then comes from
+cells** to **Resolved** in the Simulation tab. The wall y+ shown with the results then comes from
 the wall shear. With the default (wall functions) OpenFOAM reports the wall function's own,
 k-based y+, which is far too small in cells inside the viscous sublayer: 0.024 on the
 wall-resolved pipe, where the friction gives 0.5.
@@ -151,6 +152,11 @@ goes from +5.9 % to -4.2 % of the reference. The middle size
 cancel. Until the stack can be given its own thickness (covering the inner boundary layer) and a
 smooth top, take the 2D wall-resolved airfoil's forces as uncertain by about 5 % in lift and 10 %
 in drag, and do not expect a grid study of it to converge.
+
+For a **3D** Legacy Enhanced or Constraint Planner mesh, **Setup → Boundary layers** also
+accepts a total stack thickness in metres. This target can grow or contract the wall sheet.
+Measure the result on the skins and tips separately. Clearance, sharp corners and subdivision
+rollback can limit coverage. See [measured results on Foundation 13 and 14](BOUNDARY_LAYER_HEIGHT_STUDY.md).
 
 The **layer preview** in the Boundary layers tab shows the stack you will get before you run,
 and the **layer report** after a run shows what was made: the share of the wall that has
@@ -189,7 +195,7 @@ layers, the first cell, the ratio and the jump in size to the cell above the sta
 
 - **checkMesh passes or fails.** The gate is the regular `checkMesh`. Target skewness 3.5,
   limit 3.8 (OpenFOAM's own limit is 4); non-orthogonality must stay under 90 degrees and is
-  best under 70.
+  best under 70. The Quality tab shows the exact number of affected cells or faces for each reported check.
 - **Skewness** is how far a face's centre is from the line joining the two cell centres;
   **non-orthogonality** is the angle between that line and the face's normal. Both cost
   accuracy as they grow; above the limits the solver may fail.
@@ -242,13 +248,13 @@ keep the polyhedral cells as they are.
      contains `interface`, with the rotating parts inside it as walls.
   2. *Stator case*: everything else, with the same body of revolution as a patch (name with
      `interface`) around a hole. The Pre-processor's cylinder with type patch makes both.
-  3. Open the stator case, Solver tab, Rotation, **Sliding mesh from two cases...**: choose the
+  3. Open the stator case, Simulation tab, Rotation, **Sliding mesh from two cases...**: choose the
      rotor case, the axis and the speed. (Or `tools/solver/sliding.py assemble --stator A
      --rotor B --out C --axis "1 0 0" --rpm 600`.) This merges the meshes into a new case C,
      makes the rotor's cells the cell zone `rotating` and joins the two interface patches
      (OpenFOAM's non-conformal couple). The two cases stay as they are; C cannot be re-meshed
      itself, only assembled again.
-  4. C opens in the Solver tab: Rotation is on with method "Sliding mesh"; set the walls inside
+  4. C opens in the Simulation tab: Rotation is on with method "Sliding mesh"; set the walls inside
      the turning region to "turns with the rotating region", choose a time step and run
      (transient, incompressible; serial or parallel). The region turns at a constant speed, or
      with Motion "Rocks to and fro" by amplitude x sin(2 pi frequency x time) about an axis
@@ -316,7 +322,7 @@ keep the polyhedral cells as they are.
   solid face on every fluid wall face, nothing interpolated):
 
   1. Mesh the fluid as usual, with boundary layers on the walls where the flow needs them.
-  2. Solver tab, Fluid, **Solid wall for heat transfer...**: tick the walls the solid lies
+  2. Simulation tab, Fluid, **Solid wall for heat transfer...**: tick the walls the solid lies
      behind, give its thickness, the number of cells across it and the material. (Or
      `tools/solver/cht.py add-solid --case A --out B --patches "wall" --thickness 0.01`.) A
      new case is made; the fluid case stays as it is.
@@ -621,7 +627,7 @@ two ways to get the pictures:
 
 **A movie of a dam break, with the time on every frame:**
 
-1. Set the case up in the Solver tab (two fluids, transient) and write the case files, or run it
+1. Set the case up in the Simulation tab (two fluids, transient) and write the case files, or run it
    briefly: the Results tab can set the picture up on the start fields (time 0).
 2. Results tab: add what the movie shows - a plane cut coloured by the phase fraction, the
    "Free surface" (in a 3D case), walls coloured by pressure - and set the colours, a fixed
@@ -630,7 +636,7 @@ two ways to get the pictures:
    *every interval of solution time* (evenly spaced frames: the time step is shortened a little
    to land on them), and press **Save for the run**. The size of one frame (measured on the view
    you see), the number of frames of the whole run and their total, beside the size of one saved
-   time, are shown there and in the Solver tab under **Recorded views**, where the interval can
+   time, are shown there and in the Simulation tab under **Recorded views**, where the interval can
    be changed too, the view switched off or taken out. Hidden layers are not recorded, nor are
    streamlines (they need the whole volume).
 4. Run the solver (from the start, or go on: the view is recorded from the next start). While it
@@ -756,7 +762,7 @@ Not passing, or not yet shown:
 
 ## Motion: prescribed, or by the flow
 
-The Solver tab's **Motion** section has two tick boxes; each shows its fields only when ticked.
+The Simulation tab's **Motion** section has two tick boxes; each shows its fields only when ticked.
 
 - **Prescribed motion (RBM).** A motion that is given, by one of three methods:
   - *Rotating frame* (steady, frozen rotor) or *sliding mesh* (a region that really turns behind
@@ -915,7 +921,7 @@ whose surface holds all patches.
 - **Join the parts** makes `<case>/assembled`: the fluid parts as one mesh with a cell zone per
   part, the solid parts as regions, the couples made (OpenFOAM's `mergeMeshes` and
   `createNonConformalCouples`). It refuses while a part is not meshed, out of date or failing.
-  The joined case is set up in the Solver tab: a part that turns is the rotating zone of a
+  The joined case is set up in the Simulation tab: a part that turns is the rotating zone of a
   sliding mesh; the walls shared with a solid conduct heat.
 - Checked on meshes (tests/parts/run.py, OpenFOAM 13 and 14): a channel, a cylindrical region
   round a paddle, and a solid block, meshed one by one and joined; all regions pass the mesh

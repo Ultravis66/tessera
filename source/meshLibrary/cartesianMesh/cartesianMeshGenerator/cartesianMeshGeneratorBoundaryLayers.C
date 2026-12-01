@@ -1,3 +1,4 @@
+#include "layerCellRows.H"
 #include "scopeTimer.H"
 #include "diagnosticLog.H"
 #include "threadBudget.H"
@@ -162,10 +163,21 @@ void cartesianMeshGenerator::detectGapPoints
     // the patch with the higher requested total BL thickness gives way. The
     // same loser set controls both gap-point seeding and ring1 suppression.
 
+    const layerCellRows::patchSizing sizing(mesh_, bndL);
     // Helper: compute requested total BL thickness for a named patch from meshDict.
     // total = maxFirstLayerThickness * (1 - ratio^nLayers) / (1 - ratio)
     auto requestedThickness = [&](const word& pName) -> scalar
     {
+        if( sizing.hasTargets )
+            forAll(sizing.target, patchI)
+                if( mesh_.getPatchName(patchI) == pName )
+                {
+                    if( sizing.splitCount[patchI] <= 1 )
+                        return 0;
+                    if( sizing.target[patchI] > 0 )
+                        return sizing.target[patchI];
+                    break;
+                }
         scalar firstT = 1e-4;
         scalar ratio  = 1.3;
         label  nL     = 0;

@@ -50,6 +50,23 @@ export async function run(ctx) {
       t.check(!warn().some((w) => /times thicker/.test(w)) && num(cell(wall, 4)) > 1.5, 'stretch: no thick last layer, the ratio is raised (' + cell(wall, 4) + ')');
     }
 
+    const targetInput = () => t.one('.setup input[data-layer=targetLayerThickness]');
+    const physicalHeight = Number(t.one('.setup input[data-layer=maxFirstLayerThickness]').value) * 12;
+    t.change(targetInput(), String(physicalHeight));
+    await t.until(() => S.layerPlan?.patches[wall]?.nominalTarget, 'normal height in the applicable 3D preview');
+    t.check(S.layerPlan.patches[wall].stack === physicalHeight, 'the preview preserves the requested normal depth in metres');
+    t.check(Number(t.one('#layerTargetRatio').textContent) > 1, 'the nominal ratio is calculated from the cap, depth and layer count');
+    const mesher = t.one('#runMesher');
+    t.change(mesher, 'cartesian2DMesh');
+    await t.until(() => !S.layerPlan?.patches[wall]?.nominalTarget, '2D preview');
+    t.check(!targetInput(), 'the 2D mesher hides the 3D height control');
+    t.change(mesher, 'cartesianMesh');
+    await t.until(() => S.layerPlan?.patches[wall]?.nominalTarget, '3D preview after switching back');
+    t.check(+targetInput().value === physicalHeight, 'returning to 3D preserves the unsaved height');
+    t.change(targetInput(), '0');
+    await t.until(() => !S.layerPlan?.patches[wall]?.nominalTarget, 'zero opt-out preview');
+    t.check(!t.one('#layerGrowthRow').hidden && !t.one('#layerTargetRatio'), 'zero restores the configured growth ratio');
+
     // offset layers without a first layer height make no layers
     t.change(t.one('.setup input[data-layer=maxFirstLayerThickness]'), '');
     await t.sleep(300);
@@ -73,7 +90,11 @@ export async function run(ctx) {
     if (t.check(!!cutg, 'there is a Cut cells group in Settings')) {
       cutg.open = true;
       const use = t.all('.setting', cutg).find((d) => d.querySelector('.lbl').textContent.includes('Use cut cells'));
-      t.check(!!use, 'with the switch "Use cut cells"');
+      if (t.check(!!use, 'with the switch "Use cut cells"')) {
+        t.check(use.querySelector('select').disabled && use.querySelector('select').value === 'On',
+          'Offset layers displays cut cells as on and required');
+        t.check(use.querySelector('.lbl').textContent.includes('required by Offset layers'), 'the switch explains why');
+      }
       const e = S.schemaIndex.get('/cutCell enabled');
       t.check(e && /LIMITS/.test(e.help) && /Sharp edges/.test(e.help), 'its help states the limits');
       t.check(!t.all('#experimentalBody .setting .lbl').some((l) => l.title === 'cutCell / enabled'), 'it is no longer under Experimental');
@@ -82,6 +103,8 @@ export async function run(ctx) {
     // the same warnings before a run, and in Check settings
     t.click('#discardEdits');
     await t.sleep(400);
+    const normalCut = row('cutCell / enabled');
+    t.check(normalCut && !normalCut.querySelector('select').disabled, 'the saved layer method restores the cut-cell switch');
     t.click('#validateCase');
     await t.until(() => t.modalOpen() && /Settings check/.test(t.one('#modalBody').textContent), 'the settings check');
     t.check(/every patch/.test(t.one('#modalBody').textContent), 'Check settings lists the layer warnings');

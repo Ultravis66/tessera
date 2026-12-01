@@ -95,7 +95,11 @@ bool cartesianMeshGenerator::cutCellFinalRepair()
             }
         }
     }
-    return cutCellMesher::finalRepair(mesh_, meshDict_.subOrEmptyDict("cutCell"), thickness.size() ? &thickness : nullptr);
+    return cutCellMesher::finalRepair
+    (
+        mesh_, meshDict_.subOrEmptyDict("cutCell"),
+        thickness.size() ? &thickness : nullptr, finalHeightPatches_
+    );
 }
 
 

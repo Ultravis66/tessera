@@ -63,9 +63,9 @@
 
 # ---- Boundary layers ---------------------------------------------------------------------------
 "/boundaryLayers boundaryLayerArchitecture":
-  use: The first choice to make. Legacy enhanced (default) for internal flow and bodies without knife-thin edges, where a layer about three quarters of a wall cell thick is enough. Offset layers when the first cell height matters (airfoils, plates, wall-resolved runs). Constraint planner for rotor passages with blades meeting hub and shroud. Legacy only to compare with original cfMesh.
-  pros: Legacy enhanced is the cheapest in cells and follows the surface; Offset layers gives exactly the first cell, ratio and number you ask for and survives sharp trailing edges.
-  cons: Legacy enhanced cannot be sized for the flow and turns cells inside out at a sharp edge with more than about three layers; Offset layers costs more cells and its mesh is cut at the outer edge of the layers.
+  use: Choose Legacy enhanced for internal flow and Constraint planner for coupled walls such as blades meeting a hub. Both accept an optional physical total thickness in 3D on snapped or cut meshes. Offset layers builds inward from an offset cut surface using the requested first height, growth and count.
+  pros: Legacy enhanced and Constraint planner can resize a wall sheet to approach the specified thickness. Offset layers offers direct control over the nominal first height.
+  cons: Clearance, sharp edges and quality repair can reduce layer coverage and height. Offset layers can thin thick stacks at sharp edges.
   typical: Legacy enhanced; Offset layers for external aerodynamics.
 "/boundaryLayers nLayers":
   use: A quick way to ask for the same number of layers everywhere. It applies to EVERY patch, inlets and outlets included, so for most cases leave it at 0 and set the number per wall under patchBoundaryLayers.
@@ -174,7 +174,7 @@
   use: When the snapped mesher cannot follow the geometry (cells turned inside out at thin or sharp features), or for compressible flow without boundary layers. With it on, cubes are sliced by the surface instead of being pulled onto it.
   pros: It always gives a mesh, sharp edges and thin parts included; the wall faces lie exactly on the geometry; eight default layers mesh around a sharp trailing edge where the snapped mesher fails.
   cons: 1.7 to 2.3 times the cells of the snapped mesh on the test shapes; irregular cells at the wall; default layers come out thinner (a quarter to a half of the wall cell).
-  typical: Off; on for geometry with sharp or thin features.
+  typical: Off for snapping, on for geometry with sharp or thin features. Offset layers always uses cut cells.
 "/ rootBoxShift":
   use: Leave at its default. With cut cells or Offset layers it moves the grid a third of a cell so that no grid plane lies exactly in a flat boundary of the domain. Set 0 only if the mesh must be exactly symmetric about the centre of the geometry.
   pros: Flat inlets, outlets and symmetry planes come out flat (side-plane faces out of plane on the airfoil test - about 950 without, 0 to 2 with) and the worst skewness drops.

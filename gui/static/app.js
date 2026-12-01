@@ -190,8 +190,20 @@ function fitView(dir = null) {
   const c = box.getCenter(new THREE.Vector3()); const r = box.getSize(new THREE.Vector3()).length() / 2;
   const d = dir ? dir.clone().normalize() : camera.position.clone().sub(controls.target).normalize();
   if (!dir && d.lengthSq() === 0) d.set(1, 0.6, 0.8).normalize();
-  camera.near = r / 1000; camera.far = r * 100; camera.updateProjectionMatrix();
-  camera.position.copy(c).addScaledVector(d, r / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.05);
+  const frame = new THREE.Matrix4().lookAt(d, new THREE.Vector3(), camera.up);
+  const right = new THREE.Vector3().setFromMatrixColumn(frame, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(frame, 1);
+  const tanY = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const tanX = tanY * view.clientWidth / Math.max(1, view.clientHeight);
+  if (!(tanX > 0 && r > 0)) return;
+  let distance = 0;
+  for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+    const offset = new THREE.Vector3(x, y, z).sub(c);
+    const clearance = Math.max(Math.abs(offset.dot(right)) / tanX, Math.abs(offset.dot(up)) / tanY);
+    distance = Math.max(distance, offset.dot(d) + clearance * 1.10);
+  }
+  camera.near = r / 1000; camera.far = Math.max(r * 100, distance + 2 * r); camera.updateProjectionMatrix();
+  camera.position.copy(c).addScaledVector(d, distance + camera.near);
   controls.target.copy(c); controls.update();
 }
 function flyTo(p) {
@@ -560,7 +572,7 @@ function sizeDialog(name) {
     <p class="muted small">Written as localRefinement → ${esc(name)} → cellSize. The mesher uses octree cells of
       maxCellSize / 2<sup>k</sup> (maxCellSize ${mm(info.maxCellSize)}), the largest such size not above the target.
       boundaryCellSize${info.boundaryCellSize ? ' (' + mm(info.boundaryCellSize) + ')' : ''} applies to every wall, so a target above it has no effect.
-      Like every edit, it is applied with “Review changes” (Settings tab), which creates a new case folder.</p>`,
+      Like every edit, it is applied with “Review changes” (Setup tab), which creates a new case folder.</p>`,
     [['Set', async () => {
       const v = $('#sizeIn').value.trim();
       const orig = getAt(S.meshDict, ['localRefinement', name, 'cellSize']);
@@ -568,7 +580,7 @@ function sizeDialog(name) {
       else { const x = Number(v); if (!(x > 0)) throw new Error('size must be a positive number in metres'); if (x === orig) delete S.edits[sizeKey(name)]; else S.edits[sizeKey(name)] = x; }
       await refreshSizes(); renderGeomList(); updateEditBar();
       if (S.tess.has(name)) await tessellate(name);
-      toast(`${name}: ${mm(S.sizes[name].size)} cells (pending: Review changes in Settings)`, 5000);
+      toast(`${name}: ${mm(S.sizes[name].size)} cells (pending: Review changes in Setup)`, 5000);
     }], ['Cancel', null]]);
   const show = () => {
     const v = Number($('#sizeIn').value); const base = Math.min(info.maxCellSize, info.boundaryCellSize || Infinity);
@@ -736,10 +748,13 @@ function renderRunButton() {
   // the mesher the case is meshed with (3D, or the experimental 2D one): taken from the case when it is opened
   const ms = $('#runMesher');
   if (ms && info && S.mesherOf !== S.case) { ms.value = info.mesher || 'cartesianMesh'; S.mesherOf = S.case; }
+  const ex = $('#exportMesh');
+  ex.disabled = !info?.hasMesh || !!info.running;
+  ex.title = info?.running ? 'Wait for the mesh run to finish' : info?.hasMesh ? 'Export the finished mesh' : 'Mesh the case first';
+  $('#meshSliceControls').hidden = !info?.hasMesh;
   if (!info) { b.disabled = true; b.textContent = 'Run mesher'; b.title = 'Open a case first'; return; }
   if (info.running) { b.disabled = true; b.textContent = 'Running…'; b.title = 'The mesher is running (see the log under the viewer)'; return; }
   b.disabled = false; b.textContent = info.hasMesh ? 'Re-run mesher' : 'Run mesher';
-  const ex = $('#exportMesh'); ex.disabled = !info.hasMesh || !!info.running; ex.title = info.hasMesh ? 'Write the finished mesh for another solver: Fluent, STAR-CCM+, SU2, VTK, EnSight' : 'Mesh the case first';
   b.title = info.hasMesh ? 'Mesh this case again (overwrites its mesh, after you confirm)' : 'Mesh this case';
 }
 function renderStatus() {
@@ -753,14 +768,17 @@ function renderQuality() {
   const b = $('#qualityBody'); const info = S.caseInfo; if (!info) return;
   const s = info.summary || {}; const cm = s.checkMesh || {}; const reg = cm.regular || {}; const ext = cm.extended;
   const kept = (s.passes || []).find((p) => p.kept);
+  const count = (v) => v == null ? '–' : esc(v.toLocaleString());
   let h = `<h3>Run</h3>`;
   if (!info.hasMesh && !info.running) h += `<p class="muted small">Not meshed yet: <b>Run mesher</b> is in the middle of the top bar.</p>`;
   if (info.change) h += `<p class="muted small">Made from <span class="clickable" data-open="${esc(info.change.from)}">${esc(rel(info.change.from))}</span>: ${esc(JSON.stringify(info.change.edits))}</p>`;
   if (!s.passes && !info.status) { b.innerHTML = h + '<p class="muted small">No run summary yet.</p>'; bindQuality(); return; }
   const stWord = (info.status || s.status || '–').split(' ')[0];
+  const seconds = Math.round(s.clockTime_s);
+  const duration = s.clockTime_s == null ? '–' : Math.floor(seconds / 60) + ' min ' + (seconds % 60) + ' s';
   h += `<table><tr><th>Status</th><td class="${statusClass(info.status) === 'ok' ? 'good' : statusClass(info.status) === 'fail' ? 'bad' : ''}" title="${esc(statusHelp(info.status))}">${esc(stWord)}</td></tr>
-    <tr><th>Cells</th><td>${fmt(reg.cells || (kept && kept.cells))}</td></tr>
-    <tr><th>Time</th><td>${s.clockTime_s ? Math.round(s.clockTime_s / 60) + ' min ' + Math.round(s.clockTime_s % 60) + ' s' : '–'} ${s.threads ? '(' + s.threads + ' threads)' : ''}</td></tr></table>`;
+    <tr><th>Cells</th><td>${count(reg.cells ?? kept?.cells)}</td></tr>
+    <tr><th>Time</th><td>${duration} ${s.threads ? '(' + s.threads + ' threads)' : ''}</td></tr></table>`;
   // the outcome in a sentence, and what to do next
   {
     const cls = statusClass(info.status);
@@ -768,12 +786,12 @@ function renderQuality() {
     const lay = nl.length ? ' Boundary layers: on ' + fmt(Math.min(...nl.map((v) => v.areaWithLayersPct)), 3) + ' % or more of each layered patch.' : '';
     let say = '';
     if (info.running) say = 'The mesher is running; the result appears here when it ends.';
-    else if (stWord === 'PASS') say = 'The mesh passed OpenFOAM\'s checks.' + lay + ' Next: To Solver, at the top.';
+    else if (stWord === 'PASS') say = 'Regular checkMesh passed.' + (ext?.failedChecks ? ' Extended checkMesh reported ' + ext.failedChecks + ' failed checks. See the details below.' : '') + lay;
     else if (/^FAIL/.test(stWord)) say = 'The mesh was made but failed ' + (reg.failedChecks || 'some') + ' of checkMesh\'s checks. The Problems tab finds the cells; or change the Setup and run again.';
     else if (/^(CRASH|ERROR|STOPPED|TIMEOUT|STALL|MEMORY)/.test(stWord)) say = 'The run did not finish (' + stWord.replace(/:$/, '') + '): there is no usable mesh from it. The log (Log, above the view) has the mesher\'s last words.';
     else if (cls === 'ok') say = 'The mesh passed.';
     else if (info.hasMesh && reg.ok === undefined) say = 'There is a mesh, but it has not been checked (it was not made by Run mesher here). Re-run the mesher to get its checks.';
-    if (say) h += `<p id="verdict" class="small ${stWord === 'PASS' ? 'good' : cls === 'fail' ? 'bad' : ''}">${esc(say)}</p>`;
+    if (say) h += `<p id="verdict" class="small ${stWord === 'PASS' ? (ext?.failedChecks ? 'warnc' : 'good') : cls === 'fail' ? 'bad' : ''}">${esc(say)}</p>`;
   }
   // what the mesher itself warned about (a part missing from the mesh, layers that do not close, ...): a mesh
   // with such a warning passes checkMesh like any other
@@ -785,10 +803,10 @@ function renderQuality() {
   h += `<h3>checkMesh</h3><table>
     <tr><th>Regular</th><td class="${reg.ok ? 'good' : 'bad'}">${reg.ok === undefined ? '–' : reg.ok ? 'Mesh OK' : 'FAILED ' + reg.failedChecks}</td></tr>
     <tr><th>Max skewness</th><td class="${reg.maxSkew > 3.8 ? 'bad' : reg.maxSkew > 3.5 ? 'warnc' : ''}">${fmt(reg.maxSkew, 4)} <span class="muted">(target 3.5, limit 3.8)</span></td></tr>
-    <tr><th>Max non-ortho</th><td>${fmt(reg.maxNonOrtho, 3)}° · ${fmt(reg.severeNonOrtho)} above 70°</td></tr>`;
+    <tr><th>Max non-ortho</th><td>${fmt(reg.maxNonOrtho, 3)}° · ${count(reg.severeNonOrtho)} above 70°</td></tr>`;
   if (ext) h += `<tr><th>Extended</th><td class="${ext.ok ? 'good' : 'warnc'}">${ext.ok ? 'OK' : ext.failedChecks + ' failed (reported only: these do not decide pass or fail)'}</td></tr>
-    <tr><th class="muted">face tets</th><td>${fmt(ext.faceTets)}</td></tr><tr><th class="muted">small determinant</th><td>${fmt(ext.smallDeterminant)}</td></tr>
-    <tr><th class="muted">concave cells</th><td>${fmt(ext.concave)}</td></tr><tr><th class="muted">low weight / vol ratio</th><td>${fmt(ext.lowWeight)} / ${fmt(ext.lowVolRatio)}</td></tr>`;
+    <tr><th class="muted">face tets</th><td>${count(ext.faceTets)}</td></tr><tr><th class="muted">small determinant</th><td>${count(ext.smallDeterminant)}</td></tr>
+    <tr><th class="muted">concave cells</th><td>${count(ext.concave)}</td></tr><tr><th class="muted">low weight / vol ratio</th><td>${count(ext.lowWeight)} / ${count(ext.lowVolRatio)}</td></tr>`;
   h += `</table>`;
   if (s.passes && s.passes.some((p) => p.quality)) {
     h += `<details class="group"><summary>The mesher's repair rounds</summary><div class="body"><p class="muted small">Each round is the mesh after one pass of the quality repair; the ticked one was kept.</p><table><tr><th>Pass</th><th class="num">Errors</th><th class="num">Face tets</th><th class="num">&gt; target</th><th class="num">Max skew</th><th></th></tr>`;
@@ -800,11 +818,15 @@ function renderQuality() {
     h += `</table></div></details>`;
   }
   if (s && s.layerReport && Object.keys(s.layerReport).length) {
-    h += `<h3>Boundary layers made (measured)</h3><p class="muted small">Asked is layers × ratio. Measured on the mesh: the stack of cells above each wall face.</p>
+    h += `<h3>Boundary layers made (measured)</h3><p class="muted small">First height and stack are medians from sampled wall columns, estimated from cell volumes and face areas. All heights are in metres.</p>
       <table><tr><th>Patch</th><th>Asked</th><th class="num">Wall with layers</th><th class="num">Layers</th><th class="num">First layer</th><th class="num">Ratio</th><th class="num">Stack</th><th class="num">Cell above</th></tr>`;
     for (const [n, v] of Object.entries(s.layerReport)) {
       const r = v.requested || {};
-      h += `<tr><td>${esc(n)}</td><td>${r.nLayers} × ${fmt(r.thicknessRatio, 3)}${r.maxFirstLayerThickness ? ', first ≤ ' + fmt(r.maxFirstLayerThickness, 3) : ''}</td>
+      const asked = r.targetLayerThickness > 0
+        ? `${r.nLayers} layers, normal target ${fmt(r.targetLayerThickness, 4)} m`
+        : `${r.nLayers} × ${fmt(r.thicknessRatio, 3)}`;
+      const excluded = v.nonPositiveVolumeColumns ? `<div class="bad small">Excluded ${count(v.nonPositiveVolumeColumns)} of ${count(v.sampled)} sampled columns due to non-positive layer volume.</div>` : '';
+      h += `<tr><td>${esc(n)}${excluded}</td><td>${asked}${r.maxFirstLayerThickness ? ', first ≤ ' + fmt(r.maxFirstLayerThickness, 3) : ''}</td>
         <td class="num ${v.areaWithLayersPct < 90 ? 'warnc' : ''}">${fmt(v.areaWithLayersPct, 3)} %</td><td class="num ${v.layersMedian < r.nLayers ? 'warnc' : ''}">${v.layersMedian}</td>
         <td class="num">${fmt(v.firstLayer, 3)}</td><td class="num">${v.ratio ? fmt(v.ratio, 3) : '–'}</td><td class="num">${fmt(v.stack, 3)}</td>
         <td class="num ${v.jumpToNextCell > 5 ? 'warnc' : ''}">${v.jumpToNextCell ? fmt(v.jumpToNextCell, 2) + '×' : '–'}</td></tr>`;
@@ -916,17 +938,17 @@ async function runMesher() {
     if (total > 2e7) {
       const lines = rows.slice(0, 4).map((r) => r[0] + ': about ' + millions(r[1].wallCells) + ' wall cells of size ' + fmt(r[1].size, 3) + ' (set by ' + r[1].governedBy + ')').join('\n');
       if (!confirm('These sizes ask for about ' + millions(total) + ' cells on the surface alone; the whole mesh is several times that and will probably not fit in this machine\'s memory.\n\n' + lines
-        + '\n\nboundaryCellSize applies to every boundary, a far field included. To refine only the body, remove it and give the body\'s patches a cell size under Settings, Refinement.\n\nRun anyway?')) return;
+        + '\n\nboundaryCellSize applies to every boundary, a far field included. To refine only the body, remove it and give the body\'s patches a cell size under Setup, Refinement.\n\nRun anyway?')) return;
     }
   } catch (e) { /* no estimate: run as asked */ }
   // settings that will not give what they seem to ask for: said before the run, not after
   try {
-    const plan = await api('layerplan', { case: S.case, pending: '{}' });
+    const plan = await api('layerplan', { case: S.case, pending: '{}', mesher: selectedMesher() });
     const warn = planWarnings(plan);
     if (warn.length) {
       const go = await new Promise((resolve) => modal(
         `<h3>Before you run</h3><p>These settings will probably not give the mesh you expect:</p><ul>${warn.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>
-         <p class="muted small">Settings, Boundary layers shows what each patch will get.</p>`,
+         <p class="muted small">Setup, Boundary layers shows what each patch will get.</p>`,
         [['Cancel', () => resolve(false)], ['Run anyway', () => resolve(true)]]));
       if (!go) return;
     }
@@ -995,6 +1017,7 @@ async function pollLog() {
   LOG.timer = setTimeout(pollLog, next);
 }
 $('#runMesh').onclick = () => runMesher();
+$('#runMesher').onchange = () => { if (S.case) { renderSettings(); scheduleLayerPlan(0); } };
 $('#toggleLog').onclick = () => ($('#logdock').hidden ? openLog() : closeLog());
 $('#logClose').onclick = closeLog;
 $('#logKey').onchange = () => { resetLog(); pollLog(); };
@@ -1038,7 +1061,7 @@ async function onRunStatus(st) {
     S.caseInfo && (S.caseInfo.running = false);
     c.className = 'chip ' + statusClass(st.status || ''); c.textContent = word || 'not running'; c.title = st.status || '';
     $('#stopMesh').hidden = true;
-    toast(word === 'MEMORY:' ? 'Run stopped: the machine ran out of memory. Use larger cells, or refine only the body (Settings, Refinement).' : 'Run finished: ' + word, word === 'MEMORY:' ? 12000 : 3500);
+    toast(word === 'MEMORY:' ? 'Run stopped: the machine ran out of memory. Use larger cells, or refine only the body (Setup, Refinement).' : 'Run finished: ' + word, word === 'MEMORY:' ? 12000 : 3500);
     // a run that broke off: what the mesher said, in words, not only in the log
     if (/^(CRASH|ERROR|FAIL)/.test(word)) {
       const tail = (st.logTail || []).join('\n');
@@ -1089,6 +1112,7 @@ function pathParts(schemaPath, names = []) {
 }
 function editKey(parts) { return parts.join('/'); }
 function currentValue(parts) { const k = editKey(parts); return (k in S.edits) ? S.edits[k] : getAt(S.meshDict, parts); }
+function switchOn(v) { return [true, 1, 'true', 'on', 'yes', 'y', 't', 'any'].includes(v); }
 function valueToText(v) { if (v === undefined || v === null) return ''; if (Array.isArray(v)) return v.map(valueToText).join(' '); if (typeof v === 'object') return JSON.stringify(v); return String(v); }
 function textToValue(e, text) {
   const t = text.trim(); if (t === '') return null;
@@ -1101,7 +1125,10 @@ function settingRow(e, parts) {
   const v = currentValue(parts); const set = v !== undefined; const changed = editKey(parts) in S.edits;
   const div = document.createElement('div'); div.className = 'setting' + (changed ? ' changed' : '') + (set ? '' : ' unset');
   let input;
-  if (e.type === 'bool') {
+  const cutRequired = e.path === '/cutCell' && e.key === 'enabled' && layerMethodNow() === 'offsetLayers';
+  if (cutRequired) {
+    input = '<select disabled aria-label="Use cut cells (required by Offset layers)"><option>On</option></select>';
+  } else if (e.type === 'bool') {
     input = `<select><option value="">${set ? '' : 'default' + (e.default !== undefined ? ' (' + e.default + ')' : '')}</option><option value="true">true</option><option value="false">false</option></select>`;
   } else if (e.type === 'enum' && e.values) {
     input = `<select><option value="">${set ? '' : 'default' + (e.default !== undefined ? ' (' + e.default + ')' : '')}</option>${Object.entries(e.values).map(([k, x]) => `<option value="${esc(k)}">${esc(x.label || k)}</option>`).join('')}</select>`;
@@ -1111,9 +1138,9 @@ function settingRow(e, parts) {
   // settings inside a sub-dictionary show it as context (e.g. constraintPlanner · maxLayerStep)
   const segs = e.path.split('/').filter((x) => x && x !== '<name>');
   const ctx = segs.length > 1 ? `<span class="units">${esc(segs[segs.length - 1])} ·</span> ` : '';
-  div.innerHTML = `<span class="lbl" title="${esc(parts.join(' / '))}">${ctx}${esc(e.label || e.key)}${e.units ? `<span class="units">${esc(e.units)}</span>` : ''}</span>${input}<span class="q">?</span>`;
+  div.innerHTML = `<span class="lbl" title="${esc(parts.join(' / '))}">${ctx}${esc(e.label || e.key)}${e.units ? `<span class="units">${esc(e.units)}</span>` : ''}${cutRequired ? ' <span class="units">· required by Offset layers</span>' : ''}</span>${input}<span class="q">?</span>`;
   const el = div.children[1];
-  if (el.tagName === 'SELECT' && set) { const sv = (v === true || v === 'true' || v === 'on' || v === 'yes' || v === 1) && e.type === 'bool' ? 'true' : (e.type === 'bool' ? 'false' : String(v)); el.value = sv; }
+  if (!cutRequired && el.tagName === 'SELECT' && set) el.value = e.type === 'bool' ? String(switchOn(v)) : String(v);
   el.onchange = () => {
     const raw = el.value; const k = editKey(parts);
     const val = el.tagName === 'SELECT' ? (raw === '' ? null : (e.type === 'bool' ? raw === 'true' : raw)) : textToValue(e, raw);
@@ -1169,7 +1196,7 @@ function renderSettingsInto(root, experimental) {
     const body = det.lastElementChild;
     // plain paths first, then templates per existing name
     // (the method, the layer numbers and the cell rows are set once, in step 3 of Setup: not again here)
-    const STEP3 = new Set(['boundaryLayerArchitecture', 'layerCellRows', 'thicknessRatio', 'maxFirstLayerThickness', 'nLayers']);
+    const STEP3 = new Set(['boundaryLayerArchitecture', 'layerCellRows', 'targetLayerThickness', 'thicknessRatio', 'maxFirstLayerThickness', 'nLayers']);
     const STEP1 = new Set(['maxCellSize', 'boundaryCellSize']);
     const inStep3 = (e) => !experimental && ((e.path === '/boundaryLayers' && STEP3.has(e.key)) || (e.path === '/' || e.path === '') && STEP1.has(e.key));
     const plain = byTab.get(tab).filter((e) => !e.path.includes('<name>') && !inStep3(e));
@@ -1211,7 +1238,10 @@ function renderSettingsInto(root, experimental) {
       for (const n of names) {
         const box = document.createElement('div'); box.style.marginLeft = '8px';
         box.innerHTML = `<div class="small" style="margin-top:6px"><b>${esc(n)}</b></div>`;
-        for (const e of templ.filter((x) => x.path.startsWith(c + '/<name>') && x.path === c + '/<name>')) box.appendChild(settingRow(e, cparts.concat([n, e.key])));
+        for (const e of templ.filter((x) => x.path === c + '/<name>')) {
+          if (e.key === 'targetLayerThickness' && !supportsLayerTarget()) continue;
+          box.appendChild(settingRow(e, cparts.concat([n, e.key])));
+        }
         sub.appendChild(box);
       }
       if (!experimental) {
@@ -1305,7 +1335,8 @@ function setupLayerNumbers() {
   const g = (k) => currentValue(['boundaryLayers', k]);
   const pick = (k, d) => (some(g(k)) ? g(k) : (some(fromPatch(k)) ? fromPatch(k) : d));
   return { on, nLayers: some(fromPatch('nLayers')) ? fromPatch('nLayers') : (some(g('nLayers')) ? g('nLayers') : 5),
-    thicknessRatio: pick('thicknessRatio', 1.2), maxFirstLayerThickness: pick('maxFirstLayerThickness', null) };
+    thicknessRatio: pick('thicknessRatio', 1.2), maxFirstLayerThickness: pick('maxFirstLayerThickness', null),
+    targetLayerThickness: g('targetLayerThickness') ?? null };
 }
 // the method a case uses: the one it names; a case that asks for layers without naming one gets the mesher's own
 // default; where no layers are asked for yet the tool starts with the constraint planner
@@ -1388,7 +1419,7 @@ function setupSection() {
   }
   if (S.bounds && mc > 0) {
     const thin = Math.min(...[0, 1, 2].map((i) => S.bounds[1][i] - S.bounds[0][i]));
-    const cut = layerMethodNow() === 'offsetLayers' || String(currentValue(['cutCell', 'enabled'])) === 'true';
+    const cut = layerMethodNow() === 'offsetLayers' || switchOn(currentValue(['cutCell', 'enabled']));
     if (thin > 0 && mc > thin && !cut) far += ' <span class="bad">The domain is only ' + fmt(thin, 3) + ' m thick, thinner than these cells: the snapped mesher cannot keep its flat sides (the mesh check fails on them). Use cut cells (Other settings, Cut cells) or Offset layers, or cells no larger than the thickness.</span>';
   }
   wrap.appendChild(row('Largest cell', numInput(['maxCellSize']), far));
@@ -1437,7 +1468,7 @@ function setupSection() {
     inp.dataset.layer = key; inp.dataset.setting = 'boundaryLayers/' + key;
     inp.onchange = () => {
       const raw = inp.value.trim(); let val = null;
-      if (raw !== '') { const x = Number(raw); if (!(x > 0)) { toast('Give a positive number'); return; } val = opt.integer ? Math.round(x) : x; }
+      if (raw !== '') { const x = Number(raw); if (!Number.isFinite(x) || !(x > 0 || (opt.zero && x === 0))) { toast(opt.zero ? 'Give a non-negative number' : 'Give a positive number'); return; } val = opt.integer ? Math.round(x) : x; }
       else if (!opt.optional) { toast('This number is needed'); inp.value = num[key]; return; }
       const cur = setupLayerNumbers();
       if (key === 'nLayers') {
@@ -1450,30 +1481,49 @@ function setupSection() {
         }
         for (const n of cur.on) setVal(LAYER_BLOCK.concat([n, key]), val);
       } else {
-        // once, for all layered patches: a ticked patch's own value of it goes (it would hide this one)
+        // Keep explicit per-wall height targets, including a zero that opts out.
         setVal(['boundaryLayers', key], val);
-        for (const n of cur.on) setVal(LAYER_BLOCK.concat([n, key]), null);
+        if (key !== 'targetLayerThickness') {
+          for (const n of cur.on) setVal(LAYER_BLOCK.concat([n, key]), null);
+        }
       }
       after();
     };
     return inp;
   };
   wrap.appendChild(row('Number of layers', layerInput('nLayers', { integer: true })));
-  wrap.appendChild(row('First layer thickness', layerInput('maxFirstLayerThickness', { optional: true, placeholder: 'from the wall cell' }), 'In metres. Empty: the layers share the wall cell by the ratio.'));
-  wrap.appendChild(row('Growth ratio', layerInput('thicknessRatio'), 'Each layer is this many times the one below.'));
-  if (num.maxFirstLayerThickness > 0 && num.thicknessRatio > 0 && num.nLayers > 0) {
+  const usesSheet = supportsLayerTarget();
+  const firstHint = usesSheet
+    ? 'First-cell height limit used by the splitter, in metres. The finished height can vary near a repair. Leave empty to use the growth ratio.'
+    : (layerMethodNow() === 'offsetLayers' ? 'Nominal first-cell height in metres.' : 'Maximum first-cell height in metres. Leave empty to use the growth ratio.');
+  wrap.appendChild(row('First layer thickness', layerInput('maxFirstLayerThickness', { optional: true, placeholder: 'from the wall cell' }), firstHint));
+  if (usesSheet) {
+    wrap.appendChild(row('Target total thickness', layerInput('targetLayerThickness', { optional: true, zero: true, placeholder: 'from the wall mesh' }),
+      'Normal distance in metres for stacks of two or more layers. Empty or zero uses the mesh-based depth. A patch can set its own target below.'));
+  }
+  const physicalTarget = usesSheet && num.targetLayerThickness > 0 && num.nLayers >= 2;
+  if (physicalTarget && num.maxFirstLayerThickness > 0) {
+    const output = document.createElement('output');
+    output.id = 'layerTargetRatio';
+    output.textContent = 'No wall currently uses a derived ratio.';
+    wrap.appendChild(row('Nominal growth ratio', output, 'Calculated from the target depth, first-cell cap and number of layers on each wall.'));
+  }
+  const growthInput = row('Growth ratio', layerInput('thicknessRatio'), usesSheet ? 'Applies on walls without a total target and on targeted walls without a first-cell cap.' : 'Nominal thickness of each layer relative to the one below.');
+  growthInput.id = 'layerGrowthRow';
+  growthInput.hidden = physicalTarget && num.maxFirstLayerThickness > 0;
+  wrap.appendChild(growthInput);
+  if (!physicalTarget && num.maxFirstLayerThickness > 0 && num.thicknessRatio > 0 && num.nLayers > 0) {
     const r = +num.thicknessRatio, f = +num.maxFirstLayerThickness, k = +num.nLayers;
     const stack = Math.abs(r - 1) < 1e-9 ? f * k : f * (r ** k - 1) / (r - 1);
     const p = document.createElement('div'); p.className = 'muted small sderived';
-    p.textContent = 'Whole stack ' + fmt(stack, 3) + ' m, last layer ' + fmt(f * r ** (k - 1), 3) + ' m.';
+    p.textContent = 'Whole stack from these inputs ' + fmt(stack, 3) + ' m, last layer ' + fmt(f * r ** (k - 1), 3) + ' m.';
     wrap.appendChild(p);
   }
   {
     // the two methods that split one sheet of cells: how many rows of cells the stack may take
-    const cur = layerMethodNow();
-    if (cur === 'legacyEnhanced' || cur === 'constraintPlanner') {
-      wrap.appendChild(row('Cell rows for the stack', numInput(['boundaryLayers', 'layerCellRows'], { integer: true, placeholder: '1' }),
-        'This method makes the layers inside the first row of cells at the wall, so the stack is a fraction of one cell whatever thickness is asked for. With 2 or 3 the stack may take up to half of that many rows (the cells behind are pressed together to make room).'));
+    if (usesSheet) {
+      wrap.appendChild(row('Cell rows for the stack', numInput(['boundaryLayers', 'layerCellRows'], { integer: true, placeholder: 'auto / 1' }),
+        'Leave empty to choose the backing depth locally on walls with a physical target. Other walls use one row. Enter a row count to set the backing depth explicitly.'));
     }
   }
   const warn = document.createElement('div'); warn.id = 'setupWarnings'; wrap.appendChild(warn);
@@ -1493,7 +1543,7 @@ function setupShowWarnings() {
 }
 
 // ------------------------------------------------------ refinement shapes --
-// objectRefinements and anisotropicSources entries: edited in Settings, drawn
+// objectRefinements and anisotropicSources entries: edited in Setup, drawn
 // in the viewer while you work on one (or all, with "show all in 3D"), and
 // moved by dragging them there. Changes are pending edits like any other.
 const SHAPES = {
@@ -1835,15 +1885,32 @@ function scheduleLayerPlan(ms = 500) {
 function planWarnings(plan) {
   return (plan.warnings || []).map((w) => (w.patch ? w.patch + ': ' : '') + w.message);
 }
+function supportsLayerTarget() {
+  return selectedMesher() === 'cartesianMesh' && ['legacyEnhanced', 'constraintPlanner'].includes(layerMethodNow());
+}
+function selectedMesher() {
+  return $('#runMesher')?.value || S.caseInfo?.mesher || 'cartesianMesh';
+}
 async function refreshLayerPlan() {
   const box = $('#layerPlan');
   if (!box || !S.case) return;
   const seq = refreshLayerPlan.seq = (refreshLayerPlan.seq || 0) + 1;
   let plan;
-  try { plan = await api('layerplan', { case: S.case, pending: JSON.stringify(S.edits) }); }
+  try { plan = await api('layerplan', { case: S.case, pending: JSON.stringify(S.edits), mesher: selectedMesher() }); }
   catch (e) { if (seq === refreshLayerPlan.seq) box.innerHTML = `<summary class="subhead">What these settings will give</summary><p class="muted small">${esc(e.message)}</p>`; return; }
   if (seq !== refreshLayerPlan.seq || !$('#layerPlan')) return;
   S.layerPlan = plan; setupShowWarnings();
+  const ratioOutput = $('#layerTargetRatio');
+  if (ratioOutput) {
+    const patchPlans = Object.entries(plan.patches || {});
+    const patchRatios = patchPlans.filter(([, q]) => q.nominalTarget && q.capped);
+    const growthRow = $('#layerGrowthRow');
+    if (growthRow) growthRow.hidden = patchPlans.length > 0 && patchRatios.length === patchPlans.length;
+    if (patchRatios.length) {
+      const ratios = new Set(patchRatios.map(([, q]) => fmt(q.ratio, 4)));
+      ratioOutput.textContent = ratios.size === 1 ? [...ratios][0] : patchRatios.map(([n, q]) => n + ' ' + fmt(q.ratio, 4)).join(' · ');
+    }
+  }
   const names = Object.keys(plan.patches || {});
   let h = '';
   if (plan.error_text) h += `<p class="muted small">${esc(plan.error_text)}</p>`;
@@ -1854,17 +1921,17 @@ async function refreshLayerPlan() {
     h += '<div class="planlist">';
     for (const n of names) {
       const q = plan.patches[n]; const m = plan.measured && plan.measured[n];
-      const asked = `${q.nLayers} layers × ${fmt(q.thicknessRatio, 3)}${q.maxFirstLayerThickness ? ', first ≤ ' + fmt(q.maxFirstLayerThickness, 3) : ''}${q.source === 'global' ? ' (global)' : ''}`;
+      const asked = q.nominalTarget ? `${q.nLayers} layers, normal target ${fmt(q.targetLayerThickness, 4)} m` : `${q.nLayers} layers × ${fmt(q.thicknessRatio, 3)}${q.maxFirstLayerThickness ? ', first ≤ ' + fmt(q.maxFirstLayerThickness, 3) : ''}${q.source === 'global' ? ' (global)' : ''}`;
       const head = `<div class="ph"><b>${esc(n)}</b>${q.type && q.type !== 'wall' ? ` <span class="warnc" title="This patch is not a wall">${esc(q.type)}</span>` : ''} <span class="muted">asked ${asked}</span></div>`;
       if (q.none) { h += `<div class="planrow" data-patch="${esc(n)}">${head}<div class="bad p-none">no layers will be made</div></div>`; continue; }
-      const ap = q.exact ? '' : '≈ ';
+      const ap = q.nominalTarget ? 'nominal ' : (q.exact ? '' : '≈ ');
       const above = q.maxJumpInside > 2.05
         ? `<span class="bad p-above" title="The largest step between two neighbouring layers">one layer is ${fmt(q.maxJumpInside, 2)}× the one below</span>`
         : `<span class="p-above">cell above ${q.jumpOut ? fmt(q.jumpOut, 2) + '× the last layer' : '–'}</span>`;
       h += `<div class="planrow" data-patch="${esc(n)}">${head}
         <div>first layer <b class="p-first">${ap}${fmt(q.first, 3)}</b> · ratio <b class="p-ratio ${q.capped ? 'warnc' : ''}">${fmt(q.ratio, 3)}</b> · stack <b class="p-stack">${ap}${fmt(q.stack, 3)}</b></div>
         <div class="muted">wall cell ${fmt(q.wallCell, 3)} · ${above}</div>
-        ${m ? `<div class="p-meas">last run: ${m.layersMedian} layers on ${fmt(m.areaWithLayersPct, 3)} % of it, first ${fmt(m.firstLayer, 3)}, ratio ${m.ratio ? fmt(m.ratio, 3) : '–'}, stack ${fmt(m.stack, 3)}</div>` : ''}</div>`;
+        ${m ? `<div class="p-meas">last run (sampled): ${m.layersMedian} layers on ${fmt(m.areaWithLayersPct, 3)} % of the wall, median first ${fmt(m.firstLayer, 3)}, ratio ${m.ratio ? fmt(m.ratio, 3) : '–'}, stack ${fmt(m.stack, 3)}</div>` : ''}</div>`;
     }
     h += '</div>';
   }
@@ -1880,7 +1947,7 @@ async function validateCase() {
   await guarded(async () => {
     const f = await api('validate', { case: S.case });
     try {
-      const plan = await api('layerplan', { case: S.case, pending: '{}' });
+      const plan = await api('layerplan', { case: S.case, pending: '{}', mesher: selectedMesher() });
       for (const w of plan.warnings || []) f.push({ level: 'warning', setting: w.patch ? 'boundaryLayers (' + w.patch + ')' : 'boundaryLayers', message: w.message });
     } catch (e) { /* no geometry to plan with: the schema's findings stand alone */ }
     const rows = f.map((x) => `<tr><td class="${x.level === 'error' ? 'bad' : x.level === 'warning' ? 'warnc' : 'muted'}">${esc(x.level)}</td><td>${esc(x.setting)}</td><td>${esc(x.message)}</td></tr>`).join('');
@@ -2314,15 +2381,16 @@ $('#newCase').onclick = () => {
       const name = $('#ncName').value.trim(), file = $('#ncFile').files[0], path = $('#ncPath').value.trim();
       if (!name) throw new Error('give the case a name');
       if (!file && !path) throw new Error('choose a geometry file or give a path');
+      const template = $('#ncTemplate').value, folder = $('#ncFolder').value.trim() || undefined;
       let upload;
       if (file) upload = (await uploadFile(file, (f) => { $('#ncStatus').textContent = `uploading ${Math.round(f * 100)}%…`; })).upload;
       $('#ncStatus').textContent = 'creating case…';
-      const r = await withReplace((replace) => post('newcase', { name, upload, path: file ? undefined : path, template: $('#ncTemplate').value, replace, folder: $('#ncFolder').value.trim() || undefined }), name);
+      const r = await withReplace((replace) => post('newcase', { name, upload, path: file ? undefined : path, template, replace, folder }), name);
       await refreshCases(); await openCase(r.case); activateTab('geometry');
       const g = r.geometry;
-      toast(`Created ${rel(r.case)}: ${g.patches.length || 1} patch(es)${g.diagonal ? ', size ' + fmt(g.diagonal, 3) : ''}. Check sizes and layers in Settings, then Run.`, 8000);
+      toast(`Created ${rel(r.case)}: ${g.patches.length || 1} patch(es)${g.diagonal ? ', size ' + fmt(g.diagonal, 3) : ''}. Check sizes and layers in Setup, then Run.`, 8000);
     }], ['Cancel', null]]);
-  setTimeout(() => $('#ncName').focus(), 50);
+  setTimeout(() => $('#ncName')?.focus(), 50);
 };
 $('#caseInput').addEventListener('focus', showCasePanel);
 $('#caseInput').addEventListener('click', showCasePanel);
@@ -2464,7 +2532,30 @@ async function loadPrepGeometry(fit) {
   if (fit) prepFit();
 }
 // ticked patches glow, show a bright outline, and a see-through one turns half solid
+function updateFeatureForm() {
+  const op = $('#prepFeatureOp').value;
+  const heal = op === 'remove_and_heal';
+  const blend = op === 'blend';
+  const names = [...PREP.selected];
+  $('#prepFeatureSizeRow').hidden = heal;
+  $('#prepFeatureSizeLabel').textContent = blend ? 'Radius' : 'Setback';
+  $('#prepFeatureSegmentsRow').hidden = !blend;
+  let suggested = op;
+  for (let i = 2; PREP.patches.has(suggested); i++) suggested = op + '_' + i;
+  $('#prepFeatureName').placeholder = heal ? 'Automatic adjoining patch' : suggested;
+  $('#prepFeatureHint').textContent = heal
+    ? 'Select one connected feature in Patches. Its rim must lie in one plane. Leave the result patch blank to use the neighbour sharing the most rim length.'
+    : 'Select two flat patches in Patches that share a straight, convex edge. Enter the ' + (blend ? 'radius' : 'distance along each face') + ' in model units.';
+  $('#prepFeatureSelection').textContent = names.length ? 'Selected · ' + names.join(', ') : 'No patches selected';
+  const segments = $('#prepFeatureSegments').valueAsNumber;
+  const btn = $('#prepFeatureApply');
+  btn.disabled = !PREP.state?.loaded || (heal ? !names.length : names.length !== 2 || !($('#prepFeatureSize').valueAsNumber > 0))
+    || (blend && !(Number.isInteger(segments) && segments >= 2 && segments <= 32));
+  btn.textContent = heal ? 'Remove and heal' : 'Apply ' + op;
+}
+
 function prepHighlight() {
+  updateFeatureForm();
   const edge = themeColours().edge;
   for (const p of PREP.patches.values()) {
     const on = PREP.selected.has(p.name);
@@ -2494,6 +2585,7 @@ function prepNumbers(text, n) {
   return v;
 }
 function renderPrep() {
+  updateFeatureForm();
   $('#prepAddRow').hidden = !(PREP.state && PREP.state.loaded);
   const st = PREP.state || { loaded: false, history: [] };
   $('#prepUndo').disabled = !st.canUndo;
@@ -2613,13 +2705,17 @@ function prepContextMenu(ev, front) {
     items.push(['title', p.name + ' · ' + p.type + ' · ' + p.nFaces.toLocaleString() + ' triangles']);
     if (through && through.object !== hit.object)
       items.push(['Pick ' + through.object.userData.name + ' (in front) instead', () => prepContextMenu(ev, true)]);
+    if (ticked.length === 2) {
+      items.push(['Chamfer shared edge…', () => openFeatureForm('chamfer')], ['Blend shared edge…', () => openFeatureForm('blend')]);
+    }
+    items.push(['Remove and heal…', () => openFeatureForm('remove_and_heal')]);
     if (ticked.length > 1) items.push(['Merge the ' + ticked.length + ' ticked patches…', () => prepMergePatches(ticked, p.name)]);
     items.push(['Name this face…', () => prepNameFace(p, hit.faceIndex)]);
     items.push(['Rename patch…', () => prepRenamePatch(p)]);
     items.push(['Split into faces (at sharp edges)', () => prepOp('split_by_angle', { patch: p.name, angle: +$('#prepAngle').value || 30 })]);
     items.push(['Hide', () => { p.mesh.visible = false; p.edges.visible = false; renderPrep(); }]);
     items.push(['Flip normals', () => prepOp('flip_patch', { patch: p.name })]);
-    items.push(['Delete patch', () => { if (confirm('Delete patch ' + p.name + '?')) prepOp('delete_patch', { patch: p.name }); }]);
+    items.push(['Delete patch (leave open)', () => { if (confirm('Delete patch ' + p.name + ' and leave an opening?')) prepOp('delete_patch', { patch: p.name }); }]);
   } else {
     items.push(['title', 'view'], ['Fit view', () => prepFit()]);
     items.push(['Show all patches', () => { for (const p of PREP.patches.values()) { p.mesh.visible = true; p.edges.visible = S.edgesOn; } renderPrep(); }]);
@@ -2627,7 +2723,16 @@ function prepContextMenu(ev, front) {
   }
   menu.innerHTML = items.map(([l], i) => l === 'title' ? `<div class="title">${esc(items[i][1])}</div>` : `<button data-i="${i}">${esc(l)}</button>`).join('');
   $$('button', menu).forEach((b) => b.onclick = () => { menu.hidden = true; items[+b.dataset.i][1](); });
-  menu.style.left = Math.min(ev.clientX, window.innerWidth - 260) + 'px'; menu.style.top = Math.min(ev.clientY, window.innerHeight - 300) + 'px'; menu.hidden = false;
+  menu.hidden = false;
+  menu.style.left = Math.max(0, Math.min(ev.clientX, window.innerWidth - menu.offsetWidth)) + 'px';
+  menu.style.top = Math.max(0, Math.min(ev.clientY, window.innerHeight - menu.offsetHeight)) + 'px';
+}
+function openFeatureForm(op) {
+  $('#prepFeatureGroup').open = true;
+  $('#prepFeatureOp').value = op;
+  updateFeatureForm();
+  $('#prepFeatureGroup').scrollIntoView({ block: 'nearest' });
+  $(op === 'remove_and_heal' ? '#prepFeatureName' : '#prepFeatureSize').focus();
 }
 // left click in the view: with Pick on, the clicked face's smooth region moves to patch Name
 let prepDown = null;
@@ -2854,6 +2959,26 @@ $('#prepAddPart').onclick = prepTry(async () => {
     await prepOpRaw('add_file', { upload: up.upload, prefix: pre, ...fine() }, true);
   });
 });
+for (const id of ['prepFeatureOp', 'prepFeatureSize', 'prepFeatureSegments']) {
+  $('#' + id).addEventListener('input', updateFeatureForm);
+  $('#' + id).addEventListener('change', updateFeatureForm);
+}
+$('#prepFeatureApply').onclick = prepTry(async () => {
+  const op = $('#prepFeatureOp').value;
+  const name = $('#prepFeatureName').value.trim();
+  const args = { patches: [...PREP.selected] };
+  if (op === 'remove_and_heal') args.name = name || null;
+  else {
+    args.name = name || $('#prepFeatureName').placeholder;
+    args.size = $('#prepFeatureSize').valueAsNumber;
+    if (op === 'blend') args.segments = $('#prepFeatureSegments').valueAsNumber;
+  }
+  await prepOpRaw(op, args);
+  if (args.name && PREP.patches.has(args.name)) {
+    PREP.selected = new Set([args.name]);
+    prepHighlight(); renderPrep();
+  }
+});
 $('#prepRename').onclick = prepTry(async () => { const n = $('#prepName').value.trim(); if (!n) throw new Error('type the new name'); await prepOp('rename_patch', { patch: prepSelected(1, 1)[0], name: n }); PREP.selected.clear(); renderPrep(); });
 $('#prepMerge').onclick = prepTry(async () => { const names = prepSelected(2); const n = $('#prepName').value.trim() || names[0]; await prepOp('merge_patches', { patches: names, name: n }); PREP.selected.clear(); renderPrep(); });
 $('#prepSplit').onclick = prepTry(async () => { for (const n of prepSelected(1)) await prepOp('split_by_angle', { patch: n, angle: +$('#prepAngle').value || 30 }); });
@@ -3013,7 +3138,7 @@ async function prepExport(newCase) {
     const c = r.checks; const open = c.openEdges + c.nonManifoldEdges;
     $('#prepExpMsg').textContent = 'Written: ' + r.file + (open ? ' (' + c.openEdges + ' open and ' + c.nonManifoldEdges + ' non-manifold edges remain)' : '');
     await refreshPrep(false);
-    if (r.case) { await refreshCases(); setMode('mesher'); await openCase(r.case); toast('Case created: check cell sizes and patch types under Settings'); }
+    if (r.case) { await refreshCases(); setMode('mesher'); await openCase(r.case); toast('Case created: check cell sizes and patch types under Setup'); }
   }, newCase ? 'Creating the case…' : 'Writing…');
 }
 $('#prepNewCase').onclick = prepTry(() => prepExport(true));

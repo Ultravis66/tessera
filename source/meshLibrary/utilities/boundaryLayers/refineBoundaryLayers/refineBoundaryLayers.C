@@ -237,6 +237,14 @@ void refineBoundaryLayers::setNumberOfLayersForPatch
     }
 }
 
+void refineBoundaryLayers::setTargetLayerPatches(const labelList& counts, const scalarList& targets)
+{
+    targetPatchRoles_.setSize(counts.size());
+    forAll(counts, patchI)
+        targetPatchRoles_[patchI] = counts[patchI] <= 1 ? unlayered
+            : targets[patchI] > 0 ? targetedLayers : conventionalLayers;
+}
+
 void refineBoundaryLayers::setThicknessRatioForPatch
 (
     const word& patchName,

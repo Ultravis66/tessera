@@ -44,8 +44,72 @@ namespace Foam
 namespace
 {
 
+//- A thin planar cap can have less than H/ordinarySlope from its rim to
+//  its middle. Use its area per unit creased rim length as a transverse
+//  length scale. A flat continuation contributes zero rim length, and
+//  a boundary with an untargeted wall keeps the ordinary slope.
+std::vector<scalar> targetCapSlopes
+(
+    const meshSurfaceEngine& mse, const std::vector<point>& points,
+    const std::vector<char>& flat, const std::vector<vector>& normals,
+    const layerCellRows::patchSizing& sizing, const scalar ordinarySlope
+)
+{
+    const label nPatches = flat.size();
+    std::vector<scalar> slope(nPatches, ordinarySlope);
+    if( !sizing.hasTargets )
+        return slope;
+
+    const labelList& patches = mse.boundaryFacePatches();
+    const vectorField& faceNormals = mse.faceNormals();
+    const VRWGraph& edgeFaces = mse.edgeFaces();
+    const edgeList& edges = mse.edges();
+    std::vector<scalar> area(nPatches, 0), rim(nPatches, 0);
+    std::vector<char> closed(nPatches, 1);
+    forAll(patches, f)
+        area[patches[f]] += 0.5*mag(faceNormals[f]);
+    forAll(edges, e)
+    {
+        forAllRow(edgeFaces, e, i)
+        {
+            const label f = edgeFaces(e, i), p = patches[f];
+            if( !flat[p] || sizing.target[p] <= 0 || sizing.splitCount[p] < 2 )
+                continue;
+            if( edgeFaces.sizeOfRow(e) != 2 )
+            {
+                closed[p] = 0;
+                continue;
+            }
+            const label other = edgeFaces(e, 1-i), q = patches[other];
+            if( p == q )
+                continue;
+            if( sizing.target[q] <= 0 || sizing.splitCount[q] < 2 )
+            {
+                closed[p] = 0;
+                continue;
+            }
+            const vector a = faceNormals[other];
+            if( mag(a) > VSMALL )
+                rim[p] += mag(points[edges[e].end()] - points[edges[e].start()])
+                    *mag(normals[p] ^ a)/mag(a);
+        }
+    }
+    for(label p=0;p<nPatches;++p)
+        if( closed[p] && area[p] > VSMALL )
+            slope[p] = Foam::max
+            (
+                ordinarySlope, Foam::min(scalar(1), sizing.target[p]*rim[p]/area[p])
+            );
+    return slope;
+}
+
 //- candidates kept per point: the nearest hair ends
 const label nCand = 3;
+
+// A physical target can supply the local backing depth when no row budget
+// is specified. Bound its support in very finely refined regions.
+const label maxAutomaticTargetRows = 24;
+const label curvedAutomaticTargetRows = 12;
 
 //- volume of a cell and the smallest of its face-centre tetrahedra, both
 //- about the mean of its points, for the given point positions
@@ -154,6 +218,113 @@ bool cellSound
 
 // * * * * * * * * * * * * * * * * Constructors  * * * * * * * * * * * * * * //
 
+// schema-path: bl = /boundaryLayers
+layerCellRows::patchSizing::patchSizing
+(
+    const polyMeshGen& mesh,
+    const dictionary& bl
+)
+:
+    count(mesh.boundaries().size(), bl.lookupOrDefault<label>("nLayers", 1)),
+    ratio(count.size(), bl.lookupOrDefault<scalar>("thicknessRatio", 1)),
+    first(count.size(), bl.lookupOrDefault<scalar>("maxFirstLayerThickness", GREAT)),
+    target(count.size(), bl.lookupOrDefault<scalar>("targetLayerThickness", 0)),
+    hasTargets(false)
+{
+    const label nPatches = count.size();
+    boolList patchSetsCount(nPatches, false);
+    if( bl.isDict("patchBoundaryLayers") )
+    {
+        const dictionary& pbl = bl.subDict("patchBoundaryLayers");
+        const wordList names = pbl.toc();
+        forAll(names, i)
+        {
+            if( !pbl.isDict(names[i]) )
+                continue;
+            const dictionary& pd = pbl.subDict(names[i]);
+            const labelList ids = mesh.findPatches(names[i]);
+            forAll(ids, j)
+            {
+                const label patchI = ids[j];
+                if( patchI < 0 || patchI >= nPatches )
+                    continue;
+                if( pd.readIfPresent("nLayers", count[patchI]) )
+                    patchSetsCount[patchI] = true;
+                pd.readIfPresent("thicknessRatio", ratio[patchI]);
+                pd.readIfPresent("maxFirstLayerThickness", first[patchI]);
+                pd.readIfPresent("targetLayerThickness", target[patchI]);
+            }
+        }
+    }
+    // Keep the macro-sheet settings intact. The splitter applies an
+    // exclusion before any explicit patch count. Such an unsplit sheet
+    // cannot contribute a cap, ratio or requested height to its neighbour.
+    const bool asksForTarget = std::any_of
+    (
+        target.begin(), target.end(), [](const scalar height){ return height > 0; }
+    );
+    if( asksForTarget )
+        splitCount = count;
+    if( asksForTarget && bl.found("excludedPatches") )
+    {
+        const wordList excluded(bl.lookup("excludedPatches"));
+        forAll(excluded, i)
+        {
+            const labelList ids = mesh.findPatches(excluded[i]);
+            forAll(ids, j)
+            {
+                const label patchI = ids[j];
+                if( patchSetsCount[patchI] )
+                    continue;
+                splitCount[patchI] = 1;
+                if( target[patchI] > 0 )
+                    target[patchI] = 0;
+            }
+        }
+    }
+    forAll(target, i)
+    {
+        if( !std::isfinite(target[i]) || target[i] < 0 )
+            FatalErrorIn("layerCellRows::patchSizing")
+                << "targetLayerThickness must be finite and nonnegative on "
+                << mesh.getPatchName(i) << exit(FatalError);
+        if( target[i] == 0 || count[i] <= 1 )
+            continue;
+        hasTargets = true;
+        if( first[i] <= 0 || first[i] >= 0.5*GREAT )
+            continue;
+
+        ratio[i] = growthRatio(target[i], count[i], first[i]);
+    }
+}
+
+// Fit a geometric stack whose first cell may be smaller than the specified cap.
+scalar layerCellRows::patchSizing::growthRatio
+(
+    const scalar height, const label layers, const scalar first
+)
+{
+    if( layers <= 1 || height/layers <= first )
+        return 1;
+
+    // Solve sum(r^k) = H/h in log space. The largest term bounds log(r).
+    scalar lo = 0;
+    const scalar logH1overH = std::log(first) - std::log(height);
+    scalar hi = -logH1overH/(layers - 1);
+    for(label iter=0;iter<54;++iter)
+    {
+        const scalar mid = 0.5*(lo + hi);
+        scalar fraction = 0;
+        for(label k=layers-1;k>=0 && fraction<1;--k)
+            fraction += std::exp(logH1overH + k*mid);
+        if( fraction >= 1 )
+            hi = mid;
+        else
+            lo = mid;
+    }
+    return std::exp(hi);
+}
+
 layerCellRows::layerCellRows(polyMeshGen& mesh, const dictionary& meshDict)
 :
     mesh_(mesh),
@@ -211,57 +382,24 @@ label layerCellRows::apply(const bool afterCreation)
     // ------------------------------------------------------------------
     scalarList asked(nPatches, GREAT);
     boolList wantsLayers(nPatches, false);
-    // (number of layers, ratio and first-cell cap asked per patch)
-    labelList nAsked(nPatches, 1);
-    scalarList ratioAsked(nPatches, 1.0), firstAsked(nPatches, GREAT);
+    const dictionary& layerSettings = meshDict_.subDict("boundaryLayers");
+    const patchSizing sizing(mesh_, layerSettings);
+    const bool automaticReach =
+        sizing.hasTargets && !layerSettings.found("layerCellRows");
+    const labelList& nAsked = sizing.count;
+    const scalarList& ratioAsked = sizing.ratio;
+    const scalarList& firstAsked = sizing.first;
+    forAll(asked, patchI)
     {
-        const dictionary& bl = meshDict_.subDict("boundaryLayers");
-        labelList n(nPatches, bl.lookupOrDefault<label>("nLayers", 1));
-        scalarList r
-        (
-            nPatches,
-            bl.lookupOrDefault<scalar>("thicknessRatio", 1.0)
-        );
-        scalarList first
-        (
-            nPatches,
-            bl.lookupOrDefault<scalar>("maxFirstLayerThickness", GREAT)
-        );
-        if( bl.isDict("patchBoundaryLayers") )
+        wantsLayers[patchI] = nAsked[patchI] > 1;
+        if( sizing.target[patchI] > 0 )
+            asked[patchI] = sizing.target[patchI];
+        else if( firstAsked[patchI] <= 0.5*GREAT )
         {
-            const dictionary& pbl = bl.subDict("patchBoundaryLayers");
-            const wordList names = pbl.toc();
-            forAll(names, i)
-            {
-                if( !pbl.isDict(names[i]) )
-                    continue;
-                const dictionary& pd = pbl.subDict(names[i]);
-                const labelList ids = mesh_.findPatches(names[i]);
-                forAll(ids, j)
-                {
-                    const label patchI = ids[j];
-                    if( patchI < 0 || patchI >= nPatches )
-                        continue;
-                    pd.readIfPresent("nLayers", n[patchI]);
-                    pd.readIfPresent("thicknessRatio", r[patchI]);
-                    pd.readIfPresent("maxFirstLayerThickness", first[patchI]);
-                }
-            }
-        }
-        forAll(asked, patchI)
-        {
-            // (the patches whose sheet is split, as the split itself has it)
-            wantsLayers[patchI] = n[patchI] > 1;
-            nAsked[patchI] = n[patchI];
-            ratioAsked[patchI] = r[patchI];
-            firstAsked[patchI] = first[patchI];
-            if( first[patchI] > 0.5*GREAT )
-                continue;
-            const label nl = Foam::max(n[patchI], label(1));
-            asked[patchI] =
-                mag(r[patchI] - 1) < 1e-6
-              ? first[patchI]*nl
-              : first[patchI]*(Foam::pow(r[patchI], nl) - 1)/(r[patchI] - 1);
+            const label n = Foam::max(nAsked[patchI], label(1));
+            const scalar r = ratioAsked[patchI];
+            asked[patchI] = mag(r - 1) < 1e-6 ? firstAsked[patchI]*n
+                : firstAsked[patchI]*(Foam::pow(r, n) - 1)/(r - 1);
         }
     }
 
@@ -442,7 +580,9 @@ label layerCellRows::apply(const bool afterCreation)
     // hairs next to each other on the wall (the sides of the sheet's cells)
     std::vector<std::pair<label, label> > pairs;
     std::vector<label> hairPatch(nHairs, -1);
+    std::vector<char> targetHair(nHairs, 0);
     std::vector<scalar> hairAsked(nHairs, GREAT);
+    std::vector<scalar> splitAsked(sizing.hasTargets ? nHairs : 0, GREAT);
     forAll(bFaces, bfI)
     {
         if( !sheetFace[bfI] )
@@ -461,8 +601,15 @@ label layerCellRows::apply(const bool afterCreation)
             const label b = fh[fh.fcIndex(i)];
             if( a < 0 )
                 continue;
-            hairPatch[a] = facePatch[bfI];
-            hairAsked[a] = Foam::min(hairAsked[a], asked[facePatch[bfI]]);
+            const label patchI = facePatch[bfI];
+            hairPatch[a] = patchI;
+            hairAsked[a] = Foam::min(hairAsked[a], asked[patchI]);
+            if( sizing.hasTargets && sizing.splitCount[patchI] > 1 )
+            {
+                splitAsked[a] = Foam::min(splitAsked[a], asked[patchI]);
+                if( sizing.target[patchI] > 0 )
+                    targetHair[a] = 1;
+            }
             dir[a] -= area;
             if( b >= 0 && a != b )
             {
@@ -471,6 +618,13 @@ label layerCellRows::apply(const bool afterCreation)
             }
         }
     }
+    // Ordinary hairs keep their existing macro sizing, including any
+    // unsplit sheet needed to mend the mesh. Only a targeted shared hair
+    // chooses its height from the patches that actually request a split.
+    if( sizing.hasTargets )
+        for(label hI=0;hI<nHairs;++hI)
+            if( targetHair[hI] )
+                hairAsked[hI] = splitAsked[hI];
     std::sort(pairs.begin(), pairs.end());
     pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
 
@@ -777,7 +931,7 @@ label layerCellRows::apply(const bool afterCreation)
         }
     };
 
-    if( rows_ < 2 || afterCreation )
+    if( (rows_ < 2 && !sizing.hasTargets) || afterCreation )
     {
         if( !afterCreation )
             limitLayers(x0);
@@ -830,6 +984,24 @@ label layerCellRows::apply(const bool afterCreation)
     {
         nb[i] = pairs[i].second;
         nbLen[i] = mag(x0[root[pairs[i].first]] - x0[root[pairs[i].second]]);
+    }
+
+    // Only interior hairs on a fully targeted flat cap get its gradient.
+    // At a junction the shared hair still obeys the ordinary safety taper.
+    const std::vector<scalar> capSlope =
+        targetCapSlopes(mse, x0, flatPatch, patchNormal, sizing, slope_);
+    std::vector<scalar> hairSlope;
+    if( sizing.hasTargets )
+    {
+        hairSlope.assign(nHairs, slope_);
+        for(label hI=0;hI<nHairs;++hI)
+            if( targetHair[hI] && hairPatch[hI] >= 0
+             && pPatches.sizeOfRow(bp[root[hI]]) == 1 )
+                hairSlope[hI] = capSlope[hairPatch[hI]];
+        for(label p=0;p<nPatches;++p)
+            if( capSlope[p] > slope_ )
+                Info<< "Layer rows: planar target cap " << mesh_.getPatchName(p)
+                    << " interior depth slope " << capSlope[p] << endl;
     }
 
     // ------------------------------------------------------------------
@@ -886,11 +1058,116 @@ label layerCellRows::apply(const bool afterCreation)
 
     // room: how much a hair may grow; grow: how much it does
     std::vector<scalar> room(nHairs, 0), grow(nHairs, 0);
+    std::vector<scalar> automaticDepth(automaticReach ? nHairs : 0, 0);
+    std::vector<scalar> normalChanges;
+    label nCurvatureLimited = 0;
+    // H |delta n| / edge length estimates the rotation over a requested
+    // stack depth. Use the upper quartile: edges along a cylinder's axis
+    // see no rotation, while one very short cut edge can give a noisy max.
+    auto automaticRowCeiling = [&](const label hI, const scalar requested)
+    {
+        const label bpI = bp[root[hI]];
+        if
+        (
+            hairAsked[hI] <= share_*curvedAutomaticTargetRows*rowSize[hI]
+         || bpI < 0 || pPatches.sizeOfRow(bpI) != 1
+        )
+            return scalar(maxAutomaticTargetRows);
+
+        normalChanges.clear();
+        for(label i=nbStart[hI];i<nbStart[hI+1];++i)
+        {
+            const label other = nb[i];
+            const label otherBp = bp[root[other]];
+            if
+            (
+                !usable[other] || !targetHair[other] || otherBp < 0
+             || pPatches.sizeOfRow(otherBp) != 1
+             || pPatches(bpI, 0) != pPatches(otherBp, 0)
+             || nbLen[i] <= VSMALL
+            )
+                continue;
+            const scalar length = Foam::max
+            (
+                nbLen[i], 0.25*Foam::min(rowSize[hI], rowSize[other])
+            );
+            normalChanges.push_back(requested*mag(dir[hI] - dir[other])/length);
+        }
+        if( normalChanges.size() < 2 )
+            return scalar(maxAutomaticTargetRows);
+
+        std::sort(normalChanges.begin(), normalChanges.end());
+        const scalar rank = 0.75*(normalChanges.size() - 1);
+        const size_t lower = size_t(rank);
+        const scalar fraction = rank - lower;
+        const scalar turn = normalChanges[lower]
+            + fraction*(normalChanges[lower + 1] - normalChanges[lower]);
+        // Keep the full band where normals change little. Blend the limit
+        // continuously over 1/8 to 1/4 radian of estimated normal rotation.
+        const scalar blend = Foam::min
+        (
+            scalar(1), Foam::max(scalar(0), (turn - 0.125)/0.125)
+        );
+        return maxAutomaticTargetRows
+            + (curvedAutomaticTargetRows - maxAutomaticTargetRows)
+              *sqr(blend)*(3 - 2*blend);
+    };
+
+    // Two wall sheets meet almost back-to-back at a knife edge. On the
+    // snapped grid their original outer vertices support the cells across
+    // the edge. Hold that ring of cells during physical-depth adjustment.
+    std::vector<char> heldAtCrease;
+    const bool cutCore = meshDict_.isDict("cutCell")
+        && meshDict_.subDict("cutCell").lookupOrDefault<bool>("enabled", false);
+    if( sizing.hasTargets && !cutCore )
+    {
+        heldAtCrease.assign(nHairs, false);
+        const VRWGraph& facesAtPoint = mse.pointFaces();
+        const vectorField& normals = mse.faceNormals();
+        for(label hI=0;hI<nHairs;++hI)
+        {
+            if( !targetHair[hI] ) continue;
+            const label bpI = bp[root[hI]];
+            if( bpI < 0 ) continue;
+            bool acute = false;
+            for(label i=0; i<facesAtPoint.sizeOfRow(bpI) && !acute; ++i)
+            {
+                const label f = facesAtPoint(bpI, i);
+                if( !sheetFace[f] ) continue;
+                for(label j=0; j<i && !acute; ++j)
+                {
+                    const label g = facesAtPoint(bpI, j);
+                    if( !sheetFace[g] ) continue;
+                    const scalar projection = normals[f] & normals[g];
+                    acute = projection < -0.5*mag(normals[f])*mag(normals[g]);
+                }
+            }
+            if( acute )
+            {
+                heldAtCrease[hI] = true;
+                for(label i=nbStart[hI]; i<nbStart[hI+1]; ++i)
+                    heldAtCrease[nb[i]] = true;
+            }
+        }
+        // The next ring shares vertices with the protected backing cells.
+        // Fade its displacement by half before permitting full movement.
+        const std::vector<char> heldRing(heldAtCrease);
+        for(label hI=0; hI<nHairs; ++hI)
+            if( heldRing[hI] )
+                for(label i=nbStart[hI]; i<nbStart[hI+1]; ++i)
+                    if( !heldRing[nb[i]] ) heldAtCrease[nb[i]] = 2;
+        Info<< "Layer rows: retained original backing at "
+            << std::count(heldAtCrease.begin(), heldAtCrease.end(), char(true))
+            << " hairs adjoining acute snapped edges" << endl;
+    }
+
     for(label hI=0;hI<nHairs;++hI)
     {
         if
         (
             hairPatch[hI] < 0
+         || (!heldAtCrease.empty() && heldAtCrease[hI] == 1 && targetHair[hI])
+         || (!targetHair[hI] && rows_ < 2)
          || !usable[hI]
          || takenBack[hI]
          || rowSize[hI] <= 0
@@ -906,6 +1183,35 @@ label layerCellRows::apply(const bool afterCreation)
                 layerScale_->find(root[hI]);
             if( it != layerScale_->end() )
                 scale = Foam::min(scalar(1), Foam::max(scalar(0), it()));
+        }
+        if( targetHair[hI] )
+        {
+            // The row budget limits expansion. An existing deeper sheet
+            // may stay deep when H calls for it. A zero scale preserves
+            // the macro generator's termination exactly.
+            if( scale > 0 )
+            {
+                const scalar requested = hairAsked[hI]*scale;
+                const scalar maxRows = automaticReach
+                    ? automaticRowCeiling(hI, requested) : scalar(rows_);
+                const scalar reach = share_*maxRows*rowSize[hI]*scale;
+                if( automaticReach )
+                {
+                    if( maxRows < maxAutomaticTargetRows && reach < requested )
+                        ++nCurvatureLimited;
+                    // Only expand the support as far as the tapered target
+                    // needs. On a coarse wall retain at least one cell row.
+                    automaticDepth[hI] = Foam::max
+                    (
+                        rowSize[hI], Foam::min(requested, reach)/share_
+                    );
+                }
+                const scalar goal = Foam::min(requested, Foam::max(d0[hI], reach));
+                room[hI] = goal - d0[hI];
+                if( !heldAtCrease.empty() && heldAtCrease[hI] == 2 )
+                    room[hI] *= 0.5;
+            }
+            continue;
         }
         room[hI] =
             Foam::max
@@ -955,7 +1261,9 @@ label layerCellRows::apply(const bool afterCreation)
             const label hI = eh[i];
             endDir[eI] += dir[hI];
             endHeight[eI] += d0[hI];
-            endTop[eI] = Foam::max(endTop[eI], rows_*rowSize[hI]);
+            const scalar support = automaticReach && automaticDepth[hI] > 0
+                ? automaticDepth[hI] : rows_*rowSize[hI];
+            endTop[eI] = Foam::max(endTop[eI], support);
             ++n;
         }
         endHeight[eI] /= scalar(Foam::max(n, label(1)));
@@ -1199,9 +1507,28 @@ label layerCellRows::apply(const bool afterCreation)
                 {
                     const label hI = pass == 0 ? k : nHairs - 1 - k;
                     scalar g = grow[hI];
+                    const scalar slope = hairSlope.empty() ? slope_ : hairSlope[hI];
                     for(label i=nbStart[hI];i<nbStart[hI+1];++i)
-                        g = Foam::min(g, grow[nb[i]] + slope_*nbLen[i]);
-                    if( g < grow[hI] - 1e-12*(grow[hI] + 1) )
+                    {
+                        const label other = nb[i];
+                        const scalar step = slope*nbLen[i];
+                        if( !targetHair[hI] )
+                            g = Foam::min(g, Foam::max(scalar(0), grow[other]) + step);
+                        else
+                        {
+                            // Limit the final depths, including at scope
+                            // boundaries. Only take back allowed motion:
+                            // a taper must never undo a quality backoff.
+                            const scalar delta = d0[other] + grow[other] - d0[hI];
+                            if( g > 0 )
+                                g = Foam::max(scalar(0), Foam::min(g, delta + step));
+                            else if( g < 0 )
+                                g = Foam::min(scalar(0), Foam::max(g, delta - step));
+                        }
+                    }
+                    // Preserve the conventional growth comparison at its rounding boundary.
+                    const scalar tolerance = 1e-12*(mag(grow[hI]) + 1);
+                    if( g < grow[hI] - tolerance || g > grow[hI] + tolerance )
                     {
                         grow[hI] = g;
                         changed = true;
@@ -1353,10 +1680,10 @@ label layerCellRows::apply(const bool afterCreation)
         label nShortened = 0;
         for(label hI=0;hI<nHairs;++hI)
         {
-            if( !shorten[hI] || grow[hI] <= 0 )
+            if( !shorten[hI] || grow[hI] == 0 )
                 continue;
             room[hI] =
-                (nRounds > 8 || grow[hI] < 0.05*rowSize[hI])
+                (nRounds > 8 || mag(grow[hI]) < 0.05*rowSize[hI])
               ? scalar(0) : 0.5*grow[hI];
             ++nShortened;
         }
@@ -1434,8 +1761,14 @@ label layerCellRows::apply(const bool afterCreation)
     for(label hI=0;hI<nHairs;++hI)
         if( hairPatch[hI] >= 0 )
             ++nSheetHairs;
+    if( automaticReach )
+        Info<< "Layer rows: backing depth follows each wall-normal target; "
+            << "local ceiling " << maxAutomaticTargetRows << " rows; "
+            << nCurvatureLimited << " hairs limited by local wall curvature"
+            << endl;
     Info<< "Layer rows: the layer sheet may take " << share_ << " of "
-        << rows_ << " rows of cells: " << nLonger << " of " << nSheetHairs
+        << (automaticReach ? maxAutomaticTargetRows : rows_)
+        << " rows of cells: " << nLonger << " of " << nSheetHairs
         << " hairs made longer";
     if( nCould > 0 )
         Info<< ", on average from " << sumBefore/nCould << " to "
@@ -1445,6 +1778,24 @@ label layerCellRows::apply(const bool afterCreation)
         << " cells checked, " << nFailedFirst << " failed at first, "
         << nRounds << " rounds of shortening" << endl;
 
+    if( sizing.hasTargets )
+    {
+        label measured = 0, within = 0, contracted = 0;
+        for(label hI=0;hI<nHairs;++hI)
+        {
+            if( !targetHair[hI] || !usable[hI] )
+                continue;
+            const scalar height = (x[tip[hI]] - x[root[hI]]) & dir[hI];
+            ++measured;
+            if( mag(height - hairAsked[hI]) <= 0.1*hairAsked[hI] )
+                ++within;
+            if( height < d0[hI] - SMALL )
+                ++contracted;
+        }
+        Info<< "Layer rows: " << within << " of " << measured
+            << " measurable target hairs within 10% of requested normal depth; "
+            << contracted << " contracted" << endl;
+    }
     return nLonger;
 }
 

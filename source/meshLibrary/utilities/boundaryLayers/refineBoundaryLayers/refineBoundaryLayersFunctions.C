@@ -28,6 +28,7 @@ Description
 #include "scopeTimer.H"
 #include "diagnosticLog.H"
 #include "refineBoundaryLayers.H"
+#include "layerCellRows.H"
 #include "boundaryLayerConstraintPlanner.H"
 #include "meshSurfaceEngine.H"
 #include "helperFunctions.H"
@@ -39,6 +40,8 @@ Description
 
 #include "labelledPair.H"
 #include "labelledScalar.H"
+
+#include <vector>
 
 # ifdef USE_OMP
 #include <omp.h>
@@ -2850,6 +2853,46 @@ void refineBoundaryLayers::generateNewVertices()
     const label nThreads = 1;
     # endif
 
+    // Most split edges belong to a single patch. Preserve their existing
+    // grading. A shared edge adjoining a depth target needs one decision for
+    // all its incident layers, independent of face and processor order.
+    struct seamSizing
+    {
+        label firstPatch = -1;
+        bool mixed = false, hasTarget = false, touchesUnlayered = false;
+        scalar firstCap = VGREAT, fallbackRatio = 1, repairScale = 1;
+    };
+    const bool hasTargets = targetPatchRoles_.size() != 0;
+    std::vector<seamSizing> seam(hasTargets ? splitEdges_.size() : 0);
+    scalarList patchFirst(targetPatchRoles_.size(), globalMaxThicknessFirstLayer_);
+    scalarList patchRatio(targetPatchRoles_.size(), globalThicknessRatio_);
+    forAll(targetPatchRoles_, patchI)
+    {
+        const word& name = boundaries[patchI].patchName();
+        const auto cap = maxThicknessForPatch_.find(name);
+        const auto ratio = thicknessRatioForPatch_.find(name);
+        if( cap != maxThicknessForPatch_.end() )
+            patchFirst[patchI] = cap->second;
+        if( ratio != thicknessRatioForPatch_.end() )
+            patchRatio[patchI] = ratio->second;
+    }
+    auto includePatch = [&](const label seI, const label patchI)
+    {
+        seamSizing& s = seam[seI];
+        if( targetPatchRoles_[patchI] == unlayered )
+        {
+            s.touchesUnlayered = true;
+            return;
+        }
+        if( s.firstPatch < 0 )
+            s.firstPatch = patchI;
+        else if( s.firstPatch != patchI )
+            s.mixed = true;
+        s.hasTarget |= targetPatchRoles_[patchI] == targetedLayers;
+        s.firstCap = Foam::min(s.firstCap, patchFirst[patchI]);
+        s.fallbackRatio = Foam::max(s.fallbackRatio, patchRatio[patchI]);
+    };
+
     boolList cappedEdge(splitEdges_.size(), false);
     # ifdef USE_OMP
     # pragma omp parallel num_threads(nThreads)
@@ -2880,6 +2923,9 @@ void refineBoundaryLayers::generateNewVertices()
 
                 const word& patchName =
                     boundaries[facePatch[bfI]].patchName();
+
+                if( hasTargets )
+                    includePatch(seI, facePatch[bfI]);
 
                 //- overrride the global value with the maximum number of layers
                 //- at this edge
@@ -2971,6 +3017,16 @@ void refineBoundaryLayers::generateNewVertices()
             }
 
             //- store the information
+            if( hasTargets )
+            {
+                seamSizing& s = seam[seI];
+                s.repairScale = forcedThicknessScaleAtEdge[seI];
+                if( s.hasTarget && (s.mixed || s.touchesUnlayered) )
+                {
+                    thickness = s.firstCap;
+                    ratio = s.fallbackRatio;
+                }
+            }
             firstLayerThickness[seI] = thickness;
 
             if( forcedThicknessScaleAtEdge[seI] < scalar(1.0) - SMALL )
@@ -3562,6 +3618,8 @@ void refineBoundaryLayers::generateNewVertices()
         std::map<label, LongList<labelPair> > exchangeNumNodesAtEdge;
         std::map<label, LongList<labelledScalar> > exchangeThickness;
         std::map<label, LongList<labelledScalar> > exchangeRatio;
+        std::map<label, LongList<labelPair> > exchangeTargetPatches;
+        std::map<label, LongList<labelledScalar> > exchangeTargetScale;
         forAll(neiProcs, i)
         {
             exchangeNumNodesAtEdge.insert
@@ -3580,6 +3638,11 @@ void refineBoundaryLayers::generateNewVertices()
             (
                 std::make_pair(neiProcs[i], LongList<labelledScalar>())
             );
+            if( hasTargets )
+            {
+                exchangeTargetPatches.insert(std::make_pair(neiProcs[i], LongList<labelPair>()));
+                exchangeTargetScale.insert(std::make_pair(neiProcs[i], LongList<labelledScalar>()));
+            }
         }
 
         //- exchange the number of layers
@@ -3625,6 +3688,21 @@ void refineBoundaryLayers::generateNewVertices()
                     if( neiProc == Pstream::myProcNo() )
                         continue;
 
+                    if( hasTargets )
+                    {
+                        // A processor may own faces from only one side of
+                        // the seam. Physical patch IDs are shared across
+                        // ranks; contribute the same eligible faces as above.
+                        exchangeTargetScale[neiProc].append(labelledScalar(geI, seam[seI].repairScale));
+                        const label root = bp[se.start()];
+                        forAllRow(pointFaces, root, pfI)
+                        {
+                            const label bfI = pointFaces(root, pfI);
+                            const label patchI = facePatch[bfI];
+                            if( help::positionOfEdgeInFace(se, bFaces[bfI]) < 0 )
+                                exchangeTargetPatches[neiProc].append(labelPair(geI, patchI));
+                        }
+                    }
                     exchangeNumNodesAtEdge[neiProc].append
                     (
                         labelPair(geI, nNodesAtEdge[seI])
@@ -3791,7 +3869,63 @@ void refineBoundaryLayers::generateNewVertices()
             firstLayerThickness[seI] =
                 std::min(firstLayerThickness[seI], ls.value());
         }
+        if( hasTargets )
+        {
+            LongList<labelPair> patchContributions;
+            help::exchangeMap(exchangeTargetPatches, patchContributions);
+            forAll(patchContributions, i)
+            {
+                const labelPair& hit = patchContributions[i];
+                if( !globalToLocal.found(hit.first()) )
+                    continue;
+                const label seI = findSplitEdgeForMeshEdge(globalToLocal[hit.first()]);
+                if( seI < 0 || seI >= label(seam.size())
+                 || hit.second() < 0 || hit.second() >= targetPatchRoles_.size() )
+                    FatalErrorIn("refineBoundaryLayers::generateNewVertices")
+                        << "Invalid shared target edge or boundary patch " << hit
+                        << exit(FatalError);
+                includePatch(seI, hit.second());
+            }
+            receivedScalar.clear();
+            help::exchangeMap(exchangeTargetScale, receivedScalar);
+            forAll(receivedScalar, i)
+            {
+                const labelledScalar& hit = receivedScalar[i];
+                if( !globalToLocal.found(hit.scalarLabel()) )
+                    continue;
+                const label seI = findSplitEdgeForMeshEdge(globalToLocal[hit.scalarLabel()]);
+                if( seI < 0 || seI >= label(seam.size()) )
+                    FatalErrorIn("refineBoundaryLayers::generateNewVertices")
+                        << "Invalid shared repair-scale edge " << hit.scalarLabel() << exit(FatalError);
+                seam[seI].repairScale = Foam::min(seam[seI].repairScale, hit.value());
+            }
+        }
     }
+
+    if( hasTargets )
+        forAll(splitEdges_, seI)
+        {
+            const seamSizing& s = seam[seI];
+            if( !s.hasTarget || (!s.mixed && !s.touchesUnlayered) )
+                continue;
+            // The old unscoped cap/ratio may include excluded wall faces.
+            // Rebuild both from participating patches; structural repair
+            // scales remain independent of which side supplied a patch cap.
+            scalar& cap = firstLayerThickness[seI];
+            cap = s.firstCap * s.repairScale;
+            thicknessRatio[seI] = s.fallbackRatio;
+            // A single eligible side keeps the ratio it would have alone.
+            // Fit a genuinely shared layered edge to its achieved span and
+            // canonical count after processor reconciliation. Fit the
+            // unscaled patch specification so reducing the repair cap does
+            // not increase the requested growth and undo the local backoff.
+            if( s.mixed && s.firstCap < 0.5*GREAT && nLayersAtEdge[seI] > 1 )
+                thicknessRatio[seI] = layerCellRows::patchSizing::growthRatio
+                (
+                    mag(splitEdges_[seI].vec(points)), nLayersAtEdge[seI],
+                    Foam::max(s.firstCap, SMALL)
+                );
+        }
 
     // -------------------------------------------------------------
     // CFMitch V5.4b CANONICAL HEIGHT POLICY POST-MPI

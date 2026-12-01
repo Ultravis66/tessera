@@ -17,6 +17,8 @@ setting will not do what it seems to ask for. The numbers follow the layer metho
 """
 import math
 import re
+import shlex
+from pathlib import Path
 
 LEGACY_STACK = 0.75        # stack thickness / wall cell size: 0.70 to 0.82 measured
 LEGACY = ('legacy', 'legacyEnhanced', 'constraintPlanner')
@@ -68,7 +70,10 @@ def request(md):
     bl = md.get('boundaryLayers') if isinstance(md.get('boundaryLayers'), dict) else {}
     glob = {'nLayers': int(_num(bl.get('nLayers')) or 0), 'thicknessRatio': _num(bl.get('thicknessRatio')) or 1.0,
             'maxFirstLayerThickness': _num(bl.get('maxFirstLayerThickness')),
+            'targetLayerThickness': _num(bl.get('targetLayerThickness')),
             'method': str(bl.get('boundaryLayerArchitecture', 'legacyEnhanced')),
+            'rows': int(_num(bl.get('layerCellRows')) or 1),
+            'hasRowBudget': bl.get('layerCellRows') is not None,
             'capped': str(bl.get('cappedFirstLayerGrowth', 'remainder'))}
     per = {str(k).strip('"'): v for k, v in (bl.get('patchBoundaryLayers') or {}).items() if isinstance(v, dict)} \
         if isinstance(bl.get('patchBoundaryLayers'), dict) else {}
@@ -76,33 +81,90 @@ def request(md):
     return glob, per, excluded
 
 
-def request_for(name, glob, per, excluded):
+def mesher_scope(log, patches):
+    """Prefer the application that wrote the mesh. An empty physical patch alone is inconclusive."""
+    if log.is_file():
+        with log.open(errors='replace') as stream:
+            for index, line in enumerate(stream):
+                if index > 160:
+                    break
+                match = re.match(r'^\s*Exec\s*:\s*(.+)', line)
+                if not match:
+                    continue
+                try:
+                    name = Path(shlex.split(match[1])[0]).name
+                except (ValueError, IndexError):
+                    name = None
+                supported = name in ('cartesianMesh', 'cartesian2DMesh')
+                return {'mesher': name if supported else None, 'source': 'native-exec',
+                        'executable': name}
+    empty = any(p['type'] == 'empty' and p['n'] for p in patches)
+    return {'mesher': 'cartesian2DMesh' if empty else 'cartesianMesh',
+            'source': 'boundary-type-fallback', 'executable': None}
+
+
+def patch_matches(pattern, name):
+    pattern = str(pattern).strip('"')
+    if pattern == name:
+        return True
+    try:
+        return re.fullmatch(pattern, name) is not None
+    except re.error:
+        return False
+
+
+def request_for(name, glob, per, excluded, mesher='cartesianMesh'):
     r = dict(glob)
     r['source'] = 'global' if glob['nLayers'] > 0 else None
+    sheet = mesher == 'cartesianMesh' and glob['method'] in ('legacyEnhanced', 'constraintPlanner')
+    if sheet and any(patch_matches(pattern, name) for pattern in excluded):
+        r['nLayers'], r['source'] = 0, 'excluded'
     for key, v in per.items():
-        try:
-            hit = key == name or re.fullmatch(key, name) is not None
-        except re.error:
-            hit = False
-        if not hit:
+        if not patch_matches(key, name):
             continue
-        for k in ('nLayers', 'thicknessRatio', 'maxFirstLayerThickness'):
+        for k in ('nLayers', 'thicknessRatio', 'maxFirstLayerThickness', 'targetLayerThickness'):
             if v.get(k) is not None:
                 r[k] = _num(v[k])
                 if k == 'nLayers':
                     r['source'] = 'patch'
-    if any(x == name for x in excluded):
+    if not sheet and any(x == name for x in excluded):
         r['nLayers'], r['source'] = 0, 'excluded'
     r['nLayers'] = int(r['nLayers'] or 0)
     r['thicknessRatio'] = float(r['thicknessRatio'] or 1.0)
     return r
 
 
-def plan_patch(req, size):
+def normal_target(requested, mesher):
+    """Physical stack depth for a patch the selected native mesher can split."""
+    target = requested.get('targetLayerThickness') or 0.0
+    if (target > 0 and requested['nLayers'] >= 2 and mesher == 'cartesianMesh'
+            and requested['method'] in ('legacyEnhanced', 'constraintPlanner')):
+        return target
+    return None
+
+
+def plan_patch(req, size, mesher='cartesianMesh'):
     """Expected layers on one patch whose wall cells are `size` large."""
     n, r, cap, method = req['nLayers'], req['thicknessRatio'], req['maxFirstLayerThickness'], req['method']
     out = {'nLayers': n, 'thicknessRatio': r, 'maxFirstLayerThickness': cap, 'method': method, 'wallCell': size, 'notes': [], 'warnings': []}
-    if method == 'offsetLayers':
+    target = normal_target(req, mesher)
+    if target:
+        if cap and cap > 0:
+            r = ratio_to_fill(cap, target, n)
+        first = first_for_stack(target, r, n)
+        hs = geometric(first, r, n)
+        stack = target
+        out.update(targetLayerThickness=target, nominalTarget=True, exact=False,
+                   capped=bool(cap and cap > 0), ratio=r)
+        out['notes'].append('The target is measured perpendicular to the wall. Cell-row reach, clearance and mesh quality can reduce the achieved height.')
+        auto_reach = not req.get('hasRowBudget', False)
+        rows = 24 if auto_reach else max(1, req.get('rows', 1))
+        out['automaticTargetReach'] = auto_reach
+        if auto_reach:
+            out['notes'].append('The backing depth follows the physical target and local mesh. Expansion uses up to half of 24 local cell rows on gently turning walls. The ceiling tapers to 12 rows where the wall normal turns strongly over the target depth. Enter a row count to choose the backing depth yourself.')
+        if size and size > 0 and 0.5 * rows * size < target:
+            out['notes'].append('At the nominal wall cell size the row limit gives an estimated expansion depth of %.3g m. The mesher uses the cells behind each wall point. An existing deeper sheet can already reach the target.' % (0.5 * rows * size))
+    elif method == 'offsetLayers':
         if not cap:
             out['warnings'].append('Offset layers needs a first layer height (maxFirstLayerThickness) on this patch: without it no layers are made here.')
             out['none'] = True
@@ -145,8 +207,10 @@ def plan_patch(req, size):
             out['ratio'] = r
             if cap:
                 out['notes'].append('maxFirstLayerThickness (%.3g) has no effect here: it is an upper limit, and the first layer comes out at about %.3g anyway.' % (cap, natural))
-        out['notes'].append('With this method the whole stack is about %.0f %% of the wall cell (%.3g), whatever is asked for: the ratio and the layer count only divide it up. '
-                            'For a chosen first layer height and thickness use Offset layers, or change the cell size on this patch.' % (100 * LEGACY_STACK, size))
+        if method in ('legacyEnhanced', 'constraintPlanner') and mesher == 'cartesianMesh' and req.get('rows', 1) > 1:
+            out['notes'].append('This estimate uses one row. The mesher can draw on up to %d rows where clearance and quality permit.' % req['rows'])
+        else:
+            out['notes'].append('The estimate uses %.0f %% of the wall cell (%.3g m). Local mesh size and geometry affect the written thickness.' % (100 * LEGACY_STACK, size))
         stack = sum(hs)
     out['first'], out['last'], out['stack'] = hs[0], hs[-1], stack
     out['heights'] = hs
@@ -162,16 +226,16 @@ def plan_patch(req, size):
     return out
 
 
-def plan(md, patches, bounds=None):
+def plan(md, patches, bounds=None, mesher='cartesianMesh'):
     """patches: {name: {'size': wall cell size, 'type': 'wall' | 'patch' | ...}}; bounds: [[lo], [hi]]."""
     glob, per, excluded = request(md)
     res = {'method': glob['method'], 'patches': {}, 'warnings': [], 'notes': []}
     not_walls = []
     for name, p in patches.items():
-        req = request_for(name, glob, per, excluded)
+        req = request_for(name, glob, per, excluded, mesher)
         if req['nLayers'] <= 0:
             continue
-        one = plan_patch(req, p['size'])
+        one = plan_patch(req, p['size'], mesher)
         one['source'] = req['source']
         one['type'] = p.get('type')
         res['patches'][name] = one

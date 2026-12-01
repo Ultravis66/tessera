@@ -13,6 +13,8 @@ import re
 import sys
 from pathlib import Path
 
+from layer_refinement_status import classify_refinement
+
 # extended-check failure lines -> summary keys
 EXTENDED = [
     ('faceTets', r'Error in face tets: (\d+)'),
@@ -84,6 +86,7 @@ def main():
     if log.exists():
         text = log.read_text(errors='replace')
         summary['warnings'] = warnings(text)
+        summary['boundaryLayerRefinement'] = classify_refinement(text)
         if re.search(r'^Exec\s*:\s*\S*cartesian2DMesh\b', text, re.M) and 'the layers are continued onto' not in text:
             # what the 2D mesher did not see to itself (tools/summary/twod_checks.py): a mesher from before it
             # continued layers onto a patch in the same plane, or one told not to

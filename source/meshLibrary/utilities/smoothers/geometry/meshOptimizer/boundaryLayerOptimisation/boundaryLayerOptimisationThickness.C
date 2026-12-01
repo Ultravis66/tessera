@@ -56,7 +56,9 @@ void boundaryLayerOptimisation::hairEdgesAtBndFace
 
     const cell& c = mesh_.cells()[cellI];
 
-        //- check cell topology
+    hairEdges.clear();
+
+    //- check cell topology
     DynList<edge, 48> edges;
     DynList<DynList<label, 2>, 48> edgeFaces;
     DynList<DynList<label, 10>, 24> faceEdges;
@@ -90,8 +92,10 @@ void boundaryLayerOptimisation::hairEdgesAtBndFace
         }
     }
 
+    if( baseFace < 0 )
+        return;
+
     const face& bf = faces[c[baseFace]];
-    hairEdges.setSize(bf.size());
 
     forAll(bf, pI)
     {
@@ -99,7 +103,7 @@ void boundaryLayerOptimisation::hairEdgesAtBndFace
         const label prevEdge = faceEdges[baseFace][bf.rcIndex(pI)];
 
         if( edgeFaces[nextEdge].size() != 2 || edgeFaces[prevEdge].size() != 2 )
-            break;
+            continue;
 
         //- find the face attached to the edge after the current point
         label otherNextFace = edgeFaces[nextEdge][0];
@@ -111,25 +115,24 @@ void boundaryLayerOptimisation::hairEdgesAtBndFace
         if( otherPrevFace == baseFace )
             otherPrevFace = edgeFaces[prevEdge][1];
 
-        label commonEdge;
-        for(commonEdge=0;commonEdge<edges.size();++commonEdge)
-            if(
-                edgeFaces[commonEdge].contains(otherNextFace) &&
-                edgeFaces[commonEdge].contains(otherPrevFace)
+        // Only publish a hair when both side faces share an edge at this vertex.
+        const label pointI = bf[pI];
+        forAll(edges, edgeI)
+        {
+            const edge& candidate = edges[edgeI];
+            if
+            (
+                (candidate.start() == pointI || candidate.end() == pointI)
+             && edgeFaces[edgeI].contains(otherNextFace)
+             && edgeFaces[edgeI].contains(otherPrevFace)
             )
+            {
+                hairEdges.append
+                (
+                    candidate.start() == pointI ? candidate : candidate.reverseEdge()
+                );
                 break;
-
-        if( commonEdge == edges.size() )
-            break;
-
-        //- there exists a common edge which shall be used as a hair
-        if( edges[commonEdge].start() == bf[pI] )
-        {
-            hairEdges[pI] = edges[commonEdge];
-        }
-        else
-        {
-            hairEdges[pI] = edges[commonEdge].reverseEdge();
+            }
         }
     }
 }
@@ -392,7 +395,7 @@ void boundaryLayerOptimisation::optimiseThicknessVariation
                     DynList<edge> hairEdges;
                     hairEdgesAtBndFace(faceOwner[bfI], baseFaceI, hairEdges);
 
-                    forAll(bf, pI)
+                    forAll(hairEdges, pI)
                     {
                         const edge& nhe = hairEdges[pI];
 

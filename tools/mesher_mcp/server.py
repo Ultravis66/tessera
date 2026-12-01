@@ -28,6 +28,7 @@ OpenFOAM files written from it), at write access only.
 """
 import datetime
 import difflib
+import fcntl
 import json
 import re
 import os
@@ -35,8 +36,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -126,8 +129,8 @@ def remove_case_root(path):
     return r, _save_case_roots()
 
 
-def root_of(p):
-    for r in WORK_ROOTS:
+def root_of(p, roots=None):
+    for r in (WORK_ROOTS if roots is None else roots):
         if p == r or r in p.parents:
             return r
     return None
@@ -180,16 +183,17 @@ class ToolError(Exception):
 
 # ---------------------------------------------------------------- helpers ----
 
-def case_dir(case):
+def case_dir(case, *, extra_root=None):
+    roots = WORK_ROOTS if extra_root is None or extra_root in WORK_ROOTS else [*WORK_ROOTS, extra_root]
     p = Path(case)
     if not p.is_absolute():
         # relative: below the work root, or a case folder's name ('rotor37_mesh/...')
-        cands = [WORK_ROOT / p] + [r.parent / p for r in WORK_ROOTS[1:] if p.parts and p.parts[0] == r.name]
+        cands = [WORK_ROOT / p] + [r.parent / p for r in roots[1:] if p.parts and p.parts[0] == r.name]
         p = next((c for c in cands if (c / 'system' / 'meshDict').exists()), cands[0])
     p = p.resolve()
-    if root_of(p) is None:
+    if root_of(p, roots) is None:
         raise ToolError('case must be inside one of the case folders: %s'
-                        % ', '.join(map(str, WORK_ROOTS)))
+                        % ', '.join(map(str, roots)))
     if not (p / 'system' / 'meshDict').exists():
         raise ToolError('no system/meshDict in %s' % p)
     return p
@@ -281,12 +285,11 @@ def summary_line(p):
 def is_running(p):
     """True while the run started in case p is alive (reaps a finished child,
     which would otherwise stay as a zombie and look alive)."""
-    f = p / 'run.pid'
-    if not f.exists():
-        return False
     try:
-        pid = int(f.read_text())
-    except ValueError:
+        pid = int((p / 'run.pid').read_text())
+    except (FileNotFoundError, ValueError):
+        return False
+    if pid <= 0:
         return False
     try:
         done, _ = os.waitpid(pid, os.WNOHANG)
@@ -299,6 +302,17 @@ def is_running(p):
         return True
     except ProcessLookupError:
         return False
+
+
+@contextmanager
+def case_operation(folder):
+    """Serialize case installation and app-started jobs across GUI and MCP processes."""
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 # ------------------------------------------------------------------ tools ----
@@ -467,6 +481,11 @@ def twod_surface_problem(p):
 
 def t_run_mesh(args):
     p = case_dir(args['case'])
+    with case_operation(p.parent):
+        return _run_mesh(p, args)
+
+
+def _run_mesh(p, args):
     if args.get('overwrite') and os.environ.get('MESHER_AI') == '1':
         raise ToolError('an AI assistant may not overwrite an existing mesh; '
                         'apply a change to get a new case folder, or ask the user to re-run it')
@@ -1021,7 +1040,79 @@ def round3(x):
     return float('%.3g' % x)
 
 
-def new_case(body):
+def _replacement_identity(case, replace):
+    if case.is_symlink():
+        raise ToolError('%s is a symbolic link; choose another name' % case.name)
+    try:
+        entry = case.stat()
+    except FileNotFoundError:
+        return None
+    if not case.is_dir() or not (case / 'system' / 'meshDict').is_file():
+        raise ToolError('%s is not a mesher case folder; choose another name' % case.name)
+    if not replace:
+        raise ToolError('%s exists already; choose another name' % case.name)
+    return entry.st_dev, entry.st_ino
+
+
+def _case_activity(case):
+    """The activity that prevents a case from being moved during replacement."""
+    if is_running(case):
+        return 'meshed'
+    if (case / '.solver' / 'pid').is_file() and _solver()[1].running(case):
+        return 'solved'
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            program = (proc / 'comm').read_text().strip()
+            if program in (*MESHERS, 'blockMesh', 'snappyHexMesh', 'checkMesh', 'meshRepair', 'run_mesher.sh'):
+                activity = 'meshed'
+            elif program in ('foamRun', 'foamMultiRun') or program.endswith('Foam'):
+                activity = 'solved'
+            else:
+                continue
+            cwd = Path(os.readlink(proc / 'cwd'))
+            args = os.fsdecode((proc / 'cmdline').read_bytes()).rstrip('\x00').split('\x00')
+            target = cwd
+            if '-case' in args[:-1]:
+                target = (cwd / args[args.index('-case') + 1]).resolve()
+            if target == case or case in target.parents:
+                return activity
+        except OSError:
+            continue
+    return None
+
+
+def _install_case(staged, case, previous, replacing):
+    if not replacing:
+        staged.rename(case)
+        return
+
+    # Keep the older backup reversible until the replacement is visible.
+    older = case.parent / ('.previous-case-' + uuid.uuid4().hex)
+    saved_older = moved_case = False
+    try:
+        if previous.exists():
+            previous.rename(older)
+            saved_older = True
+        case.rename(previous)
+        moved_case = True
+        staged.rename(case)
+    except OSError:
+        try:
+            if moved_case:
+                previous.rename(case)
+            if saved_older:
+                older.rename(previous)
+        except OSError as e:
+            raise ToolError('could not restore %s and %s; check those folders and %s: %s'
+                            % (case, previous, older, e)) from e
+        raise
+    if saved_older:
+        shutil.rmtree(older, ignore_errors=True)
+
+
+def new_case(body, *, patch_types=None):
     """Create a case from a geometry file: an upload or a file on this machine,
     with blank settings (cell sizes from the geometry's size) or the settings
     of an existing case."""
@@ -1030,29 +1121,24 @@ def new_case(body):
         raise ToolError('give the case a name (letters, digits, _ - .)')
     # where: a folder of the user's choosing (a project folder; it joins the case folders, so that its cases are
     # listed), else the default case folder
+    assistant = os.environ.get('MESHER_AI') == '1'
+    custom_root = body.get('folder') and not assistant
     root = WORK_ROOT
-    if body.get('folder') and os.environ.get('MESHER_AI') != '1':
+    if custom_root:
         root = Path(str(body['folder'])).expanduser()
         if not root.is_dir():
             raise ToolError('no such folder: %s (make it first, or choose another)' % root)
         root = root.resolve()
         if (root / 'system' / 'meshDict').exists():
             raise ToolError('%s is itself a case: choose the folder above it' % root)
-        add_case_root(str(root))
     case = root / name
-    if case.exists():
-        if not body.get('replace') or os.environ.get('MESHER_AI') == '1':
-            raise ToolError('%s exists already; choose another name' % name)
-        if is_running(case):
-            raise ToolError('%s is being meshed right now: stop the run before replacing the case' % name)
-        # replaced on the user's word: the old case is kept once, as <name>_previous (an older one of that name goes)
-        prev = root / (name + '_previous')
-        if prev.exists():
-            shutil.rmtree(prev)
-        case.rename(prev)
+    previous = root / (name + '_previous')
+    replace = body.get('replace') is True and not assistant
+    identity = _replacement_identity(case, replace)
+    uploads = WORK_ROOT / '.uploads'
     if body.get('upload'):
-        src = (WORK_ROOT / '.uploads' / body['upload']).resolve()
-        if (WORK_ROOT / '.uploads') not in src.parents or not src.is_file():
+        src = (uploads / body['upload']).resolve()
+        if uploads not in src.parents or not src.is_file():
             raise ToolError('upload not found; send the file again')
     elif body.get('path'):
         src = Path(body['path']).expanduser().resolve()
@@ -1063,13 +1149,50 @@ def new_case(body):
     if src.suffix.lower() not in GEOMETRY_TYPES:
         raise ToolError('geometry must be one of %s' % ', '.join(GEOMETRY_TYPES))
     template = body.get('template') or 'blank'
-    tcase = case_dir(template) if template != 'blank' else None      # (checked before anything is made)
-    info = geometry_info(src)
-    (case / 'constant' / 'triSurface').mkdir(parents=True)
-    geom = case / 'constant' / 'triSurface' / src.name
-    shutil.copy2(src, geom)
-    surface_line = 'surfaceFile     "constant/triSurface/%s";' % src.name
-    if template == 'blank':
+    tcase = case_dir(template, extra_root=root) if template != 'blank' else None
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='.new-case-', dir=root) as temporary:
+            staged = Path(temporary) / name
+            geom = staged / 'constant' / 'triSurface' / src.name
+            geom.parent.mkdir(parents=True)
+            shutil.copy2(src, geom)
+            try:
+                if geom.stat().st_size == 0:
+                    raise ValueError('empty surface file')
+                info = geometry_info(geom)
+            except (AttributeError, IndexError, ValueError) as e:
+                raise ToolError('could not read geometry %s: %s' % (src.name, e)) from e
+            _write_new_case(staged, geom, info, tcase, patch_types)
+            with case_operation(root):
+                if _replacement_identity(case, replace) != identity:
+                    raise ToolError('%s changed while preparing the new case; try again' % name)
+                if identity is not None:
+                    _replacement_identity(previous, True)
+                    for path in (case, previous):
+                        activity = _case_activity(path) if path.exists() else None
+                        if activity:
+                            raise ToolError('%s is being %s right now: stop the run before replacing the case'
+                                            % (path.name, activity))
+                if custom_root:
+                    add_case_root(str(root))
+                _install_case(staged, case, previous, identity is not None)
+    except OSError as e:
+        raise ToolError('could not create case %s: %s' % (case, e)) from e
+    if body.get('upload'):
+        if src.parent == uploads:
+            try:
+                src.unlink()
+            except OSError:
+                pass
+        else:
+            shutil.rmtree(src.parent, ignore_errors=True)
+    return {'case': str(case), 'geometry': info, 'template': template}
+
+
+def _write_new_case(case, geom, info, template, patch_types):
+    surface_line = 'surfaceFile     "constant/triSurface/%s";' % geom.name
+    if template is None:
         (case / 'system').mkdir()
         (case / 'system' / 'controlDict').write_text(BLANK_CONTROL)
         (case / 'system' / 'fvSchemes').write_text(BLANK_SCHEMES)
@@ -1111,17 +1234,22 @@ boundaryCellSize %g;
 // Patch types guessed from the names (patch: inlet/outlet/farfield; wall: the rest)
 %s''' % (surface_line, info.get('diagonal') or 0, h, round3(h / 4), rename))
     else:
-        shutil.copytree(tcase / 'system', case / 'system')
+        shutil.copytree(template / 'system', case / 'system')
         md = case / 'system' / 'meshDict'
         text = md.read_text()
-        text, n = re.subn(r'(?m)^\s*surfaceFile\s+[^;]*;', surface_line, text, count=1)
+        text, n = re.subn(r'(?m)^\s*surfaceFile\s+[^;]*;', lambda _: surface_line, text, count=1)
         if not n:
             text = text.replace('}\n', '}\n\n' + surface_line + '\n', 1)
         md.write_text(text)
-    (case / (name + '.foam')).touch()
-    if body.get('upload'):
-        shutil.rmtree(src.parent, ignore_errors=True)
-    return {'case': str(case), 'geometry': info, 'template': template}
+    if patch_types:
+        md = case / 'system' / 'meshDict'
+        text = md.read_text()
+        for name, kind in patch_types.items():
+            escaped = re.escape(name)
+            text = re.sub(r'(?m)^(\s*%s\s*\{\s*newName\s+%s;\s*type\s+)\w+(;\s*\})' % (escaped, escaped),
+                          lambda m: m[1] + kind + m[2], text)
+        md.write_text(text)
+    (case / (case.name + '.foam')).touch()
 
 
 def t_new_case(a):
@@ -1354,8 +1482,13 @@ def _unwritten(S_, p, model):
 
 
 def t_solver_start(a):
-    S_, R_ = _solver()
     p = _solver_case(a)
+    with case_operation(p.parent):
+        return _start_solver(p)
+
+
+def _start_solver(p):
+    S_, R_ = _solver()
     if R_.running(p):
         raise ToolError('the solver is already running on this case')
     model = S_.load(p)
@@ -1437,7 +1570,7 @@ def t_solver_status(a):
                 out[key] = _sig(v)
         out['logTail'] = [x for x in pr['tail'].split('\n') if x.strip()][-6:]
     try:
-        mon = R_.monitors(p, model, max_points=10 ** 9)
+        mon = R_.monitors(p, model, max_points=None)
     except Exception as e:                           # noqa: BLE001  (a file half written)
         mon, out['monitorsError'] = {}, str(e)[:200]
     last = {}

@@ -220,13 +220,13 @@
   label: Use cut cells
   type: bool
   default: false
-  summary: Clip the cells at the surface instead of snapping them onto it (off = the snapped mesh).
+  summary: Clip cells at the surface. Offset layers always uses cut cells.
   help: >
     WHAT YOU GET. The cartesian cells crossed by the surface are cut by it, so the cells keep
     their shape right up to the wall and smooth walls are followed closely (sphere, cells 0.125 -
     wall points on average 0.0008 off the true surface, against 0.0012 snapped). Passes checkMesh
     on the test shapes, on Rotor37 and on the propeller, with and without boundary layers. The
-    Offset layers method is built on it.
+    Offset layers method always uses cut cells, including when this setting is false or omitted.
 
     LIMITS. (1) Sharp edges are not recovered - where a wall meets another patch in a sharp edge
     that does not line up with the grid (the rim of a pipe at its inlet, a trailing edge), the

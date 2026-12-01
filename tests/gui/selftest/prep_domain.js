@@ -27,7 +27,7 @@ export async function run(ctx, app) {
     };
     const undo = async () => { const n = history().length; t.click('#prepUndo'); await t.until(() => history().length === n - 1, 'undo'); };
     const groups = t.all('#prepPanel details.group > summary').map((x) => x.textContent.trim());
-    t.check(groups.join(' | ').startsWith('Geometry | Units, scale, move, rotate | Patches | Far field / enclosure | Bodies'), 'the groups are in the order of the work: ' + groups.join(' | '));
+    t.check(groups.join(' | ').startsWith('Geometry | Units, scale, move, rotate | Patches | Chamfer, blend and heal | Far field / enclosure | Bodies'), 'the groups are in the order of the work: ' + groups.join(' | '));
     for (const d of t.all('#prepPanel details.group')) d.open = true;
 
     // a wing made by the test server's own tool, 1.2 long

@@ -364,12 +364,12 @@
     legacyEnhanced:
       label: Legacy enhanced
       help: >
-        The Legacy generator made robust (the default). It inserts one
-        layer of cells at the wall by pushing the mesh off it, smooths that layer, then
-        splits it into nLayers with thicknessRatio. The whole stack is therefore about
-        three quarters of a wall cell thick, whatever you ask for - a thicker boundary layer needs
-        coarser wall cells - and maxFirstLayerThickness is an upper limit on the first
-        cell, not an exact height. Around the original code this fork adds guards,
+        This is the default method. It forms and smooths one sheet of cells at the wall
+        before splitting it into the requested layers. The usual one-row sheet follows
+        the local mesh and can vary in thickness along a wall. More layerCellRows let
+        the sheet extend into the background mesh. In 3D, targetLayerThickness asks for
+        a physical wall-normal stack height within that row budget. maxFirstLayerThickness
+        limits the first cell at the split. Around the original code this fork adds guards,
         repairs and handling of junctions, periodic planes and gaps, and a failed split
         is rolled back or skipped locally. Use it for geometry with walls that meet
         (blade on hub), inlets, outlets and periodic planes - Rotor37 passes with it. Of
@@ -381,7 +381,8 @@
         The same generator as Legacy enhanced with one extra planning step before the layer
         cells are made - layer heights are smoothed and the layer count may change only
         gradually between neighbouring wall faces (constraintPlanner sub-dictionary), so
-        gaps, junctions and corners are settled in advance. On simple geometry the result
+        gaps, junctions and corners are settled in advance. The 3D stack uses the same
+        layerCellRows budget and optional targetLayerThickness as Legacy enhanced. On simple geometry the result
         is identical to Legacy enhanced. On Rotor37 and the propeller it gives a mesh 4 to 10
         percent smaller with slightly lower skewness, but fewer layers (all 15 on 42 and
         36 percent of the wall). Choose it for a smaller, slightly cleaner mesh; choose
@@ -391,9 +392,10 @@
       help: >
         Builds the layers from a cut-cell mesh - the cells are cut where the distance to a
         layered wall equals the layer thickness, and every cut face is extruded back to the
-        wall and split. The thickness is what you ask for (first cell x growth over nLayers),
-        not a fraction of the cell size, the first cell is exactly maxFirstLayerThickness,
-        the layer lines are straight and normal to the wall, and nearly the whole wall
+        wall and split. This method always uses cut cells, including when cutCell/enabled
+        is false or omitted. Its nominal stack is the sum of the geometric series starting at
+        maxFirstLayerThickness. Edge taper and repair can shorten the local stack and the
+        first cell. On smooth walls its layer lines follow the wall normal and nearly the whole wall
         carries every layer (97 percent on the full-size propeller). It needs clean
         geometry - smooth, closed walls that stand alone in the flow (an aircraft or other
         vehicle body, a propeller, a hull) with wall cells no larger than about the layer
@@ -419,48 +421,66 @@
   tier: basic
   tab: Boundary layers
   label: Cell rows the layers may take
-  summary: Legacy enhanced and Constraint planner only - how many rows of cells at the wall the layer stack is taken from. 1 is the stack these methods always made, a part of the first cell. With 2, 3, ... the stack may be up to half of that many rows, and the cells of those rows are pressed together to make room.
-  use: Raise it when the layer report shows a stack much thinner than the one asked for (with these two methods it usually is). 2 or 3 is a good start; the number needed is about twice the stack asked for, counted in wall cells.
-  pros: A stack close to the one asked for without coarser wall cells; a smoother step from the last layer to the first cell outside.
-  cons: The cells of the rows behind the layers become flatter (never under half their thickness). Near sharp edges, junctions and gaps the stack stays as thin as before.
-  typical: 1 (as before), 2 to 4.
+  summary: Local background-cell rows available for wall-normal stack adjustment in 3D Legacy enhanced and Constraint planner.
+  use: For a stack height H and local cell width s, about 2H/s rows provide the nominal expansion budget. Check the written mesh for the achieved height and coverage.
+  pros: More rows can support a thicker stack while retaining the wall-face size.
+  cons: A larger band moves more background points and can flatten cells near the wall. Shape, volume and clearance limits can still restrict the stack.
+  typical: One row for a conventional sheet. For an explicit target, leave empty for automatic local support or enter a positive row count.
   help: >
-    These methods make one sheet of cells on the wall and split it into the layers. The sheet is
-    at most half the shortest wall edge thick, because nothing behind the first row of cells
-    moves - on a cut-cell mesh a tenth to a fifth of a cell. With this setting the finished
-    sheet is made thicker before it is split - its inner side moves into the mesh along the
-    wall's normal and the points of the next rows move with it, less the farther they are and
-    not at all beyond the rows named. Where maxFirstLayerThickness, nLayers and thicknessRatio
-    are given the sheet stops at the stack they ask for; without maxFirstLayerThickness it
-    takes half of the rows. Every cell that a moved point belongs to is checked, and where one
-    would turn inside out or lose most of its volume the sheet is taken back there, down to
-    what it was. Points on flat boundaries (symmetry and periodic planes, inlets) move within
-    their plane; a point on any other boundary stays, and the sheet beside it stays thin.
-    Ignored by Legacy and by Offset layers (which build the stack asked for by themselves).
-    Measured with 3 rows and cut cells - airfoil stack 0.19 to 0.55 wall cells, rotated cube
-    0.43 to 1.2, propeller 0.77 to 2.4 mm; mesh check passed on all. One setting for all
-    walls; not in the 2D mesher.
+    Without a physical target, one row keeps the original sheet depth with local repairs.
+    With more rows, nearby hairs grow together toward a neighbourhood-average goal. When a
+    first-cell cap is given, the cap, count and growth ratio determine the nominal stack.
+    Without the cap, the available row budget sets the growth goal. A positive
+    targetLayerThickness lets individual hairs shrink or grow toward a wall-normal height,
+    including with one row. Expansion can use up to half of the specified rows estimated
+    from local background cell volumes. If this entry is omitted, targeted walls use a local backing depth sufficient for the tapered target, with a ceiling of 24 local rows. Substantial changes in the local wall normal lower that ceiling gradually to 12 rows. Other walls use one row. The existing sheet can already be deeper.
+    The mesher moves nearby points by less with distance and checks the affected cells.
+    Taper, fixed boundaries and quality backoff can reduce the realized height. Original
+    Legacy, Offset layers and the 2D mesher have their own sizing.
+"/boundaryLayers targetLayerThickness":
+  type: scalar
+  units: m
+  default: 0
+  range: {min: 0}
+  tier: basic
+  tab: Boundary layers
+  label: Target total layer thickness
+  summary: Requested wall-normal distance from the wall to the outer face of the entire layer stack in 3D Legacy enhanced and Constraint planner.
+  help: >
+    Zero uses the existing layer method. A positive value adjusts the sheet before splitting
+    on patches with two or more requested layers. The sheet can shrink or grow. Expansion can
+    use up to half the specified layerCellRows, estimated locally from the background mesh. When layerCellRows is absent, the supporting mesh depth is chosen locally for the requested height. The ceiling ranges from 24 rows on gently turning walls to 12 rows where the normal turns strongly over the requested depth.
+    Tapers, intersections and local cell quality can reduce the achieved thickness.
+    With a first-cell cap the mesher derives the nominal growth ratio from the target, cap
+    and layer count. If equal layers already fit the cap, it uses equal layers. Without
+    a cap, thicknessRatio determines the distribution. Set a per-patch target to override
+    this value, including zero to disable it. An excluded patch gets a target only when
+    its patch settings explicitly request two or more layers. Offset layers, Legacy and 2D
+    use their own sizing.
 "/boundaryLayers thicknessRatio":
   range: {min: 1}
   summary: Growth ratio between neighbouring layers.
   help: >
-    Each layer is this many times thicker than the one below it. With Legacy, Legacy enhanced
-    and Constraint planner the whole stack is fixed at about three quarters of the wall cell,
-    so the ratio only divides that thickness up - a higher ratio gives a thinner first layer,
-    not a thicker stack (measured - 8 layers on 31 mm wall cells, first layer 1.33 mm at ratio
-    1.2 and 0.44 mm at 1.5, stack 22 mm both times). With Offset layers the stack is the first
-    layer height times the growth, so the ratio does make it thicker.
+    The nominal first layer and successive layers form a geometric series with this ratio.
+    In original Legacy and in the conventional one-row sheet of Legacy enhanced or
+    Constraint planner, the ratio distributes the existing sheet depth. With more rows,
+    the ratio also affects the inferred stack height when maxFirstLayerThickness is given.
+    With targetLayerThickness and an explicit first-cell cap, the mesher derives the nominal
+    ratio from the physical target, layer count and cap. Without a cap it uses thicknessRatio.
+    Offset layers uses this ratio, the first height and the count to define its nominal stack.
 "/boundaryLayers maxFirstLayerThickness":
   units: m
   range: {min: 0, exclusiveMin: true}
-  summary: Upper limit on the first layer's thickness (with Offset layers - the exact height).
+  summary: Upper limit on the first cell at the split. Offset layers uses it as the nominal first height.
   help: >
-    With Legacy, Legacy enhanced and Constraint planner this is a limit, not a target - a value
-    larger than the first layer the layer count and ratio give anyway has no effect. Where it
-    is smaller, the first layers follow the ratio from this height and the last layer takes
-    the rest of the stack, which can make it many times thicker than the layer below (see
-    cappedFirstLayerGrowth). With Offset layers the first layer is exactly this high and the
-    setting is required. Settings, Boundary layers shows what each patch will get.
+    On a conventional sheet this caps the first cell. Where the cap binds, the default
+    split leaves the remainder to the last layer. See cappedFirstLayerGrowth for the
+    alternative distribution. In 3D Legacy enhanced or Constraint planner, when
+    layerCellRows exceeds one, the mesher also uses this cap to infer the stack in the
+    absence of a physical target. With a positive targetLayerThickness, the nominal profile uses the cap and
+    the requested count. If equal layers already fit the cap, it uses equal layers.
+    Taper, edge geometry and later repairs can change the measured first height.
+    Offset layers requires a positive nominal first height on every layered patch.
 "/boundaryLayers cappedFirstLayerGrowth":
   type: enum
   default: remainder
@@ -482,16 +502,25 @@
     degrees), which is why Remainder stays the default.
 "/boundaryLayers patchBoundaryLayers":
   summary: Per-patch overrides of the layer settings.
-  help: One sub-dictionary per patch name with nLayers, thicknessRatio, maxFirstLayerThickness.
+  help: One sub-dictionary per patch name or pattern, with nLayers, thicknessRatio, maxFirstLayerThickness and targetLayerThickness.
 "/boundaryLayers/patchBoundaryLayers/<name> nLayers":
   range: {min: 0}
   summary: Number of layers on this patch (0 = none).
 "/boundaryLayers/patchBoundaryLayers/<name> thicknessRatio":
   range: {min: 1}
-  summary: Growth ratio between layers on this patch.
+  summary: Nominal growth ratio on this patch. A physical target paired with a first-cell cap determines the ratio instead.
 "/boundaryLayers/patchBoundaryLayers/<name> maxFirstLayerThickness":
   units: m
-  summary: Upper limit on the first layer's thickness on this patch.
+  summary: Upper limit on the first cell at the split on this patch. Offset layers uses it as the nominal first height.
+"/boundaryLayers/patchBoundaryLayers/<name> targetLayerThickness":
+  type: scalar
+  units: m
+  range: {min: 0}
+  tier: basic
+  tab: Boundary layers
+  label: Target total layer thickness
+  summary: Override the global wall-normal stack thickness for this patch, in metres.
+  help: A missing value inherits the global target. Zero clears the physical request on this patch. A shared edge still has one stack, so an adjoining layered patch can influence its points.
 "/boundaryLayers/patchBoundaryLayers/<name> allowDiscontinuity":
   default: false
   summary: Let the layer count on this patch differ from its neighbours'.

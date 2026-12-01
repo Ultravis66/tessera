@@ -35,6 +35,8 @@ License
 
 #include <fstream>
 #include "cutCellMesher.H"
+#include "primitivePatch.H"
+#include "PatchTools.H"
 #include "meshOctree.H"
 #include "triSurf.H"
 #include "polyMeshGenModifier.H"

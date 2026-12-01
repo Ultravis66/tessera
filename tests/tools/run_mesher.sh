@@ -30,6 +30,7 @@ SUMMARY_TOOL="$HERE/../../tools/summary/add_checkmesh.py"
 GAP_TOOL="$HERE/../../tools/summary/add_gapfill.py"
 # record STATUS, checkMesh results and (with gapFill) the cells across each gap
 LAYER_TOOL="$HERE/../../tools/summary/layer_report.py"
+REFINEMENT_TOOL="$HERE/../../tools/summary/layer_refinement_status.py"
 # and, when this run made a mesh, the boundary layers it has (measured: first layer, ratio, stack)
 finish() {
     python3 "$SUMMARY_TOOL" . 2>/dev/null || true
@@ -132,21 +133,9 @@ severe=$(grep -oP 'severely non-orthogonal \(> 70 degrees\) faces: \K\d+' log.ch
 failed=$(grep -oP 'Failed \K\d+(?= mesh checks)' log.checkMesh)
 passes=$(grep -cE '^Quality pass [0-9]+:' log.cartesianMesh)
 result=$([ -z "$failed" ] && grep -q 'Mesh OK' log.checkMesh && echo PASS || echo "FAIL($failed)")
-# a mesh without the requested boundary layers is not a pass
-# (with the quality loop only the kept pass counts)
-if grep -q '^Quality loop: kept pass' log.cartesianMesh; then
-    grep -q 'kept mesh has NO boundary layers' log.cartesianMesh && result="$result-NO-LAYERS"
-else
-    grep -q 'completed WITHOUT boundary layers' log.cartesianMesh && result="$result-NO-LAYERS"
-fi
-# layers built but never split into the requested count (the subdivision
-# rolled back to the single macro layer): not a pass either
-if [ "${result%%-*}" = PASS ] || [ "${result%%(*}" = FAIL ]; then
-    last=$(grep -E 'Finished refining boundary layers|INITIAL REFBL ROLLBACK' log.cartesianMesh | tail -1)
-    if grep -q 'Starting refining boundary layers' log.cartesianMesh && ! echo "$last" | grep -q Finished; then
-        case "$result" in *NO-LAYERS*) ;; *) result="$result-LAYERS-UNSPLIT";; esac
-    fi
-fi
+# Report the layer outcome of the mesh written by the quality loop.
+# A preceding or subsequent refinement attempt can belong to another pass.
+result="$result$(python3 "$REFINEMENT_TOOL" log.cartesianMesh)"
 # EXTENDED=1: also run the extended checks (tracked, not gating)
 # (-writeSets: the set sizes are the true face counts; checkMesh's "Error in
 #  face tets: N faces" line counts failed tests, up to three per face)

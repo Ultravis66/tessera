@@ -6,7 +6,8 @@ For every (sampled) face of a layered patch the stack of cells above it is follo
 the wall through opposite faces; a cell's height is its volume over the area of the face it
 was entered through. Reported per patch: the share of the wall with layers, the number of
 layers, the first layer's height, the growth ratio, the stack thickness, and the jump from
-the last layer to the cell above it.
+the last layer to the cell above it. Columns with zero or negative volume within the measured
+layer stack are counted separately and excluded from coverage and thickness statistics.
 
     tools/summary/layer_report.py <case> [--json] [--into run_summary.json] [--sample 4000]
 
@@ -26,6 +27,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / 'schema'))
 from surface_fidelity import read_list, read_faces_flat, _header_end  # noqa: E402
 import foamdict  # noqa: E402
+from layer_plan import mesher_scope, normal_target, request, request_for  # noqa: E402
 
 
 def read_labels(path):
@@ -55,10 +57,36 @@ def read_patches(path):
     return out
 
 
+def polygon_geometry(points, offsets, labels, start, stop, area_centres=False, volume_flux=None):
+    """Vertex-average (optionally area-weighted) centres and polygon area vectors."""
+    o = offsets[start:stop + 1] - offsets[start]
+    p = points[labels[offsets[start]:offsets[stop]]]
+    size = np.diff(o)
+    centres = np.add.reduceat(p, o[:-1]) / size[:, None]
+    next_point = np.arange(len(p)) + 1
+    next_point[o[1:] - 1] = o[:-1]
+    cf = np.repeat(centres, size, axis=0)
+    fan = np.cross(p - cf, p[next_point] - cf)
+    areas = 0.5 * np.add.reduceat(fan, o[:-1])
+    if volume_flux is not None:
+        # Every triangle in a non-planar face fan shares this point. Its dot
+        # product with the sum of oriented triangle areas gives the exact
+        # fan contribution to signed cell volume, independently of the choice
+        # of reported polygon centre.
+        volume_flux[:] = np.einsum('ij,ij->i', centres, areas) / 3.0
+    if area_centres:
+        # OpenFOAM's polygon centre weights triangle centroids by triangle area.
+        weight = np.linalg.norm(fan, axis=1)
+        total = np.add.reduceat(weight, o[:-1])
+        moments = np.add.reduceat(weight[:, None] * (p + p[next_point] + cf), o[:-1])
+        np.divide(moments, 3.0 * total[:, None], out=centres, where=total[:, None] > 0)
+    return centres, areas
+
+
 class Mesh:
     """A polyMesh with face and cell geometry (numpy, no OpenFOAM needed)."""
 
-    def __init__(self, case):
+    def __init__(self, case, area_centres=False):
         pm = Path(case) / 'constant' / 'polyMesh'
         self.P = np.asarray(read_list(pm / 'points', 'points'), float)
         self.fOff, self.fIdx = read_faces_flat(pm / 'faces')
@@ -76,20 +104,13 @@ class Mesh:
         # the arrays per face point are several times the mesh in size
         c0 = np.empty((self.nFaces, 3))
         self.fArea = np.empty((self.nFaces, 3))
+        flux = np.empty(self.nFaces)
         for a in range(0, self.nFaces, 400000):
             e = min(a + 400000, self.nFaces)
-            o = self.fOff[a:e + 1] - self.fOff[a]
-            p = self.P[self.fIdx[self.fOff[a]:self.fOff[e]]]
-            c = np.add.reduceat(p, o[:-1]) / size[a:e, None]
-            nxt = np.arange(len(p)) + 1
-            nxt[o[1:] - 1] = o[:-1]
-            cf = np.repeat(c, size[a:e], axis=0)
-            self.fArea[a:e] = 0.5 * np.add.reduceat(np.cross(p - cf, p[nxt] - cf), o[:-1])
-            c0[a:e] = c
+            c0[a:e], self.fArea[a:e] = polygon_geometry(self.P, self.fOff, self.fIdx, a, e, area_centres, flux[a:e])
         self.fMag = np.linalg.norm(self.fArea, axis=1)
         self.fCentre = c0
         # cell volumes (divergence theorem) and centres (average of face centres)
-        flux = np.einsum('ij,ij->i', c0, self.fArea) / 3.0
         self.cVol = np.bincount(self.own, flux, self.nCells)
         self.cVol -= np.bincount(self.nei, flux[:self.nInt], self.nCells)
         cnt = np.bincount(self.own, minlength=self.nCells) + np.bincount(self.nei, minlength=self.nCells)
@@ -120,8 +141,9 @@ class Mesh:
         return np.cbrt(np.abs(self.cVol))
 
     def stack(self, f, steps):
-        """Heights of the cells above boundary face f, from the wall outwards, while each
-        cell has a face opposite the one it was entered through."""
+        """Signed heights of the cells above boundary face f, from the wall outwards, while each
+        cell has a face opposite the one it was entered through. End the walk at the first
+        non-positive cell, preserving its sign for the caller."""
         c, inc = self.own[f], f
         inc_pts = set(self.face_points(f).tolist())
         out = []
@@ -136,52 +158,13 @@ class Mesh:
                     break
             if opp is None:
                 break
-            out.append(abs(self.cVol[c]) / a)
-            if opp >= self.nInt:
+            height = self.cVol[c] / a
+            out.append(height)
+            if height <= 0 or opp >= self.nInt:
                 break
             c = self.nei[opp] if self.own[opp] == c else self.own[opp]
             inc, inc_pts = opp, set(self.face_points(opp).tolist())
         return out
-
-
-def requested(case):
-    """{patch: {'nLayers', 'thicknessRatio', 'maxFirstLayerThickness', 'method'}} from the meshDict."""
-    try:
-        md = foamdict.load(Path(case) / 'system' / 'meshDict')
-    except Exception:
-        return {}, {}
-    bl = md.get('boundaryLayers') or {}
-    if not isinstance(bl, dict):
-        return {}, {}
-    glob = {'nLayers': int(bl.get('nLayers', 0) or 0), 'thicknessRatio': float(bl.get('thicknessRatio', 1.0) or 1.0),
-            'maxFirstLayerThickness': bl.get('maxFirstLayerThickness'), 'method': bl.get('boundaryLayerArchitecture', 'legacyEnhanced'),
-            'cappedFirstLayerGrowth': bl.get('cappedFirstLayerGrowth', 'remainder')}
-    per = {}
-    for name, v in (bl.get('patchBoundaryLayers') or {}).items():
-        if isinstance(v, dict):
-            per[name] = v
-    for name in bl.get('excludedPatches') or []:
-        per.setdefault(str(name), {})['nLayers'] = 0
-    return glob, per
-
-
-def request_for(name, glob, per):
-    r = dict(glob)
-    for key, v in per.items():
-        # a regular-expression key is quoted in the meshDict ("blade_[1-4]"); the quotes are not part of it
-        pat = key.strip('"')
-        try:
-            hit = pat == name or re.fullmatch(pat, name)
-        except re.error:
-            hit = False
-        if hit:
-            for k in ('nLayers', 'thicknessRatio', 'maxFirstLayerThickness'):
-                if k in v:
-                    r[k] = v[k]
-    r['nLayers'] = int(r.get('nLayers') or 0)
-    r['thicknessRatio'] = float(r.get('thicknessRatio') or 1.0)
-    r['maxFirstLayerThickness'] = float(r['maxFirstLayerThickness']) if r.get('maxFirstLayerThickness') not in (None, '') else None
-    return r
 
 
 def measure_patch(mesh, patch, n_req=None, sample=4000, seed=1):
@@ -193,6 +176,7 @@ def measure_patch(mesh, patch, n_req=None, sample=4000, seed=1):
         faces = np.random.default_rng(seed).choice(faces, sample, replace=False)
     steps = (n_req or 40) + 2
     area = with_layers = 0.0
+    nonpositive_columns = 0
     counts, h1, ratios, totals, jumps, sizes, last = [], [], [], [], [], [], []
     for f in faces:
         a = mesh.fMag[f]
@@ -205,6 +189,11 @@ def measure_patch(mesh, patch, n_req=None, sample=4000, seed=1):
             k = 1
             while k < len(hs) and (n_req is None or k < n_req) and hs[k] <= 2.2 * hs[k - 1]:
                 k += 1
+        # A folded cell can be as thin as a valid layer. Exclude the sampled column when
+        # the fold is inside the measured stack, including a fold at the wall itself.
+        if k and hs[k - 1] <= 0:
+            nonpositive_columns += 1
+            k = 0
         counts.append(k)
         if k == 0:
             continue
@@ -215,7 +204,7 @@ def measure_patch(mesh, patch, n_req=None, sample=4000, seed=1):
         totals.append(sum(hs[:k]))
         if k > 1:
             ratios.append((hs[k - 1] / hs[0]) ** (1.0 / (k - 1)))
-        if len(hs) > k:
+        if len(hs) > k and hs[k] > 0:
             jumps.append(hs[k] / hs[k - 1])
     counts = np.array(counts) if counts else np.zeros(0, int)
     med = lambda v: float(np.median(v)) if len(v) else None
@@ -232,26 +221,37 @@ def measure_patch(mesh, patch, n_req=None, sample=4000, seed=1):
         'wallFaceSize': med(sizes),
         'firstLayerAspect': med(np.array(sizes) / np.array(h1)) if h1 else None,
     }
+    if nonpositive_columns:
+        out['nonPositiveVolumeColumns'] = nonpositive_columns
     if n_req:
         out['areaWithAllLayersPct'] = 100.0 * float(np.sum(mesh.fMag[faces][counts >= n_req])) / area if area else 0.0
     return out
 
 
 def layer_report(case, sample=4000, mesh=None):
-    glob, per = requested(case)
-    if not glob:
+    case = Path(case)
+    try:
+        settings = foamdict.load(case / 'system/meshDict')
+    except (OSError, ValueError):
         return {}
+    if not isinstance(settings.get('boundaryLayers'), dict):
+        return {}
+    glob, per, excluded = request(settings)
     mesh = mesh or Mesh(case)
+    mesher = mesher_scope(case / 'log.cartesianMesh', mesh.patches)['mesher']
     res = {}
     for p in mesh.patches:
         if p['n'] == 0 or p['type'] in ('empty', 'processor'):
             continue
-        r = request_for(p['name'], glob, per)
+        r = request_for(p['name'], glob, per, excluded, mesher)
         if r['nLayers'] <= 0:
             continue
         m = measure_patch(mesh, p, r['nLayers'], sample)
         m['requested'] = {'nLayers': r['nLayers'], 'thicknessRatio': r['thicknessRatio'],
                           'maxFirstLayerThickness': r['maxFirstLayerThickness'], 'method': r['method']}
+        target = normal_target(r, mesher)
+        if target is not None:
+            m['requested']['targetLayerThickness'] = target
         m['patchType'] = p['type']
         res[p['name']] = m
     return res
@@ -284,8 +284,12 @@ def main():
     for name, v in res.items():
         r = v['requested']
         asked = '%d x %.3g%s' % (r['nLayers'], r['thicknessRatio'], '' if r['maxFirstLayerThickness'] is None else ', h1<=%.3g' % r['maxFirstLayerThickness'])
+        if 'targetLayerThickness' in r:
+            asked = '%d layers, H=%.3g m' % (r['nLayers'], r['targetLayerThickness'])
         print('%-14s %-22s %8.1f%% %7d %10s %7s %10s %9s' % (name[:14], asked, v['areaWithLayersPct'], v['layersMedian'], g(v['firstLayer']),
                                                          g(v['ratio']), g(v['stack']), g(v['jumpToNextCell'])))
+        if v.get('nonPositiveVolumeColumns'):
+            print(f"  {name}: excluded {v['nonPositiveVolumeColumns']} of {v['sampled']} sampled columns due to non-positive layer volume")
 
 
 if __name__ == '__main__':

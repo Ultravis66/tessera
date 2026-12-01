@@ -10,10 +10,10 @@ the operations that prepare it for meshing.
 
 Operations (apply): scale, translate, rotate, mirror, rename_patch, set_type,
 merge_patches, delete_patch, split_by_angle, assign_region, flip_patch, add_box,
-add_sphere, add_cylinder, weld, fill_holes, cut_plane.
+add_sphere, add_cylinder, weld, fill_holes, cut_plane, chamfer, blend, remove_and_heal.
 
-Triangles only, numpy and scipy; VTK is used for the cap of a plane cut. No CAD kernel:
-this prepares tessellated geometry, it does not model it.
+Features edit tessellated geometry. NumPy and SciPy handle topology and coordinates.
+VTK triangulates caps and performs surface booleans.
 
 Command line (checks only):  surface.py <file>
 """
@@ -242,6 +242,20 @@ class Model:
             return fn(**a)
         except (TypeError, ValueError, KeyError) as e:
             raise OpError('%s: %s' % (op, e))
+
+    def op_chamfer(self, patches, size, name='chamfer'):
+        from solid_features import edge_feature
+        return edge_feature(self, patches, name, size)
+
+    def op_blend(self, patches, size, name='blend', segments=8):
+        if segments is None:
+            raise OpError('use 2 to 32 segments across the blend')
+        from solid_features import edge_feature
+        return edge_feature(self, patches, name, size, segments)
+
+    def op_remove_and_heal(self, patches, name=None):
+        from solid_features import remove_and_heal
+        return remove_and_heal(self, patches, name)
 
     # transforms
     def op_scale(self, factor):
@@ -516,7 +530,7 @@ class Model:
         return R
 
     @staticmethod
-    def _fill_segments(P, segs, normal=None):
+    def _fill_segments(P, segs, normal=None, oriented=False):
         """Triangles (indices into P) filling the flat region bounded by closed loops of segments; loops
         inside a loop are holes. Double precision. normal: the region's plane; the points are put exactly
         into it for the triangulation (points 1e-16 off it made a hole come out filled)."""
@@ -543,10 +557,18 @@ class Model:
         pd = vtk.vtkPolyData()
         pd.SetPoints(pts)
         pd.SetLines(lines)
-        tri = vtk.vtkContourTriangulator()
-        tri.SetInputData(pd)
-        tri.Update()
-        out = tri.GetOutput()
+        if oriented:
+            polys = vtk.vtkCellArray()
+            if not vtk.vtkContourTriangulator.TriangulateContours(pd, 0, len(segs), polys, nn):
+                raise OpError('the oriented repair rim could not be triangulated')
+            out = vtk.vtkPolyData()
+            out.SetPoints(pts)
+            out.SetPolys(polys)
+        else:
+            tri = vtk.vtkContourTriangulator()
+            tri.SetInputData(pd)
+            tri.Update()
+            out = tri.GetOutput()
         new = []
         for i in range(out.GetNumberOfCells()):
             c = out.GetCell(i)

@@ -599,7 +599,7 @@ void meshOptimizer::optimizeBoundaryLayer(const bool addBufferLayer)
 
             // the buffer subdivision can be rejected half-way (it leaves the
             // rollback to the caller): keep the mesh to restore it then
-            const pointField bufPoints(mesh_.points());
+            const pointField bufPoints = mesh_.points().snapshot();
             faceList bufFaces(mesh_.faces().size());
             forAll(bufFaces, i) bufFaces[i] = mesh_.faces()[i];
             cellList bufCells(mesh_.cells().size());
@@ -670,7 +670,7 @@ void meshOptimizer::optimizeBoundaryLayer(const bool addBufferLayer)
         const scalar blOptMaxSkewBefore =
             blOptSkewBefore.size() > 0 ? max(blOptSkewBefore) : scalar(0.0);
 
-        const pointField blOptPointsBefore(mesh_.points());
+        const pointField blOptPointsBefore = mesh_.points().snapshot();
 
         {
             labelHashSet diagBad;
@@ -683,7 +683,6 @@ void meshOptimizer::optimizeBoundaryLayer(const bool addBufferLayer)
                  << endl;
         }
 
-           const pointField blStagePointsBefore(mesh_.points());
         optimiser.optimiseLayer();
 
         {
@@ -708,9 +707,7 @@ void meshOptimizer::optimizeBoundaryLayer(const bool addBufferLayer)
                      << "->" << diagBad.size()
                      << " -- restoring points" << endl;
                 polyMeshGenModifier meshModifier(mesh_);
-                pointFieldPMG& pts = meshModifier.pointsAccess();
-
-            pts = blStagePointsBefore;
+                meshModifier.pointsAccess() = blOptPointsBefore;
 
                 mesh_.clearAddressingData();
                 labelHashSet rbNeg;

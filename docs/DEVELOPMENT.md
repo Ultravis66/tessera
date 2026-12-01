@@ -37,6 +37,18 @@ that off). A mesh whose layers were
 never subdivided is flagged `-LAYERS-UNSPLIT`. Judge layers by wall area
 (`layer_coverage.py`), not by the mesher's point-based coverage line.
 
+When the quality loop makes several meshes, the runner derives the layer-refinement status from
+the pass written to disk. A rollback to the macro layer in that pass adds `-LAYERS-UNSPLIT`,
+and `-NO-LAYERS` takes precedence if the kept mesh has no requested layers. The summary includes
+the corresponding `boundaryLayerRefinement` outcome. Measure wall area and layer counts with the
+layer reporter to quantify local reductions. The measured layer report excludes a sampled wall
+column from coverage and thickness statistics if a cell in its stack has zero or negative
+signed volume. The CLI and GUI identify the patch and number of excluded columns. The JSON
+includes `nonPositiveVolumeColumns` for affected patches. The report omits the jump to a
+non-positive-volume cell above the stack. Run ordinary `checkMesh` for whole-mesh validity.
+For first and total thickness projected onto each wall normal, use the
+[written-mesh stack audit](LAYER_STACK_AUDIT.md).
+
 ## Edge cases
 
 ```bash

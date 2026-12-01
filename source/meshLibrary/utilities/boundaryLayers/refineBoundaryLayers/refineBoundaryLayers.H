@@ -41,6 +41,7 @@ SourceFiles
 #include "DynList.H"
 #include "labelLongList.H"
 #include "labelPair.H"
+#include "scalarList.H"
 
 #include <map>
 #include <set>
@@ -73,6 +74,11 @@ class refineBoundaryLayers
 
         //- global maximum thickness of the first layer
         scalar globalMaxThicknessFirstLayer_;
+
+        // Populated only by the 3D target path. A zero-height conventional
+        // patch can still constrain the first-cell cap on a shared split edge.
+        enum targetPatchRole { unlayered, conventionalLayers, targetedLayers };
+        labelList targetPatchRoles_;
 
         //- where maxFirstLayerThickness limits the first layer, raise the
         //- growth ratio so that the layers still fill the stack evenly
@@ -515,6 +521,9 @@ public:
             const word& patchName,
             const label nLayers
         );
+
+        //- Identify physical patches that participate when a shared edge has a total-depth target.
+        void setTargetLayerPatches(const labelList& counts, const scalarList& targets);
 
         //- set the thickness ratio for a patch
         //- it overrides the global settings

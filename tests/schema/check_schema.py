@@ -8,7 +8,8 @@
 2. every basic/advanced setting has a type, a tab and a summary
    (experimental ones may still be undocumented);
 3. the regression cases' meshDicts have no type or range errors
-   (dead keys are reported, not failed).
+   (dead keys are reported, not failed);
+4. only Offset layers overrides an explicit disabled cut-cell switch.
 
     python3 tests/schema/check_schema.py
 """
@@ -63,6 +64,21 @@ def main():
             print('   %s: %s' % (f['setting'], f['message']))
         if bad:
             failures.append(str(md))
+
+    settings = {'boundaryLayers': {'boundaryLayerArchitecture': 'offsetLayers'}}
+    for method in ('offsetLayers', 'legacyEnhanced', 'constraintPlanner'):
+        settings['boundaryLayers']['boundaryLayerArchitecture'] = method
+        for value in (None, False, 0, 'no', 'off', True, 'yes'):
+            settings['cutCell'] = {} if value is None else {'enabled': value}
+            effective_cut_warnings = [
+                f for f in validate(settings, schema)
+                if f['setting'] == '/cutCell/enabled' and f['level'] == 'warning'
+                and 'requires cut cells' in f['message']
+            ]
+            expect_warning = method == 'offsetLayers' and value in (False, 0, 'no', 'off')
+            if bool(effective_cut_warnings) != expect_warning:
+                failures.append('unexpected cut-cell override warning for %s with enabled=%r' % (method, value))
+    print('4. checked cut-cell switch overrides')
 
     print('FAIL: ' + '; '.join(failures) if failures else 'schema checks OK')
     sys.exit(1 if failures else 0)

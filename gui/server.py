@@ -568,7 +568,7 @@ def surface_patch_types(case, md, names):
     return out
 
 
-def api_layer_plan(case, pending=None):
+def api_layer_plan(case, pending=None, mesher=None):
     """What the boundary-layer settings will give on every layered patch (first layer,
     ratio, stack, jump to the next cell) and warnings, with the GUI's unsaved edits applied;
     and what the last run actually made (run_summary.json: layerReport)."""
@@ -586,7 +586,8 @@ def api_layer_plan(case, pending=None):
     except mcp.ToolError as e:
         return {'error_text': str(e), 'patches': {}, 'warnings': [], 'notes': []}
     types = surface_patch_types(case, md, list(sizes))
-    plan = layer_plan.plan(md, {n: {'size': v['size'], 'type': types.get(n)} for n, v in sizes.items()}, bounds)
+    mesher = mesher if mesher in mcp.MESHERS else mcp.case_mesher(case)
+    plan = layer_plan.plan(md, {n: {'size': v['size'], 'type': types.get(n)} for n, v in sizes.items()}, bounds, mesher)
     summary = mcp.read_summary(case) or {}
     plan['measured'] = summary.get('layerReport') or {}
     return plan
@@ -1467,8 +1468,12 @@ class Handler(BaseHTTPRequestHandler):
                 # the rotor is another case of the case folders
                 body = dict(body, rotorDir=str(mcp.case_dir(body.get('rotor', ''))))
             if url.path.startswith('/api/solve/'):
-                return self.send_json(solve.post(url.path[len('/api/solve/'):], body,
-                                                 mcp.case_dir(body.get('case', '')), mcp.BUILD))
+                route = url.path[len('/api/solve/'):]
+                case = mcp.case_dir(body.get('case', ''))
+                if route == 'run':
+                    with mcp.case_operation(case.parent):
+                        return self.send_json(solve.post(route, body, case, mcp.BUILD))
+                return self.send_json(solve.post(route, body, case, mcp.BUILD))
             if url.path.startswith('/api/results/'):
                 return self.send_json(solve.results_post(url.path[len('/api/results/'):], body,
                                                          mcp.case_dir(body.get('case', '')), mcp.BUILD))
@@ -1558,7 +1563,7 @@ class Handler(BaseHTTPRequestHandler):
             return api_log(case, arg('name', 'log.cartesianMesh'), int(arg('offset', '-1')),
                            arg('key', '1') != '0')
         if path == '/api/layerplan':
-            return api_layer_plan(case, json.loads(arg('pending', '{}') or '{}'))
+            return api_layer_plan(case, json.loads(arg('pending', '{}') or '{}'), arg('mesher'))
         if path == '/api/patchsizes':
             ov = json.loads(arg('pending', '{}') or '{}')
             return patch_sizes(case, ov)

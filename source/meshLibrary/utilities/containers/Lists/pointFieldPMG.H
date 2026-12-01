@@ -89,6 +89,9 @@ public:
         //- return the number of used elements
         inline label size() const;
 
+        //- copy the live coordinates for a mesh checkpoint
+        inline pointField snapshot() const;
+
         //- set the number of used elements
         inline void setSize(const label nElmts);
 

@@ -58,8 +58,16 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import numpy as np
-import vtk  # noqa: F401  (imported here, once: importing VTK from several threads at once fails)
+# VTK loads an OpenMP runtime. With OMP_PROC_BIND enabled it can bind this
+# Python thread to its first place during import. Workers and native solvers
+# inherit that thread's CPU mask. Keep the CPUs assigned by the job launcher.
+_launch_cpus = os.sched_getaffinity(0) if hasattr(os, 'sched_getaffinity') else None
+try:
+    import numpy as np
+    import vtk  # noqa: F401  (import once before creating any workers)
+finally:
+    if _launch_cpus is not None and os.sched_getaffinity(0) != _launch_cpus:
+        os.sched_setaffinity(0, _launch_cpus)
 
 REPO = Path(__file__).resolve().parents[2]
 for sub in ('tools/solver', 'tools/post', 'tools/schema', 'tools/validation'):
@@ -277,7 +285,8 @@ class Ctx:
         return rows[0] if rows else None
 
     def monitor(self):
-        return RUN.monitors(self.case, self.model)
+        # Numerical comparisons need every native sample, including alternating loads.
+        return RUN.monitors(self.case, self.model, max_points=None)
 
     def ensure(self, names):
         """Have OpenFOAM compute fields such as wallShearStress or yPlus into this time."""

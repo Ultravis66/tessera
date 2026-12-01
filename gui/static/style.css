@@ -222,7 +222,7 @@ pre .add { color: var(--ok); } pre .del { color: var(--danger); }
 #modeTabs button.active { background: var(--panel2); color: var(--text); }
 #prepPanel { padding: 10px 12px 24px; }
 #layout.prep #tabs, #layout.prep .tab.active { display: none; }
-body.prep .tb-center, body.prep .casepick, body.prep #statusChip, body.prep #caseMsg { visibility: hidden; }
+body.prep .tb-center, body.prep .casepick, body.prep #statusChip, body.prep #caseMsg { display: none !important; }
 #prepPanel .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; }
 #prepPanel .item { display: flex; align-items: center; gap: 6px; }
 #prepPanel .item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -231,7 +231,7 @@ body.prep .tb-center, body.prep .casepick, body.prep #statusChip, body.prep #cas
 
 /* ---- Solver and Results tabs */
 #solvePanel, #resultsPanel { padding: 10px 12px 24px; }
-body.flow .tb-center { visibility: hidden; }
+body.flow .tb-center { display: none !important; }
 #solvePanel .grow, #resultsPanel .grow { flex: 1; min-width: 0; }
 #solvePanel .sfield > label, #resultsPanel .row > label { width: 118px; }
 #solvePanel label.hashelp { cursor: help; text-decoration: underline dotted var(--line); text-underline-offset: 3px; }
@@ -258,7 +258,7 @@ table.sreview { border-collapse: collapse; width: 100%; margin: 6px 0; font-size
 table.sreview td, table.sreview th { text-align: left; padding: 2px 8px 2px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 textarea.sfile { width: 100%; height: 52vh; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 8px;
   font: 12px/1.35 ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
-#solveBar { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex;
+#solveBar { position: absolute; top: 8px; right: 8px; z-index: 5; display: flex;
   border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: color-mix(in srgb, var(--panel) 85%, transparent); }
 #solveBar .btn { border: 0; border-radius: 0; padding: 4px 12px; }
 #solveBar .btn.on { color: var(--accent); background: var(--panel2); }
@@ -455,3 +455,36 @@ details.allsettings > summary { cursor: pointer; font-weight: 600; margin-bottom
 
 .setup .laypick { margin: 6px 0 8px; }
 .setup .laypick .pickrow { display: block; padding: 2px 0 2px 2px; cursor: pointer; }
+
+/* Keep the stage navigation and the case picker together. Put run controls on their
+   own row when a single row would crowd them out of reach. */
+body { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+#layout { height: auto; min-width: 0; }
+body.prep #topbar, body.flow #topbar { grid-template-columns: minmax(0, 1fr) auto !important; }
+@media (max-width: 1700px) {
+  #topbar { height: auto; min-height: 46px; padding-block: 6px; grid-template-columns: minmax(0, 1fr) auto !important; }
+  #topbar .tb-center { grid-column: 1 / -1; grid-row: 2; padding: 4px 0 0; flex-wrap: wrap; }
+  #topbar .tb-right { grid-column: 2; grid-row: 1; }
+}
+@media (max-width: 900px) {
+  body { display: block; }
+  #topbar { display: flex !important; flex-wrap: wrap; }
+  #topbar .tb-left { flex-wrap: wrap; flex: 1 1 100%; }
+  #topbar .tb-left .casepick { min-width: 0; max-width: none; flex: 1 1 300px; }
+  #topbar .tb-right { margin-left: auto; }
+  #layout, #layout.noai { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+  #topbar .brand { display: none; }
+  #modeTabs button { padding-inline: 8px; }
+}
+
+#ctxmenu { max-height: 100dvh; overflow-y: auto; }
+
+
+#viewport { container-type: inline-size; }
+#viewport:has(#solveMonitor:not([hidden])) #viewToolbar { display: none; }
+@container (max-width: 520px) {
+  #solveBar { top: 44px; }
+  #viewport:has(#solveMonitor:not([hidden])) #solveBar { top: 8px; }
+}

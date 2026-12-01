@@ -319,6 +319,13 @@ public:
     //- layerThickness: the thickness of the offset layers by mesh patch name
     //- (entries name -> thickness); with it, whole layer columns are kept
     static bool finalRepair(polyMeshGen&, const dictionary& settings, const dictionary* layerThickness = nullptr);
+
+    //- On targeted patches with disconnected pieces, test flatness per piece.
+    static bool finalRepair
+    (
+        polyMeshGen&, const dictionary& settings, const dictionary* layerThickness,
+        const labelList& targetedPatches
+    );
 };
 
 } // End namespace Foam

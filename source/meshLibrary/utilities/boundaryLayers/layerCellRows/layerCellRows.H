@@ -121,6 +121,20 @@ class layerCellRows
 
 public:
 
+    //- Layer sizing after global and patch settings have been resolved.
+    struct patchSizing
+    {
+        // The macro sheet can exist on patches excluded by the splitter.
+        labelList count;
+        // Populated for physical targets, includes effective exclusions.
+        labelList splitCount;
+        scalarList ratio, first, target;
+        bool hasTargets;
+
+        patchSizing(const polyMeshGen& mesh, const dictionary& boundaryLayers);
+        static scalar growthRatio(const scalar height, const label layers, const scalar first);
+    };
+
     // Constructors
 
         layerCellRows(polyMeshGen& mesh, const dictionary& meshDict);

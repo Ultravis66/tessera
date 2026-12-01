@@ -333,7 +333,8 @@ export function init(ctx) {
     if (!info) { panel.innerHTML = '<p class="muted small">Loading…</p>'; return; }
     const scene = RS.source !== 'saved';
     if (!scene && !RS.scenes.length && (!info.times.length || (info.times.length === 1 && info.times[0] === '0' && !info.fields.length))) {
-      panel.innerHTML = '<p class="muted small">This case has no saved results yet. Set it up and run it in the Solver tab.</p><div class="row buttons"><button class="btn" id="resReload">Look again</button></div>';
+      panel.innerHTML = '<p class="muted small">This case has no saved results yet.</p><div class="row buttons"><button class="btn primary" id="resSetup">Open Simulation</button><button class="btn" id="resReload">Look again</button></div>';
+      $('#resSetup').onclick = () => ctx.setMode('solve');
       $('#resReload').onclick = () => refresh(null);
       legend.hidden = true; drawTimeLabel(); return;
     }
@@ -762,7 +763,7 @@ export function init(ctx) {
       const d = await post('results/scene', { case: S.case, name: r.name, scene: sc, time: RS.time });
       RS.scenes = d.scenes || [];
       r.note = r.name + ': ' + d.disk + (d.problems && d.problems.length ? '. ' + d.problems.map((p) => p.message).join('; ') : '')
-        + '. It is recorded from the next start of the run (the Solver tab lists it under Recorded views).';
+        + '. It is recorded from the next start of the run (Simulation lists it under Recorded views).';
     } catch (e) { toast('Error: ' + e.message, 8000); } finally { ctx.busy(false); }
     render();
   }

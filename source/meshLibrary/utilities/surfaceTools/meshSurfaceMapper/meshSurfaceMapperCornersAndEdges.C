@@ -2288,32 +2288,36 @@ void meshSurfaceMapper::mapEdgeNodes
           bool inTheAir = surfaceMappingSettings::moveStrandedEdgeVertices() && distSq > 1.2 * distSqApprox;
           if( inTheAir )
           {
-              // (far from the whole surface, not only from its own patches: a vertex
-              // that lies on the wall of another patch is no stranded vertex)
-              point np;
-              scalar dSq;
-              label nt, nr;
-              meshOctree_.findNearestSurfacePoint(np, dSq, nt, nr, liveP);
-              if( nt >= 0 && magSqr(np - liveP) <= 0.25*maxDist ) inTheAir = false;
+              // Any nearby surface patch can already support the vertex.
+              point nearest;
+              scalar nearestDistSq;
+              label nearestTriangle, nearestRegion;
+              meshOctree_.findNearestSurfacePointWithin
+              (
+                  nearest,
+                  nearestDistSq,
+                  nearestTriangle,
+                  nearestRegion,
+                  liveP,
+                  0.5 * Foam::sqrt(maxDist)
+              );
+              inTheAir = nearestRegion < 0;
           }
           if( inTheAir )
           {
               approxOnFeature = true;
-              const scalar tolSq = 1e-4*maxDist;
+              const scalar tol = 0.01 * Foam::sqrt(maxDist);
               forAll(patches, patchI)
               {
-                  point np;
-                  scalar dSq;
-                  label nt;
-                  meshOctree_.findNearestSurfacePointInRegion
+                  if
                   (
-                      np,
-                      dSq,
-                      nt,
-                      patches[patchI],
-                      mapPointApprox
-                  );
-                  if( nt < 0 || magSqr(np - mapPointApprox) > tolSq )
+                      !meshOctree_.regionWithinDistance
+                      (
+                          mapPointApprox,
+                          patches[patchI],
+                          tol
+                      )
+                  )
                   {
                       approxOnFeature = false;
                       break;

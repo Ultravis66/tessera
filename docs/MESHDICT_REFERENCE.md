@@ -1,7 +1,7 @@
 # meshDict settings reference
 
 Generated from `schema/meshDict.schema.yaml` by `tools/schema/make_reference.py`;
-do not edit by hand. 229 settings. `<name>` stands for a patch or object name.
+do not edit by hand. 231 settings. `<name>` stands for a patch or object name.
 For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 
 ## Geometry
@@ -120,8 +120,8 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/knifeEdgeSlope` | scalar |  | 0.5 | *(experimental)* Offset layers only, with knifeEdgeThickness - the layer thickness grows by this much per distance from the sharp edge. |
 | `boundaryLayers/knifeEdgeThickness` | scalar |  | 0 | *(experimental)* Offset layers only - thin the layers towards every sharp convex edge, down to this many cell sizes at the edge (0 - only where knifeEdgeThinFrom says so). |
 | `boundaryLayers/knifeEdgeThinFrom` | scalar |  | 2 | Offset layers only - where the layers are more than this many cells thick at a sharp convex edge they thin to one cell at the edge (0 - never). |
-| `boundaryLayers/layerCellRows` | label |  | 1 | Legacy enhanced and Constraint planner only - how many rows of cells at the wall the layer stack is taken from. 1 is the stack these methods always made, a part of the first cell. With 2, 3, ... the stack may be up to half of that many rows, and the cells of those rows are pressed together to make room. |
-| `boundaryLayers/maxFirstLayerThickness` | scalar | m |  | Upper limit on the first layer's thickness (with Offset layers - the exact height). |
+| `boundaryLayers/layerCellRows` | label |  | 1 | Local background-cell rows available for wall-normal stack adjustment in 3D Legacy enhanced and Constraint planner. |
+| `boundaryLayers/maxFirstLayerThickness` | scalar | m |  | Upper limit on the first cell at the split. Offset layers uses it as the nominal first height. |
 | `boundaryLayers/maxGapFraction` | scalar |  | 0.3333 | Offset layers only - the largest share of a gap between two facing walls that the layers of each wall may take. |
 | `boundaryLayers/maxLayerSkewAngle` | scalar |  | 45 | Offset layers only - a column whose layer cells would lean more than this (degrees) is made as one cell without layers. |
 | `boundaryLayers/minColumnAreaFraction` | scalar |  | 0.1 | Offset layers only - a column standing on less than this share of a grid cell's face is merged into a neighbouring column. |
@@ -136,6 +136,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/postBLSnap` | bool |  |  | Re-project drifted wall points onto the surface before the layers are split. |
 | `boundaryLayers/postBLSnapTolerance` | scalar | m | 1e-06 | Distance from the surface above which a point is re-projected. |
 | `boundaryLayers/tallLayerColumn` | scalar |  | 3 | Offset layers only - a column of a stack at least this many grid cells thick keeps its layers where a shorter one would be made as one cell (0 - never). |
+| `boundaryLayers/targetLayerThickness` | scalar | m | 0 | Requested wall-normal distance from the wall to the outer face of the entire layer stack in 3D Legacy enhanced and Constraint planner. |
 | `boundaryLayers/terminationPatches` | wordList |  |  | Patches where layers on neighbouring walls must end. |
 | `boundaryLayers/thicknessRatio` | scalar |  |  | Growth ratio between neighbouring layers. |
 | `boundaryLayers/untangleLayers` | bool |  |  | Allow the final untangling to move layer points. |
@@ -156,9 +157,10 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/optimisationParameters/relFlatnessTol` | scalar |  |  | Tolerance for splitting non-planar layer base faces into triangles. |
 | `boundaryLayers/optimisationParameters/relThicknessTol` | scalar |  | 0.15 | Allowed relative thickness variation between neighbouring layer points. |
 | `boundaryLayers/patchBoundaryLayers/<name>/allowDiscontinuity` | bool |  | False | Let the layer count on this patch differ from its neighbours'. |
-| `boundaryLayers/patchBoundaryLayers/<name>/maxFirstLayerThickness` | scalar | m |  | Upper limit on the first layer's thickness on this patch. |
+| `boundaryLayers/patchBoundaryLayers/<name>/maxFirstLayerThickness` | scalar | m |  | Upper limit on the first cell at the split on this patch. Offset layers uses it as the nominal first height. |
 | `boundaryLayers/patchBoundaryLayers/<name>/nLayers` | label |  |  | Number of layers on this patch (0 = none). |
-| `boundaryLayers/patchBoundaryLayers/<name>/thicknessRatio` | scalar |  |  | Growth ratio between layers on this patch. |
+| `boundaryLayers/patchBoundaryLayers/<name>/targetLayerThickness` | scalar | m |  | Override the global wall-normal stack thickness for this patch, in metres. |
+| `boundaryLayers/patchBoundaryLayers/<name>/thicknessRatio` | scalar |  |  | Nominal growth ratio on this patch. A physical target paired with a first-cell cap determines the ratio instead. |
 | `boundaryLayers/patchRoles/blade` | wordList |  |  | Blade patches (walls that meet hub and shroud). |
 | `boundaryLayers/patchRoles/hub` | wordList |  |  | Hub patches. |
 | `boundaryLayers/patchRoles/inletOutlet` | wordList |  |  | Inlet, outlet and far-field patches (for junction handling; it does not remove layers). |
@@ -247,7 +249,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `cutCell/absorbLayerColumns` | bool |  | False | Offset layers - allow the last repair to remove a cell that stands on a layered wall and is as tall as its layers. |
 | `cutCell/cutThinParts` | bool |  | False | A grid edge that passes through a part thinner than the cell is cut twice, where it enters and where it leaves, and the faces the part crosses are cut in two. |
 | `cutCell/dropFraction` | scalar |  | 0.1 | Invalid cut cells smaller than this fraction of their largest neighbour may be dropped. |
-| `cutCell/enabled` | bool |  | False | Clip the cells at the surface instead of snapping them onto it (off = the snapped mesh). |
+| `cutCell/enabled` | bool |  | False | Clip cells at the surface. Offset layers always uses cut cells. |
 | `cutCell/exactFlatBoundaries` | bool |  | True | Flat boundaries (inlet, outlet, periodic side, symmetry plane, a side of a box) are cut by their own plane instead of through the distance field. |
 | `cutCell/finalAbsorbFraction` | scalar |  | 4.0 | In the final repair, a wall cell that would fail checkMesh may be absorbed into the wall up to this many times its largest neighbour's volume. |
 | `cutCell/finalMoveFraction` | scalar |  | 0.3 | In the final repair, interior points may move up to this fraction of their longest edge (every move is checked against checkMesh's formulas). |

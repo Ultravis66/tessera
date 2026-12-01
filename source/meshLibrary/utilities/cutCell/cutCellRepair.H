@@ -2461,18 +2461,19 @@ void repairCutMesh
             if( cellRef ) cellRef->push_back(0);
             if( cellTag ) cellTag->push_back(-1);
             if( nfPatch ) cellPatch.push_back(-1);
-            auto newFace = [&](const poly& loop, const label own, const label nei, const label like)
+            auto newFace = [&](const poly& loop, const label own, const label nei, const label patch)
             {
                 // (remapCells turns a face whose owner comes after its neighbour)
                 nf.push_back(loop); nfOwn.push_back(own); nfNei.push_back(nei); nfBoundary.push_back(nei < 0 ? 1 : 0);
-                if( nfPatch ) nfPatch->push_back(like >= 0 ? (*nfPatch)[like] : label(-1));
-                if( faceTag ) faceTag->push_back(like >= 0 ? (*faceTag)[like] : label(-1));
+                if( nfPatch ) nfPatch->push_back(patch);
+                // The remainder keeps the original tag. The splice appends this new face.
+                if( faceTag ) faceTag->push_back(-1);
                 faceDead.push_back(0);
             };
             for( const auto& x : E.tri )
             {
                 const label g = x.first;
-                if( nfBoundary[g] ) newFace(x.second, cNew, -1, g);
+                if( nfBoundary[g] ) newFace(x.second, cNew, -1, nfPatch ? (*nfPatch)[g] : label(-1));
                 else newFace(x.second, cNew, nfOwn[g] == c ? nfNei[g] : nfOwn[g], -1);
             }
             for( const auto& x : E.rest )

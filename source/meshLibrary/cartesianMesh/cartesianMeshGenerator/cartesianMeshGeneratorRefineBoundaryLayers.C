@@ -66,13 +66,35 @@ void cartesianMeshGenerator::refBoundaryLayers()
 
     if( meshDict_.isDict("boundaryLayers") )
     {
+        const layerCellRows::patchSizing sizing
+        (
+            mesh_, meshDict_.subDict("boundaryLayers")
+        );
+        auto readSplitSettings = [&](refineBoundaryLayers& splitter)
+        {
+            refineBoundaryLayers::readSettings(meshDict_, splitter);
+            if( sizing.hasTargets )
+            {
+                splitter.setTargetLayerPatches(sizing.splitCount, sizing.target);
+                forAll(sizing.target, patchI)
+                    if
+                    (
+                        sizing.target[patchI] > 0 && sizing.count[patchI] > 1
+                     && sizing.first[patchI] > 0 && sizing.first[patchI] < 0.5*GREAT
+                    )
+                        splitter.setThicknessRatioForPatch
+                        (
+                            mesh_.getPatchName(patchI), sizing.ratio[patchI]
+                        );
+            }
+        };
         refineBoundaryLayers refLayers(mesh_);
 refLayers.setNeutralLayerScaleAtMeshPoint
 (
     blNeutralLayerScaleAtMeshPoint_
 );
 
-        refineBoundaryLayers::readSettings(meshDict_, refLayers);
+        readSplitSettings(refLayers);
         // (fewer layers where the sheet cannot carry those asked for)
         for( const auto& kv : blPatchLayerLimit_ )
             if( kv.second > 0 )
@@ -1801,8 +1823,7 @@ refLayers2.setNeutralLayerScaleAtMeshPoint
                                   << cfmitchV8NeutralSeamMaxLayers
                                   << endl;
 
-                            refineBoundaryLayers::readSettings
-                                (meshDict_, refLayers2);
+                            readSplitSettings(refLayers2);
                             refLayers2.setBlblJunctionPoints
                                 (preRefBLSnap.blblJunctionPoints);
                             refLayers2.setBlblAcuteCornerPoints
@@ -4088,11 +4109,7 @@ PreRefBLMeshSnapshot pass2BestSnap;
                                   << endl;
 
 
-                                        refineBoundaryLayers::readSettings
-                                            (
-                                                meshDict_,
-                                                refLayersAdaptive
-                                            );
+                                        readSplitSettings(refLayersAdaptive);
 
                                         refLayersAdaptive.setBlblJunctionPoints
                                             (
@@ -5116,11 +5133,7 @@ PreRefBLMeshSnapshot pass2BestSnap;
                                   << endl;
 
 
-                                            refineBoundaryLayers::readSettings
-                                            (
-                                                meshDict_,
-                                                refLayersOFHard
-                                            );
+                                            readSplitSettings(refLayersOFHard);
 
                                             refLayersOFHard.
                                                 setBlblJunctionPoints
@@ -5787,8 +5800,7 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
                                   << endl;
 
 
-                                    refineBoundaryLayers::readSettings
-                                        (meshDict_, refLayers3);
+                                    readSplitSettings(refLayers3);
 
                                     refLayers3.setBlblJunctionPoints
                                     (
@@ -6363,12 +6375,7 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
                                   << endl;
 
 
-                                                    refineBoundaryLayers::
-                                                        readSettings
-                                                        (
-                                                            meshDict_,
-                                                            refLayers5
-                                                        );
+                                                    readSplitSettings(refLayers5);
 
                                                     refLayers5.
                                                         setBlblJunctionPoints
@@ -6973,9 +6980,7 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
                                                     refineBoundaryLayers
                                                         refLayers4(mesh_);
 
-                                                    refineBoundaryLayers::
-                                                        readSettings
-                                                        (meshDict_, refLayers4);
+                                                    readSplitSettings(refLayers4);
 
                                                     refLayers4.
                                                         setBlblJunctionPoints
@@ -8019,7 +8024,7 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
                   ? max(gate2SkewBefore)
                   : scalar(0.0);
 
-                const pointField gate2PointsBefore(mesh_.points());
+                const pointField gate2PointsBefore = mesh_.points().snapshot();
 
                 meshOptimizer gate2Optimizer(mesh_);
                 if( gate2RepairBadFaces.size() > 0 )
@@ -8379,10 +8384,7 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
         }
         else
         {
-            const pointField blUntanglePointsBefore
-            (
-                mesh_.points()
-            );
+            const pointField blUntanglePointsBefore = mesh_.points().snapshot();
 
 
             const bool blUntangleUnusedBefore =

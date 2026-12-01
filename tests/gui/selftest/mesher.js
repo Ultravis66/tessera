@@ -9,6 +9,13 @@ export async function run(ctx, app) {
     await t.until(() => S.patches.size > 0, 'the mesh patches');
     t.check(S.patches.size > 0, 'mesh patches are loaded (' + S.patches.size + ')');
     t.check(groups.mesh.visible && groups.mesh.children.length > 0, 'the mesh is in the view');
+    const cm = S.caseInfo?.summary?.checkMesh;
+    for (const [name, value] of [['Cells', cm?.regular?.cells], ['concave cells', cm?.extended?.concave]]) {
+      if (value == null) continue;
+      const row = t.all('#qualityBody tr').find((r) => r.querySelector('th')?.textContent === name);
+      t.check(row?.querySelector('td')?.textContent === value.toLocaleString(),
+        'the Quality panel shows the exact ' + name + ' count (' + value + ')');
+    }
     await t.until(() => app.MODES.solve && app.MODES.results, 'the solver and results modules');
     t.check(!!app.MODES.solve, 'solver module loaded' + (S.modeError ? ' (' + S.modeError + ')' : ''));
     t.check(!!app.MODES.results, 'results module loaded');

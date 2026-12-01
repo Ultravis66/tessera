@@ -21,7 +21,9 @@ sys.path.insert(0, str(HERE))
 from foamdict import load  # noqa: E402
 
 SCHEMA = HERE.parent.parent / 'schema' / 'meshDict.schema.yaml'
-BOOL_WORDS = {'true', 'false', 'on', 'off', 'yes', 'no', 'y', 'n', 'none'}
+TRUE_WORDS = {'true', 'on', 'yes', 'y', 't', 'any'}
+FALSE_WORDS = {'false', 'off', 'no', 'n', 'f', 'none'}
+BOOL_WORDS = TRUE_WORDS | FALSE_WORDS
 
 
 class Schema:
@@ -131,7 +133,7 @@ def validate(d, schema):
             if not isinstance(node, dict) or k not in node:
                 return default
             node = node[k]
-        return node in (True, 1, 'true', 'on', 'yes')
+        return node in (True, 1) or (isinstance(node, str) and node in TRUE_WORDS)
 
     lr = d.get('localRefinement') if isinstance(d.get('localRefinement'), dict) else {}
     floors = [k for k, v in lr.items() if isinstance(v, dict) and v.get('minCellSize') is not None]
@@ -148,9 +150,12 @@ def validate(d, schema):
         except (TypeError, ValueError):
             pass
     bl = d.get('boundaryLayers') if isinstance(d.get('boundaryLayers'), dict) else {}
+    cut = d.get('cutCell')
+    cut_enabled = on('cutCell', 'enabled')
+    offset_layers = bl.get('boundaryLayerArchitecture') == 'offsetLayers'
     if bl.get('boundaryLayerArchitecture') == 'legacy':
         # the original cfMesh layers: no cut cells, and only the original settings are read
-        if on('cutCell', 'enabled'):
+        if cut_enabled:
             add('error', '/boundaryLayers', 'boundaryLayerArchitecture',
                 'legacy (the original cfMesh layers) cannot be combined with cut cells; '
                 'choose legacyEnhanced or constraintPlanner')
@@ -165,7 +170,11 @@ def validate(d, schema):
             add('warning', '/boundaryLayers', 'boundaryLayerArchitecture',
                 'legacy reads only the original cfMesh layer settings; these have no effect: '
                 + ', '.join(ignored))
-    if bl.get('boundaryLayerArchitecture') == 'offsetLayers':
+    if offset_layers:
+        value = cut.get('enabled') if isinstance(cut, dict) else None
+        if value in (False, 0) or (isinstance(value, str) and value in FALSE_WORDS):
+            add('warning', '/cutCell', 'enabled',
+                'Offset layers requires cut cells and will use them with this switch off.')
         if not on('meshQuality', 'enabled', default=True):
             add('warning', '/boundaryLayers', 'boundaryLayerArchitecture',
                 'offsetLayers is built on cut cells, which need the quality loop (meshQuality enabled true)')
@@ -189,8 +198,8 @@ def validate(d, schema):
             add('error', '/boundaryLayers', 'nLayers',
                 'offsetLayers needs the same nLayers and thicknessRatio on every layered patch')
 
-    if on('cutCell', 'enabled'):
-        if not on('meshQuality', 'enabled', default=True):
+    if cut_enabled or offset_layers:
+        if not offset_layers and not on('meshQuality', 'enabled', default=True):
             add('warning', '/cutCell', 'enabled',
                 'cut cells need the quality loop (meshQuality enabled true): a few cells at '
                 'patch junctions are only cured by its local refinement, so checkMesh can fail without it')

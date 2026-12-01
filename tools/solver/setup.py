@@ -429,7 +429,7 @@ def defaults(case):
         'monitors': {
             'forcePatches': [], 'forceOrigin': [0.0, 0.0, 0.0],
             'dragDirection': [1.0, 0.0, 0.0], 'liftDirection': [0.0, 0.0, 1.0],
-            'referenceArea': 1.0, 'referenceLength': 1.0,
+            'referenceArea': 1.0, 'referenceLength': 1.0, 'referenceDensity': 0.0,
             'flowRates': True, 'yPlus': True, 'pressurePatches': [],
         },
         'manualFiles': [],
@@ -596,7 +596,7 @@ class Ctx:
             return 'constraint'
         return self.boundary(patch['name']).get('role', 'unassigned')
 
-    def reference_speed(self):
+    def reference_speed(self, fallback=1.0, *, include_supersonic_inlets=False):
         """A speed to scale turbulence and time steps with: given, else the fastest inlet or far field."""
         given = float(self.m['initial'].get('referenceSpeed') or 0)
         if given > 0:
@@ -606,13 +606,35 @@ class Ctx:
             b, r = bvalues(self, p), self.role(p)
             if r == 'velocityInlet':
                 best = max(best, abs(float(b['speed'])) if b['specify'] == 'normal' else mag(b['velocity']))
-            elif r == 'farField':
+            elif r == 'farField' or (include_supersonic_inlets and r == 'supersonicInlet'):
                 best = max(best, mag(b['velocity']))
-            elif r == 'massFlowInlet':
-                pass
-        if self.ph['rotation']:
-            best = max(best, 0.0)
-        return best if best > 0 else 1.0
+        return best if best > 0 else fallback
+
+    def force_reference(self):
+        """Inputs to the force coefficient and a field-specific explanation if undefined."""
+        monitors = self.m['monitors']
+        area = float(monitors['referenceArea'])
+        specified_speed = float(self.m['initial'].get('referenceSpeed') or 0)
+        speed = self.reference_speed(fallback=None, include_supersonic_inlets=True)
+        specified_density = float(monitors.get('referenceDensity') or 0)
+        density = specified_density or self.rho
+        if not math.isfinite(area) or area <= 0:
+            problem = ('monitors.referenceArea', 'Force coefficients require a positive reference area in m².')
+        elif not math.isfinite(density) or density <= 0:
+            density_field = 'monitors.referenceDensity'
+            if not specified_density:
+                if self.vof:
+                    density_field = 'physics.rho1'
+                elif not self.compressible:
+                    density_field = 'physics.rho'
+            problem = (density_field, 'Force coefficients require a positive reference density in kg/m³.')
+        elif not math.isfinite(specified_speed) or specified_speed < 0 or not speed or not math.isfinite(speed):
+            problem = ('initial.referenceSpeed', 'Set a positive reference speed in m/s for force coefficients, or supply an inlet or far-field speed.')
+        elif not 0 < 0.5 * density * speed * speed * area < math.inf:
+            problem = ('monitors.referenceArea', 'The reference density, speed and area give an unrepresentable force scale.')
+        else:
+            problem = None
+        return area, density, speed, problem
 
     def turbulence_values(self, speed=None, intensity=None, ratio=None):
         """k, omega, epsilon, nuTilda, nut for a speed, intensity and viscosity ratio nut/nu."""
@@ -3446,8 +3468,12 @@ def problems(case, model):
     q = ctx.quality.get('maxNonOrtho')
     if q is not None and q > 85:
         add('warning', 'numerics', 'the mesh has non-orthogonality up to %.0f degrees; expect a difficult start (use Robust accuracy first)' % q)
-    if model['monitors']['forcePatches'] and mag(model['monitors']['dragDirection']) == 0:
-        add('error', 'monitors.dragDirection', 'the drag direction has zero length')
+    if model['monitors']['forcePatches']:
+        if mag(model['monitors']['dragDirection']) == 0:
+            add('error', 'monitors.dragDirection', 'the drag direction has zero length')
+        reference_issue = ctx.force_reference()[3]
+        if reference_issue:
+            add('warning', *reference_issue)
     scene_problems(ctx, add)
     return out
 
@@ -3962,10 +3988,13 @@ def form(case, model):
         _field('initial.U', 'Velocity', 'vector', ini['U'], unit='m/s'),
         _field('initial.p', 'Pressure', 'number', ini['p'], unit=pres_unit),
     ] + ([_field('initial.T', 'Temperature', 'number', ini['T'], unit='K', min=0)] if comp else [])
+    speed_help = 'Sets the scale for force coefficients.'
+    if ctx.turbulent:
+        speed_help = 'Sets the scale for force coefficients and the starting turbulence.'
+    initial.append(_field('initial.referenceSpeed', 'Reference speed', 'number', ini['referenceSpeed'], unit='m/s', min=0,
+                          help=speed_help + ' Set 0 to use the fastest starting velocity, inlet velocity or free stream.'))
     if ctx.turbulent:
         initial += [
-            _field('initial.referenceSpeed', 'Reference speed', 'number', ini['referenceSpeed'], unit='m/s', min=0,
-                   help='Scales the starting turbulence. 0 takes the fastest inlet or free stream (now %.4g m/s).' % ctx.reference_speed()),
             _field('initial.intensity', 'Turbulence intensity', 'number', ini['intensity'], unit='-', min=0),
             _field('initial.viscosityRatio', 'Eddy viscosity ratio', 'number', ini['viscosityRatio'], unit='-', min=0),
             _field(None, 'Starts with', 'info', ', '.join('%s = %.3g' % (f, tv[f]) for f in ctx.tfields) or 'no turbulence fields'),
@@ -4101,7 +4130,10 @@ def form(case, model):
             _field('monitors.referenceArea', 'Reference area', 'number', mon['referenceArea'], unit='m2', min=0),
             _field('monitors.referenceLength', 'Reference length', 'number', mon['referenceLength'], unit='m', min=0),
         ]
+    default_density = 'the density of Fluid 1' if ctx.vof else ('the setup reference density' if comp else 'the fluid density')
     monitors += [
+        _field('monitors.referenceDensity', 'Reference density', 'number', mon.get('referenceDensity', 0.0),
+               unit='kg/m3', min=0, help='Sets the density used for force coefficients. Set 0 to use %s (%.4g kg/m³).' % (default_density, ctx.rho)),
         _field('monitors.flowRates', 'Mass flow through inlets and outlets', 'bool', bool(mon['flowRates'])),
         _field('monitors.pressurePatches', 'Average pressure on', 'patches', [n for n in mon.get('pressurePatches', []) if n in [q['name'] for q in ctx.patches]],
                options=[q['name'] for q in ctx.patches], help='Tick patches whose area-averaged pressure is recorded every step (for example an inlet, to follow the pressure drop).'),

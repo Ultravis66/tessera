@@ -887,6 +887,18 @@ def naca_checks(runner, work):
           'TMR section: closes at x/c = 1 (y %.1e), thickness %.5f (TMR: approximately 0.11894), the NACA formula on 0..%.6f' % (NS.tmr_y(1.0), 2 * NS.tmr_y(x).max(), NS.SCALE))
     # every 2D study variant: meshed (one thread), set up without errors, the domain and the far-field conditions as named
     nc = load_case('naca0012_sweep')
+    # A display stride of two would hide half of this native alternating load.
+    force_case = work / 'naca_force_history'
+    force_file = force_case / 'postProcessing/forces/0/forces.dat'
+    force_file.parent.mkdir(parents=True, exist_ok=True)
+    force_file.write_text(''.join(f'{step} ({2 + step % 2} 0 0) (0 0 0)\n' for step in range(3000)))
+    force_model = SETUP.defaults(force_case)
+    force_model['physics']['rho'] = 2
+    force_model['initial']['referenceSpeed'] = 2
+    force_model['monitors'].update(referenceArea=0.5, dragDirection=[1, 0, 0])
+    force_ctx = runner.Ctx(force_case, force_model, '0')
+    check(len(force_ctx.monitor()['forces']['time']) == 3000, 'numerical validation retains all 3000 native force records')
+    check(abs(nc.post(force_ctx)['Cd'] - 1.25) < 1e-12, 'NACA final-window drag includes both alternating load levels')
     for v in [v for v in nc.VARIANTS if v['name'] in {s['name'] for s in nc.STUDY}]:
         res = runner.run_variant(nc, v, str(work), 1, True)
         d = work / 'naca0012_sweep' / v['name']

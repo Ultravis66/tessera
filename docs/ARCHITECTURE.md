@@ -48,6 +48,13 @@ by the original cfMesh functions (`legacyGenerateBoundaryLayers`,
 `legacyOptimiseFinalMesh`, `legacyRefBoundaryLayers`, then renumber and rename only) in
 `cartesianMeshGeneratorLegacyLayers.C`; none of the fork's layer guards run.
 
+`offsetLayers` requires the cut path. The cut computes the layer front from distances to
+the layered walls, clips the Cartesian core to that front, and builds columns from the
+resulting cap faces. A snapped offset implementation would need a separate core builder
+that snaps to a representation of this same front and supplies cap faces with wall-patch
+and feature associations for extrusion. It would have to preserve front transitions at
+sharp edges, patch junctions and narrow gaps.
+
 Construction (reading meshDict and the surface, the octree) is in
 `cartesianMeshGenerator.C`. Quality helpers shared by several stages are in
 `cartesianMeshGeneratorHelpers.H`.

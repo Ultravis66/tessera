@@ -55,6 +55,7 @@ Description
 #include "scopeTimer.H"
 #include "diagnosticLog.H"
 #include "refineBoundaryLayers.H"
+#include "cellEdgeUse.H"
 #include <vector>
 #include <algorithm>
 #include "threadBudget.H"
@@ -2425,6 +2426,8 @@ void refineBoundaryLayers::generateNewCells()
     label nGeneratedBadEdges = 0;
     label nGeneratedMalformedFaces = 0;
 
+    cellEdgeUse<label> edgeUse;
+
     auto auditGeneratedChild =
     [&]
     (
@@ -2436,7 +2439,7 @@ void refineBoundaryLayers::generateNewCells()
     {
         ++nGeneratedChildrenChecked;
 
-        std::map<std::pair<label,label>, label> edgeUse;
+        edgeUse.clear();
 
         bool bad = false;
         label badEdgesThisChild = 0;
@@ -2461,31 +2464,18 @@ void refineBoundaryLayers::generateNewCells()
                 if( a == b )
                     bad = true;
 
-                ++edgeUse
-                [
-                    std::make_pair
-                    (
-                        Foam::min(a,b),
-                        Foam::max(a,b)
-                    )
-                ];
+                edgeUse.add(a, b);
             }
         }
 
-        for
-        (
-            std::map<std::pair<label,label>, label>::const_iterator
-                iter=edgeUse.begin();
-            iter!=edgeUse.end();
-            ++iter
-        )
+        edgeUse.forEach([&](const auto&, const label uses)
         {
-            if( iter->second != 2 )
+            if( uses != 2 )
             {
                 bad = true;
                 ++badEdgesThisChild;
             }
-        }
+        });
 
         if( bad )
         {
@@ -8244,7 +8234,7 @@ void refineBoundaryLayers::generateNewCells()
         {
             const cell& c = cells[cellI];
 
-            std::map<std::pair<label,label>, label> edgeUse;
+            edgeUse.clear();
 
             bool bad = false;
             label badEdgesThisCell = 0;
@@ -8282,24 +8272,11 @@ void refineBoundaryLayers::generateNewCells()
                     if( a == b )
                         bad = true;
 
-                    ++edgeUse
-                    [
-                        std::make_pair
-                        (
-                            Foam::min(a,b),
-                            Foam::max(a,b)
-                        )
-                    ];
+                    edgeUse.add(a, b);
                 }
             }
 
-            for
-            (
-                std::map<std::pair<label,label>, label>::const_iterator
-                    iter=edgeUse.begin();
-                iter!=edgeUse.end();
-                ++iter
-            )
+            edgeUse.forEach([&](const auto& edge, const label uses)
             {
                 // A cell the split leaves whole (type 0) keeps the edges it
                 // had. One that touches itself along an edge (four of its
@@ -8308,27 +8285,27 @@ void refineBoundaryLayers::generateNewCells()
                 // the split; the whole split used to be thrown away for it.
                 if
                 (
-                    iter->second == 4
+                    uses == 4
                  && cellI < label(refType.size())
                  && refType[cellI] == 0
                 )
                 {
                     ++nPinchedBefore;
-                    continue;
+                    return;
                 }
-                if( iter->second != 2 )
+                if( uses != 2 )
                 {
                     bad = true;
                     ++badEdgesThisCell;
                     if( badCellIds.size() < 20 )
                         Info << "REFINE_PRE_RELABEL_BAD_EDGE cell=" << cellI
-                             << " points=(" << iter->first.first << ' '
-                             << iter->first.second << ") uses="
-                             << iter->second << " at "
-                             << mesh_.points()[iter->first.first] << ' '
-                             << mesh_.points()[iter->first.second] << endl;
+                             << " points=(" << edge.first << ' '
+                             << edge.second << ") uses="
+                             << uses << " at "
+                             << mesh_.points()[edge.first] << ' '
+                             << mesh_.points()[edge.second] << endl;
                 }
-            }
+            });
 
             if( bad )
             {
@@ -10886,7 +10863,7 @@ void refineBoundaryLayers::generateNewCells()
         {
             const cell& c = cells[cellI];
 
-            std::map<std::pair<label,label>, label> edgeUse;
+            edgeUse.clear();
 
             bool bad = false;
             label badEdgesThisCell = 0;
@@ -10919,31 +10896,18 @@ void refineBoundaryLayers::generateNewCells()
                     if( a == b )
                         bad = true;
 
-                    ++edgeUse
-                    [
-                        std::make_pair
-                        (
-                            Foam::min(a,b),
-                            Foam::max(a,b)
-                        )
-                    ];
+                    edgeUse.add(a, b);
                 }
             }
 
-            for
-            (
-                std::map<std::pair<label,label>, label>::const_iterator
-                    iter=edgeUse.begin();
-                iter!=edgeUse.end();
-                ++iter
-            )
+            edgeUse.forEach([&](const auto&, const label uses)
             {
-                if( iter->second != 2 )
+                if( uses != 2 )
                 {
                     bad = true;
                     ++badEdgesThisCell;
                 }
-            }
+            });
 
             if( bad )
             {

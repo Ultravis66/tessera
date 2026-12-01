@@ -16,6 +16,16 @@
 // schema-path: settings = /cutCell
 bool cutCellMesher::finalRepair(polyMeshGen& mesh, const dictionary& settings, const dictionary* layerThickness)
 {
+    return finalRepair(mesh, settings, layerThickness, labelList());
+}
+
+
+bool cutCellMesher::finalRepair
+(
+    polyMeshGen& mesh, const dictionary& settings, const dictionary* layerThickness,
+    const labelList& targetedPatches
+)
+{
     if( !settings.lookupOrDefault<bool>("finalRepair", true) ) return false;
     scopeTimer timer_("cutCellMesher::finalRepair");
     // (CFMESH_TIMINGS=1 lists the time of each part)
@@ -155,20 +165,49 @@ bool cutCellMesher::finalRepair(polyMeshGen& mesh, const dictionary& settings, c
     // into it leaves a dent, and a periodic side must stay flat to couple
     {
         const label nPatch = bnd.size();
-        std::vector<vector> sumA(nPatch, vector::zero);
-        std::vector<point> sumC(nPatch, point::zero);
-        std::vector<scalar> area(nPatch, 0), extent(nPatch, 0), resid(nPatch, 0);
+        // Renaming can put the two planar ends of a solid in the same patch.
+        // Their normals cancel when tested together. Test each connected
+        // piece of a targeted patch, then protect it only if every piece
+        // passes the existing plane test. Curved pieces keep repair available.
+        std::vector<label> groupPatch(nPatch), boundaryGroup;
+        std::iota(groupPatch.begin(), groupPatch.end(), 0);
+        for( const label patchI : targetedPatches )
+        {
+            const label start = bnd[patchI].patchStart(), size = bnd[patchI].patchSize();
+            if( size < 2 || !wallPatch[patchI] ) continue;
+            const primitivePatch patch(faceList::subList(faces, size, start), mesh.points());
+            labelList zone;
+            const label nZones = PatchTools::markZones(patch, boolList(patch.nEdges(), false), zone);
+            if( nZones < 2 ) continue;
+            Info<< "Final repair: testing " << nZones << " connected pieces of targeted wall "
+                << bnd[patchI].patchName() << " for planarity" << endl;
+            if( boundaryGroup.empty() )
+                boundaryGroup.assign(nfPatch.begin() + nInt, nfPatch.end());
+            const label firstExtra = groupPatch.size();
+            groupPatch.insert(groupPatch.end(), nZones - 1, patchI);
+            forAll(zone, i)
+                if( zone[i] > 0 )
+                    boundaryGroup[start - nInt + i] = firstExtra + zone[i] - 1;
+        }
+        const label nGroups = groupPatch.size();
+        const auto planeGroup = [&](const label f)
+        {
+            return boundaryGroup.empty() ? nfPatch[f] : boundaryGroup[f - nInt];
+        };
+        std::vector<vector> sumA(nGroups, vector::zero);
+        std::vector<point> sumC(nGroups, point::zero);
+        std::vector<scalar> area(nGroups, 0), extent(nGroups, 0), resid(nGroups, 0);
         for( label f = 0; f < label(nf.size()); ++f )
         {
             if( !nfBoundary[f] ) continue;
-            const label pI = nfPatch[f];
-            if( pI < 0 || pI >= nPatch ) continue;
+            const label pI = planeGroup(f);
+            if( pI < 0 || pI >= nGroups ) continue;
             vector a; point c;
             polyGeometry(nf[f], P, a, c);
             sumA[pI] += a; sumC[pI] += mag(a)*c; area[pI] += mag(a);
         }
         label nFlat = 0;
-        for( label pI = 0; pI < nPatch; ++pI )
+        for( label pI = 0; pI < nGroups; ++pI )
         {
             // (0.99: room for the stray faces allowed below)
             if( area[pI] < VSMALL || mag(sumA[pI]) < 0.99*area[pI] ) { area[pI] = -1; continue; }
@@ -177,8 +216,8 @@ bool cutCellMesher::finalRepair(polyMeshGen& mesh, const dictionary& settings, c
         for( label f = 0; f < label(nf.size()); ++f )
         {
             if( !nfBoundary[f] ) continue;
-            const label pI = nfPatch[f];
-            if( pI < 0 || pI >= nPatch || area[pI] < 0 ) continue;
+            const label pI = planeGroup(f);
+            if( pI < 0 || pI >= nGroups || area[pI] < 0 ) continue;
             for( const label v : nf[f] )
                 extent[pI] = max(extent[pI], mag(P[v] - sumC[pI]));
         }
@@ -190,8 +229,8 @@ bool cutCellMesher::finalRepair(polyMeshGen& mesh, const dictionary& settings, c
         for( label f = 0; f < label(nf.size()); ++f )
         {
             if( !nfBoundary[f] ) continue;
-            const label pI = nfPatch[f];
-            if( pI < 0 || pI >= nPatch || area[pI] < 0 ) continue;
+            const label pI = planeGroup(f);
+            if( pI < 0 || pI >= nGroups || area[pI] < 0 ) continue;
             bool off = false;
             for( const label v : nf[f] )
                 if( mag((P[v] - sumC[pI]) & sumA[pI]) > 1e-4*max(extent[pI], VSMALL) ) { off = true; break; }
@@ -202,9 +241,16 @@ bool cutCellMesher::finalRepair(polyMeshGen& mesh, const dictionary& settings, c
                 resid[pI] += mag(a);
             }
         }
+        std::vector<char> allFlat(nPatch, true);
+        for( label g = 0; g < nGroups; ++g )
+            if( area[g] <= 0 || resid[g] > 0.01*area[g] )
+                allFlat[groupPatch[g]] = false;
         for( label pI = 0; pI < nPatch; ++pI )
-            if( area[pI] > 0 && resid[pI] <= 0.01*area[pI] && wallPatch[pI] )
-            { wallPatch[pI] = 0; ++nFlat; }
+            if( allFlat[pI] && wallPatch[pI] )
+            {
+                wallPatch[pI] = 0;
+                ++nFlat;
+            }
         if( nFlat ) Info<< "Final repair: " << nFlat << " flat patches keep their shape (no cell is absorbed into them)" << endl;
     }
 

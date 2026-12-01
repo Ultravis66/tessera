@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Layer-method matrix: every boundary-layer method, with and without cut cells, on a few hard shapes.
+"""Layer-method matrix: compare the cut-cell settings for each method on a few hard shapes.
 
     tests/layers_matrix/run.py [--build DIR] [--threads 2] [--jobs 1] [--work DIR]
                                [--only shape=naca_te,slot method=offsetLayers cut=on]
@@ -23,8 +23,10 @@
 
 Methods (meshDict boundaryLayers/boundaryLayerArchitecture): legacy, legacyEnhanced, constraintPlanner,
 offsetLayers. Cut cells: off (no cutCell block) or on (cutCell { enabled yes; splitAtPatchJunctions yes;
-cutThinParts yes; recoverSharpEdges yes; }). Shapes: see shapes.py (NACA 0012 slab with a sharp trailing
-edge, a blade tip close under a wall, a slot narrower than the stack, a rotated cube). Each shape asks for
+cutThinParts yes; recoverSharpEdges yes; }). Offset layers always cuts. Its "off" row uses default cut
+options and its "on" row adds the listed options. The report records the core and layer routes observed
+in the log. The shapes are a NACA 0012 slab with a sharp trailing edge, a blade tip close under a wall,
+a slot narrower than the stack, and a rotated cube (see shapes.py). Each shape asks for
 the same layers on all its layered walls: 5 layers, ratio 1.3, first cell at most a fifth of the wall cell
 (stack asked about 1.8 wall cells).
 
@@ -67,6 +69,7 @@ sys.path.insert(0, str(REPO / 'tools' / 'schema'))
 import shapes as S        # noqa: E402
 import geom               # noqa: E402  (shapes put tools/validation on the path)
 from foamdict import dumps  # noqa: E402
+from routing import classify_route  # noqa: E402
 
 METHODS = ['legacy', 'legacyEnhanced', 'constraintPlanner', 'offsetLayers']
 CUTS = ['off', 'on']
@@ -234,6 +237,7 @@ def judge(d, row, asked, prefix):
     status = (d / 'STATUS').read_text().strip() if (d / 'STATUS').exists() else 'NO STATUS'
     log = (d / 'log.cartesianMesh').read_text(errors='replace') if (d / 'log.cartesianMesh').exists() else ''
     row['status'] = status[:300]
+    row.update(classify_route(log))
     word = status.split()[0] if status else 'NO'
     if word in ('TIMEOUT', 'STALLED'):
         outcome = 'STALL'
@@ -346,6 +350,12 @@ def cell(r):
     return txt + ('<br>' + ', '.join(bits) if bits else '')
 
 
+def cut_label(method, cut):
+    if method == 'offsetLayers' and cut == 'off':
+        return 'implicit cut (defaults)'
+    return 'cut ' + cut
+
+
 def report(rows, work, title):
     keys = sorted({(r['shape']) for r in rows}, key=lambda s: (list(S.SHAPES) + ['rotor37']).index(s))
     cols = [(m, c) for m in METHODS for c in CUTS if any(r['method'] == m and r['cut'] == c for r in rows)]
@@ -354,21 +364,27 @@ def report(rows, work, title):
          'worst patch with layers (shown under 95 %); off = wall area with a point farther than 0.2 x asked stack off '
          'the surface; wall area = mesh wall against the surface (shown when over 2 % off); zero-h = layer faces of '
          'zero height (BLCELLGEOM_AUDIT).', '',
-         '| shape | ' + ' | '.join('%s cut %s' % mc for mc in cols) + ' |', '|---|' + '---|' * len(cols)]
+         'Offset layers requires cut cells. Its implicit-cut column omits the cutCell block and uses '
+         'default cut options. The cut-on column adds explicit cut options. A dash in the observed route '
+         'columns means the log has no evidence that the route ran.', '',
+         '| shape | ' + ' | '.join('%s %s' % (m, cut_label(m, c)) for m, c in cols) + ' |',
+         '|---|' + '---|' * len(cols)]
     for s in keys:
         cells = []
         for m, c in cols:
             r = next((x for x in rows if x['shape'] == s and x['method'] == m and x['cut'] == c), None)
             cells.append(cell(r) if r else '')
         L.append('| %s | %s |' % (s, ' | '.join(cells)))
-    L += ['', '| shape | method | cut | outcome | cells | nonOrtho | skew | layers made/asked | first made/asked | '
-              'stack made/asked | coverage % | off area % | spots | off max | wall/surface area | zero-h | mesher s |', '|' + '---|' * 17]
+    L += ['', '| shape | method | cut setting | core observed | layers observed | outcome | '
+              'cells | nonOrtho | skew | layers made/asked | first made/asked | stack made/asked | coverage % | '
+              'off area % | spots | off max | wall/surface area | zero-h | mesher s |', '|' + '---|' * 19]
     for r in rows:
         a = r['asked']
         w = r['layers'].get(r.get('worstPatch')) if r.get('worstPatch') else None
         so = r.get('standoff') or {}
-        L.append('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
-            r['shape'], r['method'], r['cut'], r['detail'] if r['outcome'] != 'REFUSED' else 'REFUSED',
+        L.append('| ' + ' | '.join(str(x) for x in (
+            r['shape'], r['method'], cut_label(r['method'], r['cut']), r.get('coreRoute') or '-',
+            r.get('layerRoute') or '-', r['detail'] if r['outcome'] != 'REFUSED' else 'REFUSED',
             r.get('cells') or '-', '%.1f' % r['maxNonOrtho'] if r.get('maxNonOrtho') is not None else '-',
             '%.2f' % r['maxSkew'] if r.get('maxSkew') is not None else '-',
             '%s/%d' % (w['layers'], a['nLayers']) if w else '-',
@@ -377,7 +393,7 @@ def report(rows, work, title):
             '%.1f' % r['coverageMin'] if 'coverageMin' in r else '-',
             '%.2f' % so['pointAreaPct'] if 'pointAreaPct' in so else '-', so.get('spots', '-'),
             '%.2g' % so['pointMax'] if 'pointMax' in so else '-',
-            '%.3f' % so['wallAreaRatio'] if 'wallAreaRatio' in so else '-', r.get('collapsed', '-'), r.get('meshSeconds', '-')))
+            '%.3f' % so['wallAreaRatio'] if 'wallAreaRatio' in so else '-', r.get('collapsed', '-'), r.get('meshSeconds', '-'))) + ' |')
     n = len(rows)
     tally = {}
     for r in rows:

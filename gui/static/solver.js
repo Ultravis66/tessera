@@ -126,11 +126,18 @@ export function init(ctx) {
     return '<div class="row sfield">' + label + '<input class="grow" type="text" inputmode="decimal" spellcheck="false"' + path + ' value="' + esc(f.value) + '"' + help + '>' + unit + '</div>';
   }
 
+  function savedOutputLabel(st) {
+    if (!st || st.state !== 'NONE') return '';
+    if (Number(st.latest) > 0) return 'saved results';
+    return st.hasLog ? 'solver log available' : '';
+  }
+
   function statusChip(st) {
     if (!st) return '';
     const cls = st.running ? 'run' : (st.state === 'FAILED' ? 'fail' : (st.state === 'FINISHED' || st.state === 'CONVERGED' ? 'ok' : 'muted'));
     const words = { NONE: 'not run yet', RUNNING: 'running', FINISHED: 'finished', CONVERGED: 'converged', FAILED: 'failed', STOPPED: 'stopped' };
-    return '<span class="chip ' + cls + '" title="' + esc(st.text || '') + '">' + esc(words[st.state] || st.state.toLowerCase()) + '</span>';
+    const saved = savedOutputLabel(st);
+    return '<span class="chip ' + cls + '" title="' + esc(saved || st.text || '') + '">' + esc(saved || words[st.state] || st.state.toLowerCase()) + '</span>';
   }
 
   function render() {
@@ -143,7 +150,7 @@ export function init(ctx) {
     const focusKey = active && active.dataset.path ? [active.dataset.path, active.dataset.i || '', active.dataset.member || ''] : null;
 
     const sum = st.summary;
-    const done = st.status && !st.status.running && (st.status.state === 'FINISHED' || st.status.state === 'CONVERGED' || st.status.state === 'STOPPED');
+    const done = st.status && !st.status.running && (Number(st.status.latest) > 0 || ['FINISHED', 'CONVERGED', 'STOPPED'].includes(st.status.state));
     let html = '<div class="row"><b>Simulation setup</b><span class="grow"></span>' + statusChip(st.status) + '</div>';
     if (done) html += '<div class="row buttons"><button class="btn primary" id="solveToResults" title="The run has saved results: look at them (surfaces, plane cuts, iso-surfaces, streamlines)">Look at the results &#8594;</button></div>';
     html += '<p class="small muted">Solver <b>' + esc(sum.solver) + '</b>' + (sum.cells ? ' · ' + Number(sum.cells).toLocaleString() + ' cells' : '')
@@ -459,9 +466,11 @@ export function init(ctx) {
   }
   bar.innerHTML = '<button class="btn ghost on" data-view="boundaries">Boundaries</button><button class="btn ghost" data-view="monitor">Monitor</button>';
   $$('button', bar).forEach((b) => b.onclick = () => setView(b.dataset.view));
-  monitor.innerHTML = '<div class="mon-head"><b>Run monitor</b> <span id="monState" class="small muted"></span><span class="spacer"></span><span id="monStats" class="small muted"></span></div>'
-    + '<div class="mon-grid"><div class="chart" id="monRes"></div><div class="chart" id="monCont"></div><div class="chart" id="monForce"></div><div class="chart" id="monCoef"></div><div class="chart" id="monSpin"></div><div class="chart" id="monBodyF"></div><div class="chart" id="monBodyM"></div><div class="chart" id="monTemp"></div><div class="chart" id="monHeat"></div><div class="chart" id="monFlow"></div><div class="chart" id="monPress"></div><div class="chart" id="monVolume"></div></div>'
+  monitor.innerHTML = '<div class="mon-head"><b>Run monitor</b> <span id="monState" class="small muted"></span><span class="spacer"></span><label id="monForceWindowLabel" class="small" hidden>Force history <select id="monForceWindow"><option value="0">All samples</option><option value="100">Last 100 samples</option></select></label> <span id="monStats" class="small muted"></span></div>'
+    + '<div class="mon-grid"><div class="chart" id="monRes"></div><div class="chart" id="monCont"></div><div class="chart" id="monForce"></div><div class="chart" id="monCoef"></div><div class="chart" id="monDragParts"></div><div class="chart" id="monSpin"></div><div class="chart" id="monBodyF"></div><div class="chart" id="monBodyM"></div><div class="chart" id="monTemp"></div><div class="chart" id="monHeat"></div><div class="chart" id="monFlow"></div><div class="chart" id="monPress"></div><div class="chart" id="monVolume"></div></div>'
     + '<details class="mon-log small" open><summary>Latest solver output</summary><pre id="monLog"></pre></details>';
+
+  $('#monForceWindow').onchange = () => drawMonitor();
 
   function drawMonitor() {
     const d = SV.last;
@@ -470,7 +479,7 @@ export function init(ctx) {
     const steady = SV.state && SV.state.summary && SV.state.sections && SV.state.sections[0].fields.find((f) => f.path === 'physics.time');
     const iterating = steady ? steady.value !== 'transient' : true;
     const xLabel = iterating ? 'iteration' : 'time, s';
-    $('#monState').textContent = (st.running ? 'running' : (st.text || '').toLowerCase()) + (pr.steps ? ' · ' + pr.steps + ' steps' : '') + (pr.clock ? ' · ' + formatNumber(pr.clock) + ' s of computing' : '');
+    $('#monState').textContent = (st.running ? 'running' : (savedOutputLabel(st) || (st.text || '').toLowerCase())) + (pr.steps ? ' · ' + pr.steps + ' steps' : '') + (pr.clock ? ' · ' + formatNumber(pr.clock) + ' s of computing' : '');
     const names = Object.keys(pr.residuals);
     // (the density-based solver's implicit step: its residual norms, each over its largest)
     const implicitRes = 'rhoU' in pr.residuals;
@@ -483,9 +492,23 @@ export function init(ctx) {
     else lineChart($('#monCont'), { title: 'Continuity error', note: 'sum of local errors', log: true, xLabel, series: [{ name: 'continuity', slot: 6, x: pr.time, y: pr.continuity }] });
     const f = d.monitors.forces;
     $('#monForce').hidden = !f; $('#monCoef').hidden = !f;
+    $('#monForceWindowLabel').hidden = !f || f.time.length <= 100;
+    const parts = Object.entries(f?.dragComponents || {});
+    $('#monDragParts').hidden = !parts.length;
     if (f) {
-      lineChart($('#monForce'), { title: 'Force on the chosen walls', note: 'N', xLabel, series: [{ name: 'drag', slot: 0, x: f.time, y: f.drag }, { name: 'lift', slot: 1, x: f.time, y: f.lift }] });
-      lineChart($('#monCoef'), { title: 'Force coefficients', note: 'with U = ' + formatNumber(f.referenceSpeed) + ' m/s', xLabel, series: [{ name: 'Cd', slot: 0, x: f.time, y: f.Cd }, { name: 'Cl', slot: 1, x: f.time, y: f.Cl }] });
+      const count = Number($('#monForceWindow').value);
+      const samples = (values) => count ? values.slice(-count) : values;
+      const time = samples(f.time);
+      const trace = (name, slot, values) => ({ name, slot, x: time, y: samples(values) });
+      lineChart($('#monForce'), { title: 'Force on the chosen walls', note: 'N', xLabel, series: [trace('drag', 0, f.drag), trace('lift', 1, f.lift)] });
+      const reference = 'Current reference U = ' + formatNumber(f.referenceSpeed) + ' m/s, ρ = ' + formatNumber(f.density) + ' kg/m³, A = ' + formatNumber(f.referenceArea) + ' m²';
+      lineChart($('#monCoef'), { title: 'Force coefficients', note: f.referenceIssue ? '' : reference, emptyText: f.referenceIssue, xLabel,
+        series: [trace('Cd', 0, f.Cd), trace('Cl', 1, f.Cl)] });
+      if (parts.length) {
+        const series = parts.map(([name, values], i) => trace(name, i + 1, values));
+        series.unshift(trace('total Cd', 0, f.Cd));
+        lineChart($('#monDragParts'), { title: 'Drag coefficient by contribution', xLabel, series });
+      }
     }
     // a moving body: the force along its own axes and the moment about its centre (they turn with it)
     const ba = d.monitors.bodyAxes;

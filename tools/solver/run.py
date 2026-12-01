@@ -597,7 +597,7 @@ def watch_steady(case, bashrc, window, band_percent, pid, ramp=None, every=5.0):
         if not window:
             continue
         try:
-            mon = monitors(case, model, max_points=10 ** 9)
+            mon = monitors(case, model, max_points=None)
         except Exception:                           # a file half written: next time
             continue
         st = steady_state(mon, window, band_percent, flow_is_result, since)
@@ -899,6 +899,54 @@ def body_axes(case, model, times):
     return None
 
 
+def _wall_heat_records(path):
+    # wallHeatFlux.dat lists every patch separately at the same time.
+    rows = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 6 and not line.startswith('#'):
+                    try:
+                        time_value, heat = float(parts[0]), float(parts[4])
+                    except ValueError:
+                        continue
+                    rows.setdefault(time_value, {})[parts[1]] = heat
+    except OSError:
+        pass
+    return rows.items()
+
+
+def _native_history(files, *, read_rows=_read_dat, record_lengths=None):
+    """Keep the accepted branch of a restarted monitor, including its checkpoint."""
+    # A newer run can resume below the start time of an abandoned restart.
+    # Replay native files in write order; equal timestamps retain the numeric directory order.
+    written = []
+    for file in files:
+        try:
+            written.append((file.stat().st_mtime_ns, file))
+        except FileNotFoundError:
+            continue
+    rows = []
+    seen_folders = set()
+    for _, file in sorted(written, key=lambda item: item[0]):
+        folder = file.parent
+        for row in read_rows(file):
+            if len(row) < 2 or not math.isfinite(row[0]):
+                continue
+            if record_lengths is not None and len(row) not in record_lengths:
+                continue
+            if folder not in seen_folders:
+                restart = float(folder.name)
+                while rows and rows[-1][0] > restart:
+                    rows.pop()
+                seen_folders.add(folder)
+            while rows and rows[-1][0] >= row[0]:
+                rows.pop()
+            rows.append(row)
+    return rows
+
+
 def monitors(case, model, max_points=1500):
     """Forces (total, split into drag and lift, with coefficients) and the mass flow of each open patch."""
     from setup import Ctx, mag, unit
@@ -908,48 +956,57 @@ def monitors(case, model, max_points=1500):
     # the fluid's function objects write to postProcessing/<region> when the fluid is a named region
     pp = Path(case) / 'postProcessing' / ctx.fluid_region if ctx.fluid_region else Path(case) / 'postProcessing'
 
-    def fluid_files(func, name):
-        return _latest_files(pp, func, name, base=True)
+    def fluid_history(func, name, **kwargs):
+        return _native_history(_latest_files(pp, func, name, base=True), **kwargs)
 
-    def thin(rows):
-        stride = max(1, int(math.ceil(len(rows) / float(max_points))))
-        r = rows[::stride]
-        if rows and r[-1] is not rows[-1]:
-            r.append(rows[-1])
-        return r
+    def thin(rows, keep_last=1):
+        if max_points is None or len(rows) <= max_points:
+            return rows
+        if max_points < 1:
+            raise ValueError('max_points must be positive or None')
+        if max_points == 1:
+            return rows[-1:]
+        keep_last = min(keep_last, max_points - 1)
+        prefix_length = len(rows) - keep_last
+        stride = math.ceil(prefix_length / (max_points - keep_last))
+        return rows[:prefix_length:stride] + rows[prefix_length:]
 
-    rows = []
-    for f in fluid_files('forces', 'forces.dat'):
-        rows += _read_dat(f)
+    # Fixed-origin records contain total, pressure/shear, or pressure/shear/porous vectors.
+    rows = fluid_history('forces', 'forces.dat', record_lengths=(7, 13, 19))
     if rows:
-        rows = thin(rows)
+        rows = thin(rows, keep_last=100)
         drag, lift = unit(mon['dragDirection']), unit(mon['liftDirection'], (0.0, 0.0, 1.0))
-        U = ctx.reference_speed()
-        q = 0.5 * ctx.rho * U * U * max(float(mon['referenceArea']), 1e-30)
+        area, density, speed, reference_issue = ctx.force_reference()
+        scale = None if reference_issue else 0.5 * density * speed * speed * area
+        drag_coefficients = {name: [] for name in ('pressure', 'viscous', 'porous')}
         t, fd, fl, cd, cl, fx, fy, fz, mx, my, mz = [], [], [], [], [], [], [], [], [], [], []
         for r in rows:
-            if len(r) < 7:
-                continue
-            # time, then total force (3) and total moment (3) in OpenFOAM 13; older: pressure + viscous
-            if len(r) >= 19:
-                F = [r[1 + i] + r[4 + i] for i in range(3)]
-                M = [r[10 + i] + r[13 + i] for i in range(3)]
-            elif len(r) >= 13:
-                F = [r[1 + i] + r[4 + i] for i in range(3)]
-                M = [r[7 + i] + r[10 + i] for i in range(3)]
-            else:
-                F, M = r[1:4], r[4:7]
+            count = (len(r) - 1) // 6
+            vectors = [r[i:i + 3] for i in range(1, len(r), 3)]
+            force_parts, moment_parts = vectors[:count], vectors[count:]
+            F = [sum(axis) for axis in zip(*force_parts)]
+            M = [sum(axis) for axis in zip(*moment_parts)]
+            for i, series in enumerate(drag_coefficients.values()):
+                value = None
+                if scale and count > 1 and i < count:
+                    value = sum(a * b for a, b in zip(force_parts[i], drag)) / scale
+                series.append(value)
             t.append(r[0])
             d_, l_ = sum(a * b for a, b in zip(F, drag)), sum(a * b for a, b in zip(F, lift))
             fd.append(d_)
             fl.append(l_)
-            cd.append(d_ / q)
-            cl.append(l_ / q)
+            cd.append(d_ / scale if scale else None)
+            cl.append(l_ / scale if scale else None)
             fx.append(F[0]); fy.append(F[1]); fz.append(F[2])
             mx.append(M[0]); my.append(M[1]); mz.append(M[2])
         out['forces'] = {'time': t, 'drag': fd, 'lift': fl, 'Cd': cd, 'Cl': cl, 'Fx': fx, 'Fy': fy, 'Fz': fz,
-                         'Mx': mx, 'My': my, 'Mz': mz, 'referenceSpeed': U, 'density': ctx.rho, 'compressible': ctx.compressible,
-                         'referenceLength': float(mon.get('referenceLength', 1.0))}
+                         'Mx': mx, 'My': my, 'Mz': mz, 'compressible': ctx.compressible,
+                         'referenceSpeed': speed if speed is not None and math.isfinite(speed) else None,
+                         'density': density if math.isfinite(density) else None,
+                         'referenceArea': area if math.isfinite(area) else None,
+                         'referenceIssue': reference_issue[1] if reference_issue else None,
+                         'referenceLength': float(mon.get('referenceLength', 1.0)),
+                         'dragComponents': {k: v for k, v in drag_coefficients.items() if any(x is not None for x in v)}}
         # a moving body: the same force along its own axes, the moment about its centre (or moving axis point)
         try:
             ba = body_axes(case, model, t)
@@ -974,71 +1031,45 @@ def monitors(case, model, max_points=1500):
                 out['bodyAxes'] = dict(rows_b, about=ba['what'],
                                        axes='the body\'s own system' if model['physics'].get('bodyAxes' if ctx.body else 'rotationAxes', 'global') == 'body'
                                        else 'the model\'s axes as they stood at the start')
+    # Incompressible flow and pressure outputs are kinematic. Positive flow leaves the domain.
+    scale = 1.0 if ctx.compressible or ctx.vof else ctx.rho
     for p in ctx.patches:
-        rows = []
-        for f in fluid_files('flow_' + p['name'], 'surfaceFieldValue.dat'):
-            rows += _read_dat(f)
+        rows = thin(fluid_history('flow_' + p['name'], 'surfaceFieldValue.dat'))
         if rows:
-            rows = thin(rows)
-            # incompressible: the flux is a volume flow; times density gives kg/s (two fluids: the mass flux itself).
-            # Positive leaves the domain.
-            scale = 1.0 if ctx.compressible or ctx.vof else ctx.rho
-            out['flows'][p['name']] = {'time': [r[0] for r in rows if len(r) > 1], 'massFlow': [r[1] * scale for r in rows if len(r) > 1]}
+            out['flows'][p['name']] = {'time': [r[0] for r in rows], 'massFlow': [r[1] * scale for r in rows]}
     out['pressures'] = {}
-    scale_p = 1.0 if ctx.compressible or ctx.vof else ctx.rho
     for p in ctx.patches:
-        rows = []
-        for f in fluid_files('pressure_' + p['name'], 'surfaceFieldValue.dat'):
-            rows += _read_dat(f)
+        rows = thin(fluid_history('pressure_' + p['name'], 'surfaceFieldValue.dat'))
         if rows:
-            rows = thin(rows)
-            out['pressures'][p['name']] = {'time': [r[0] for r in rows if len(r) > 1], 'p': [r[1] * scale_p for r in rows if len(r) > 1]}
+            out['pressures'][p['name']] = {'time': [r[0] for r in rows], 'p': [r[1] * scale for r in rows]}
     # conjugate heat transfer: the mean temperature of each solid and of each wall shared with one, and the
     # heat through those walls (positive into the fluid)
     out['temperatures'], out['heat'] = {}, {}
     for r in ctx.regions:
-        rows = []
-        for f in _latest_files(Path(case) / 'postProcessing' / r, 'T_' + r, 'volFieldValue.dat', base=True):
-            rows += _read_dat(f)
+        files = _latest_files(Path(case) / 'postProcessing' / r, 'T_' + r, 'volFieldValue.dat', base=True)
+        rows = thin(_native_history(files))
         if rows:
-            rows = thin(rows)
-            out['temperatures']['solid ' + r] = {'time': [x[0] for x in rows if len(x) > 1], 'T': [x[1] for x in rows if len(x) > 1]}
+            out['temperatures']['solid ' + r] = {'time': [x[0] for x in rows], 'T': [x[1] for x in rows]}
     for q in ctx.patches:
         if not (q['type'].startswith('mapped') or q['type'].startswith('nonConformalMapped')):
             continue
-        rows = []
-        for f in fluid_files('Twall_' + q['name'], 'surfaceFieldValue.dat'):
-            rows += _read_dat(f)
+        rows = thin(fluid_history('Twall_' + q['name'], 'surfaceFieldValue.dat'))
         if rows:
-            rows = thin(rows)
-            out['temperatures']['wall ' + q['name']] = {'time': [x[0] for x in rows if len(x) > 1], 'T': [x[1] for x in rows if len(x) > 1]}
-    # wallHeatFlux.dat: time, patch name, min, max, Q [W], q [W/m2]
+            out['temperatures']['wall ' + q['name']] = {'time': [x[0] for x in rows], 'T': [x[1] for x in rows]}
     per = {}
-    for f in fluid_files('wallHeatFlux', 'wallHeatFlux.dat'):
-        try:
-            with open(f) as fh:
-                for line in fh:
-                    w = line.split()
-                    if len(w) >= 6 and not line.startswith('#'):
-                        try:
-                            per.setdefault(w[1], {})[float(w[0])] = float(w[4])
-                        except ValueError:
-                            pass
-        except OSError:
-            pass
+    for t, patches in fluid_history('wallHeatFlux', 'wallHeatFlux.dat', read_rows=_wall_heat_records):
+        for name, heat in patches.items():
+            per.setdefault(name, []).append((t, heat))
     for name, series in per.items():
-        rows = thin(sorted(series.items()))
+        rows = thin(series)
         out['heat'][name] = {'time': [t for t, _ in rows], 'Q': [v for _, v in rows]}
     if ctx.vof:
         # two fluids: the volume of fluid 1 in the domain (postProcessing/fluidVolume)
-        rows = []
-        for f in fluid_files('fluidVolume', 'volFieldValue.dat'):
-            rows += _read_dat(f)
+        rows = thin(fluid_history('fluidVolume', 'volFieldValue.dat'))
         if rows:
-            rows = thin(rows)
-            v = [r[1] for r in rows if len(r) > 1]
-            out['volume'] = {'fluid': ctx.phase1, 'time': [r[0] for r in rows if len(r) > 1], 'volume': v,
-                             'change': (100.0 * (v[-1] - v[0]) / v[0]) if v and v[0] != 0 else None}
+            v = [r[1] for r in rows]
+            out['volume'] = {'fluid': ctx.phase1, 'time': [r[0] for r in rows], 'volume': v,
+                             'change': (100.0 * (v[-1] - v[0]) / v[0]) if v[0] != 0 else None}
     if out['flows']:
         last = {k: v['massFlow'][-1] for k, v in out['flows'].items() if v['massFlow']}
         inflow = -sum(v for v in last.values() if v < 0)

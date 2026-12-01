@@ -32,7 +32,10 @@ export FOAM_USER_LIBBIN="$B/lib" FOAM_USER_APPBIN="$B/bin"
 export WM_NCOMPPROCS=${WM_NCOMPPROCS:-$(nproc)}
 mkdir -p "$B/lib" "$B/bin" "$B/src"
 echo "$BASHRC" > "$B/openfoam_bashrc"
-rsync -a --delete --exclude lnInclude --exclude 'Make/linux64*' source/ "$B/src/"
+# A reused build tree may contain objects newer than a different checkout's
+# sources. Give changed content the current destination time so wmake sees it.
+# Checksums keep byte-identical sources and their dependent objects untouched.
+rsync -a --checksum --no-times --delete --exclude lnInclude --exclude 'Make/linux64*' source/ "$B/src/"
 # drop objects whose source was deleted
 find "$B/src" -path '*/Make/linux64*' -name '*.o' | while read -r o; do
     base=${o%%/Make/*}; rel=${o#*/Make/linux64*/}; [ -f "$base/${rel%.o}.C" ] || rm -f "$o"

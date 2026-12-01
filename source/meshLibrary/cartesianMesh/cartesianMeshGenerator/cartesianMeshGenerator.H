@@ -78,6 +78,9 @@ class cartesianMeshGenerator
         //- IOdictionary containing information about cell sizes, etc..
         IOdictionary meshDict_;
 
+        //- Physical-height walls in the numbering used by final mesh repair.
+        labelList finalHeightPatches_;
+
 
         //- pointer to the octree
         meshOctree* octreePtr_;

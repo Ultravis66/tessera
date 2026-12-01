@@ -32,6 +32,7 @@ Description
 #include "cartesianMeshGeneratorHelpers.H"
 #include "runSummary.H"
 #include "cutCellMesher.H"
+#include "layerCellRows.H"
 #include "skewnessSmoother.H"
 #include "sharpEdgeFaceSplitter.H"
 #include "decomposeFaces.H"
@@ -48,7 +49,27 @@ namespace Foam
 
 void cartesianMeshGenerator::replaceBoundaries()
 {
-    renameBoundaryPatches rbp(mesh_, meshDict_);
+    // Layer dictionaries refer to the surfaces before renaming. Carry their
+    // actual destinations through the same merge used to write the mesh.
+    DynamicList<label> requested;
+    if( meshDict_.isDict("boundaryLayers") && cutCellMesher::enabled(meshDict_)
+     && !cutCellMesher::offsetLayers(meshDict_) )
+    {
+        const layerCellRows::patchSizing sizing(mesh_, meshDict_.subDict("boundaryLayers"));
+        if( sizing.hasTargets )
+            forAll(sizing.target, p)
+                if( sizing.target[p] > 0 && sizing.splitCount[p] > 1 )
+                    requested.append(p);
+    }
+    labelList oldToNew;
+    renameBoundaryPatches rbp(mesh_, meshDict_, requested.empty() ? nullptr : &oldToNew);
+    finalHeightPatches_.clear();
+    if( !requested.empty() )
+    {
+        boolList selected(mesh_.boundaries().size(), false);
+        for( const label p : requested ) selected[oldToNew[p]] = true;
+        finalHeightPatches_ = findIndices(selected, true);
+    }
 }
 
 void cartesianMeshGenerator::renumberMesh()

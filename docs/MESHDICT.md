@@ -33,6 +33,78 @@ Every setting, with its type, default and help text, is listed in
 Settings marked experimental there are research switches: read their help before
 relying on them.
 
+## Specifying a total boundary-layer thickness
+
+Legacy enhanced and Constraint planner first create one sheet at the wall, then
+split it into layers. With the conventional one-row setting, its depth comes
+from the local cells and the initial sheet can be uneven. With more rows, the
+mesher can push the outside of this sheet deeper and move nearby background
+points to make room. It uses the first-cell cap, growth ratio and layer count
+as a nominal total if a cap is given. Otherwise its local row budget sets the
+growth goal. These conventional settings grow neighbouring hairs together.
+
+For a 3D Legacy enhanced or Constraint planner mesh, set `targetLayerThickness` to
+the desired wall-normal distance from the wall to the outside of the layer stack,
+in metres. This example requests a 2 mm stack on the wing, with an initial cell no
+thicker than 0.1 mm and eight cells through the stack.
+
+```
+boundaryLayers
+{
+    boundaryLayerArchitecture constraintPlanner;
+    nLayers 0;
+    layerCellRows 3;
+    patchBoundaryLayers
+    {
+        wing
+        {
+            nLayers 8;
+            maxFirstLayerThickness 0.0001;
+            targetLayerThickness 0.002;
+        }
+    }
+}
+```
+
+With `layerCellRows` omitted, each targeted part of the wall selects its backing depth from the local mesh and its tapered stack goal. The physical band spans up to 24 local cells. Where neighbouring wall normals turn appreciably over the target depth, its upper limit tapers to 12 local cells. This reduces severe non-orthogonality that a deep stack can introduce on a strongly curved surface. The automatic band retains a backing depth of at least one local cell. The existing quality and clearance checks can shorten the stack. In the example above, the explicit three-row setting fixes the available depth instead.
+
+A target in `boundaryLayers` applies to all layered patches. A patch entry can
+override it, and an explicit zero clears that patch's own physical request. Patch
+patterns follow the same matching rules as `nLayers`. At shared wall points the
+smaller requested stack sets the local limit. A zero override removes that patch's own
+target. Shared rim vertices and adjacent interior cells can still move to accommodate a
+neighbour. At least two requested layers are required. An excluded patch participates
+only if a matching patch entry explicitly requests two or more layers. A patch entry
+that specifies only a target or growth ratio keeps the exclusion.
+
+Where the background cells have room, the mesher adjusts the existing sheet in
+both directions along a local wall normal. Expansion can use up to half of
+`layerCellRows` rows, estimated from local background cell volumes. A fixed
+boundary, an existing edge or gap taper, and local volume and shape checks can
+limit the movement. The final split and mesh repairs can further reduce or
+terminate layers.
+
+With a positive first-cell cap `h`, the nominal growth ratio `r` is derived from
+the target `H` and layer count `N` through `H = h (1 + r + ... + r^(N-1))`.
+For `H <= N h` the nominal cells have equal heights `H/N`. The cap also applies
+at the split. A locally thinned stack may have a smaller first cell, and subsequent
+repair can change the first normal height on the written mesh. Without a first-cell
+cap the split uses `thicknessRatio`.
+
+Where two layered patches share a split edge and either specifies a target, the
+faces need common intermediate vertices. The split fits the edge's actual length
+and the local layer count after limits, using the smaller applicable first-cell
+cap. This includes a conventional neighbour whose target is zero and a cap that
+a patch inherits from the top-level dictionary. If every incident layered patch
+is uncapped, the largest prescribed growth ratio applies on the shared edge.
+A wall excluded from layer splitting contributes neither a cap nor a growth ratio.
+A repair that reduces the first-cell cap still applies afterwards. The same rules
+apply when the two sides reside on different processors.
+
+Omit the target or set it to
+zero on all targeted patches to restore the usual sizing. Offset layers, original Legacy and the 2D
+mesher retain their respective thickness controls.
+
 ## Patch roles: how the mesher knows what a patch is
 
 The mesher never looks at patch names. Geometry-specific handling is keyed on roles you
@@ -73,8 +145,10 @@ All live in the `boundaryLayers` dictionary. Defaults in brackets.
 |---|---|
 | `boundaryLayerArchitecture` [legacyEnhanced] | the layer method: `legacy` (the layer code of original cfMesh, unchanged: fast, no guards, simple geometry only), `legacyEnhanced` ("Legacy enhanced" in the GUI), `constraintPlanner` (plans heights and counts before the cells are created) or `offsetLayers` (below) |
 | `constraintPlanner { maxLayerStep neutralProjectionFloor heightPlanner {...} }` | planner settings |
+| `layerCellRows` [1] | local background rows available to the 3D Legacy enhanced or Constraint planner stack |
+| `targetLayerThickness` [0] | requested total wall-normal depth in metres for those methods. May be set globally or per patch. |
 | `terminationPatches` | patches where layers end (no layers grown, neighbours tapered) |
-| `excludedPatches` | patches that get no boundary layers |
+| `excludedPatches` | skip splitting on these patches unless a matching patch entry explicitly requests two or more layers. A single sheet can remain. |
 | `optimiseLayer`, `optimisationParameters {...}` | smooth layer thickness and normals after generation |
 | `optimiseLayerBuffer` [false] | with `optimiseLayer`, protect a buffer layer during the optimisation. Much better coverage with all layers on Rotor37, at about 24% more cells; skipped safely where the buffer cannot be built. Not used with cut cells |
 | `postBLSnap` [false], `postBLSnapTolerance` | re-project drifted wall points onto the surface before the layers are split |
@@ -85,7 +159,7 @@ All live in the `boundaryLayers` dictionary. Defaults in brackets.
 | `useHardBLBLCapCells`, `useHardBLBLCapVertexInsertion`, `useHardBLBLReducedCells` (experimental) | cap cells at hard layer/layer junctions |
 | `preRefBLAutoRepair`, `postOptimizerReprojPasses`, `postOptimizerReprojStepFraction`, `periodicNeutralTaperFloor`, other `cfmitch*` (experimental) | repair and taper switches kept from the research branch |
 
-## Offset layers (third layer method)
+## Offset layers
 
 ```
 boundaryLayers
@@ -99,7 +173,7 @@ boundaryLayers
 }
 ```
 
-The other two methods insert one layer of cells at the wall and split it, so the total
+The wall-insertion methods insert one layer of cells at the wall and split it, so the total
 layer thickness is about half a wall cell. This method builds the layers from a cut-cell
 mesh instead. The cells are cut where the distance to a layered wall equals the layer
 thickness, and every cut face is extruded back to its nearest wall points and split.
@@ -122,8 +196,8 @@ What it needs (clean geometry):
   fail (propeller at 4x cell size).
 * `maxFirstLayerThickness` for every layered patch, and the same `nLayers` and
   `thicknessRatio` on all of them.
-* It needs no `cutCell` block; the cut-cell repair and its settings apply. Keep the
-  quality loop on.
+* Offset layers always uses cut cells, including with `cutCell/enabled false` or no
+  `cutCell` block. Other cut-cell settings can still tune the cut. Keep the quality loop on.
 
 What it cannot do yet:
 
@@ -171,6 +245,10 @@ cells, moves free points, splits a pyramid off behind a small wall face and, las
 absorbs a small wall cell into the wall. Every change is scored with checkMesh's own
 formulas. With boundary layers the repair runs again after the layers and after each
 quality pass.
+
+`legacyEnhanced` and `constraintPlanner` use snapped cells when `cutCell/enabled` is false
+or omitted, and cut cells when it is true. `legacy` supports only snapped cells.
+`offsetLayers` always uses cut cells at the outer edge of the layers.
 
 Run cut cells with the quality loop on (the default): two kinds of cell are not cured
 by the repair alone and need the loop's local refinement. Serial and OpenMP only (no

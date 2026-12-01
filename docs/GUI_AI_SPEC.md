@@ -53,9 +53,10 @@ about 75 are documented in docs/MESHDICT.md).
   path: /boundaryLayers
   type: enum
   values:
-    classicCfMesh:     {label: Original cfMesh, help: Stock cfMesh layer generation.}
+    legacy:            {label: Legacy, help: Original cfMesh layer generation with snapped cells.}
     legacyEnhanced:    {label: Legacy enhanced, help: The original cfMesh generator, made robust (default).}
     constraintPlanner: {label: Constraint planner, help: Plans layer heights from geometric constraints before growing.}
+    offsetLayers:      {label: Offset layers, help: Clips the core at the layer front and builds columns back to the wall. Requires cut cells.}
   default: legacyEnhanced
   tier: basic
   tab: Boundary layers

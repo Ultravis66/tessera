@@ -40,7 +40,7 @@ namespace Foam
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
-void renameBoundaryPatches::calculateNewBoundary()
+void renameBoundaryPatches::calculateNewBoundary(labelList* oldToNew)
 {
     Info << "Renaming boundary patches" << endl;
 
@@ -245,6 +245,12 @@ void renameBoundaryPatches::calculateNewBoundary()
         meshModifier.boundariesAccess()[patchI].patchType() =
             newPatchTypes[patchI];
 
+    if( oldToNew )
+    {
+        forAll(patchToNew, p)
+            (*oldToNew)[p] = patchToNew[p] >= 0 ? patchToNew[p] : newPatchI - 1;
+    }
+
     Info << "Finished renaming boundary patches" << endl;
 }
 
@@ -256,11 +262,25 @@ renameBoundaryPatches::renameBoundaryPatches
     const IOdictionary& meshDict
 )
 :
+    renameBoundaryPatches(mesh, meshDict, nullptr)
+{}
+
+
+renameBoundaryPatches::renameBoundaryPatches
+(
+    polyMeshGen& mesh, const IOdictionary& meshDict, labelList* oldToNew
+)
+:
     mesh_(mesh),
     meshDict_(meshDict)
 {
+    if( oldToNew )
+    {
+        oldToNew->setSize(mesh.boundaries().size());
+        forAll(*oldToNew, p) (*oldToNew)[p] = p;
+    }
     if( meshDict.found("renameBoundary") )
-        calculateNewBoundary();
+        calculateNewBoundary(oldToNew);
 }
 
 // * * * * * * * * * * * * * * * * Destructor  * * * * * * * * * * * * * * * //

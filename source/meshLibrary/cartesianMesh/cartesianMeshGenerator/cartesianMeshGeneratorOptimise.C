@@ -894,7 +894,7 @@ void cartesianMeshGenerator::optimiseFinalMesh()
                 const scalar maxSkewS1Before =
                     skewS1Before.size() > 0 ? max(skewS1Before) : scalar(0.0);
 
-                const pointField pointsBefore(mesh_.points());
+                const pointField pointsBefore = mesh_.points().snapshot();
                 optimizer.optimizeLowQualityFaces(3);
 
                 labelHashSet badStage1;
@@ -1144,7 +1144,7 @@ void cartesianMeshGenerator::optimiseFinalMesh()
         const scalar maxSkewBefore =
             skewBefore.size() > 0 ? max(skewBefore) : scalar(0.0);
 
-        const pointField pointsBefore(mesh_.points());
+        const pointField pointsBefore = mesh_.points().snapshot();
 
         const label dirtyRecoverableMaxNegVol = 0;
 
@@ -1325,7 +1325,7 @@ void cartesianMeshGenerator::meshOptimisationStep()
             polyMeshGenChecks::checkFacePyramids(mesh_, false, -SMALL, &meshOptBadBefore);
             labelHashSet meshOptNegBefore;
             polyMeshGenChecks::checkCellVolumes(mesh_, false, &meshOptNegBefore);
-            const pointField meshOptPointsBefore(mesh_.points());
+            const pointField meshOptPointsBefore = mesh_.points().snapshot();
 
             Info << "MESHOPTDIAG before: badPyramids="
                  << meshOptBadBefore.size()

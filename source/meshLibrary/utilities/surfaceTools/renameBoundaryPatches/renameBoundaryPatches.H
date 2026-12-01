@@ -60,7 +60,7 @@ class renameBoundaryPatches
 
     // Private member functions
         //- calculate new boundary and replace the existing one
-        void calculateNewBoundary();
+        void calculateNewBoundary(labelList* oldToNew);
 
         //- Disallow default bitwise copy construct
         renameBoundaryPatches(const renameBoundaryPatches&);
@@ -78,6 +78,9 @@ public:
             polyMeshGen& mesh,
             const IOdictionary& meshDict
         );
+
+        //- Also return the destination patch index for each original patch.
+        renameBoundaryPatches(polyMeshGen&, const IOdictionary&, labelList* oldToNew);
 
     // Destructor
 
