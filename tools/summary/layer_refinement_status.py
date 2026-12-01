@@ -9,6 +9,7 @@ import re
 
 PASS_SCORE = re.compile(r'^Quality pass (\d+):')
 KEPT_PASS = re.compile(r'^Quality loop: kept pass (\d+)\b')
+LOCAL_SELECTION = re.compile(r'^Local layer repair: selected (\d+) of (\d+) requested wall faces\b')
 SUFFIXES = {'no-layers': '-NO-LAYERS', 'unsplit': '-LAYERS-UNSPLIT'}
 
 
@@ -16,6 +17,8 @@ def classify_refinement(text):
     """Use the score line ending each generation to bind events to its pass."""
     current = 'not-attempted'
     passes = {}
+    selection = None
+    selections = {}
     kept = None
     kept_without_layers = False
     completed_without_layers = False
@@ -23,6 +26,8 @@ def classify_refinement(text):
         line = line.strip()
         if match := PASS_SCORE.match(line):
             passes[int(match[1])] = current
+            selections[int(match[1])] = selection
+            selection = None
             current = 'not-attempted'
             continue
         if match := KEPT_PASS.match(line):
@@ -32,14 +37,21 @@ def classify_refinement(text):
             kept_without_layers = True
         elif 'completed WITHOUT boundary layers' in line:
             completed_without_layers = True
+        elif match := LOCAL_SELECTION.match(line):
+            selection = {'selectedWallFaces': int(match[1]), 'requestedWallFaces': int(match[2])}
         elif line.startswith('Starting refining boundary layers') and current == 'not-attempted':
             current = 'unsplit'
         elif line.startswith('Finished refining boundary layers'):
             current = 'completed'
+        elif line.startswith('Local layer repair rejected at final quality gate:'):
+            selection = None
+            current = 'not-attempted'
+            completed_without_layers = False
         elif 'INITIAL REFBL ROLLBACK:' in line:
             # A successful attempt can be followed by retries. The explicit
             # rollback is the point at which the macro layer is restored.
             current = 'unsplit'
+            selection = None
 
     if kept is not None:
         scope = 'kept-pass'
@@ -50,7 +62,11 @@ def classify_refinement(text):
     else:
         scope = 'single-generation'
         state = 'no-layers' if completed_without_layers else current
-    return {'scope': scope, 'keptPass': kept, 'state': state, 'statusSuffix': SUFFIXES.get(state, '')}
+    result = {'scope': scope, 'keptPass': kept, 'state': state, 'statusSuffix': SUFFIXES.get(state, '')}
+    selected = selections.get(kept) if kept is not None else selection
+    if state == 'completed' and selected and selected['selectedWallFaces'] > 0:
+        result['localRepair'] = selected
+    return result
 
 
 def main():

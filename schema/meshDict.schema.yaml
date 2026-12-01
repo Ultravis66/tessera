@@ -16,7 +16,7 @@
   help: One sub-dictionary per source with a type (box or plane) and its parameters.
   readAt:
   - source/meshLibrary/cartesian2DMesh/cartesian2DMeshGenerator/cartesian2DMeshGenerator.C:451
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:656
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:669
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorLegacyLayers.C:129
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorSurface.C:435
   - source/meshLibrary/tetMesh/tetMeshGenerator/tetMeshGenerator.C:182
@@ -90,10 +90,12 @@
   - source/meshLibrary/cartesian2DMesh/cartesian2DMeshGenerator/cartesian2DMeshGenerator.C:195
   - source/meshLibrary/cartesian2DMesh/cartesian2DMeshGenerator/cartesian2DMeshGenerator.C:289
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:133
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:420
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:422
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:497
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:499
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:292
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:293
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:433
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:435
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:510
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:512
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:55
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:58
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:399
@@ -128,14 +130,16 @@
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:119
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:214
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:216
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2488
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2491
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2508
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2511
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:555
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:557
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:67
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:71
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:9235
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:9236
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:917
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:918
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:9255
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:9256
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorSurface.C:270
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorSurface.C:272
   - source/meshLibrary/tetMesh/tetMeshGenerator/tetMeshGenerator.C:118
@@ -151,8 +155,8 @@
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:385
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:411
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:413
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:503
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:505
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:511
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:513
   - source/meshLibrary/utilities/boundaryLayers/triangulateNonPlanarBaseFaces/triangulateNonPlanarBaseFaces.C:84
   - source/meshLibrary/utilities/boundaryLayers/triangulateNonPlanarBaseFaces/triangulateNonPlanarBaseFaces.C:86
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:130
@@ -312,8 +316,8 @@
   help: For dirty CAD exports with near-coincident points. Leaves a clean STL unchanged (Rotor37
     2026-11-19).
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:332
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:335
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:345
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:348
 - key: keepCellsIntersectingBoundary
   path: /
   type: bool
@@ -398,8 +402,8 @@
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:365
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:366
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:378
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:379
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:125
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:659
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:64
@@ -447,8 +451,8 @@
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:363
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:364
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:376
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:377
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeAutomaticRefinement/meshOctreeAutomaticRefinement.C:124
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeAutomaticRefinement/meshOctreeAutomaticRefinement.C:127
 - key: moveStrandedEdgeVertices
@@ -476,7 +480,7 @@
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:297
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:310
 - key: nonManifoldMeshing
   path: /
   type: bool
@@ -515,8 +519,8 @@
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:290
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:292
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:303
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:305
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorAdjustOctreeToSurface.C:209
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorAdjustOctreeToSurface.C:218
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorAdjustOctreeToSurface.C:220
@@ -626,7 +630,7 @@
     '
   readAt:
   - source/meshLibrary/cartesian2DMesh/cartesian2DMeshGenerator/cartesian2DMeshGenerator.C:408
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:301
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:314
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:867
   - source/meshLibrary/tetMesh/tetMeshGenerator/tetMeshGenerator.C:330
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:388
@@ -658,7 +662,7 @@
   help: Off, the log holds progress, summaries and warnings; on, a coarse Rotor37 log grows
     to about 70,000 lines. The mesh is the same either way.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:296
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:309
 - key: centre
   path: /anisotropicSources/<name>
   type: vector
@@ -944,8 +948,8 @@
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:118
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:120
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:509
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:512
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:517
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:520
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:132
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:77
 - key: cappedFirstLayerGrowth
@@ -980,8 +984,8 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:632
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:639
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:640
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:647
 - key: cfmitchV10KCrossPatchLayerSync
   path: /boundaryLayers
   type: bool
@@ -994,8 +998,8 @@
   cons: Part of the Rotor37 switch set; do not change it alone on that case.
   typical: On in the Rotor37 set.
   readAt:
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:598
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:605
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:606
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:613
 - key: cfmitchV11BProbeNormalRejected
   path: /boundaryLayers
   type: bool
@@ -1040,8 +1044,8 @@
     and max skewness 3.49; 1548 face-tet failures instead of 1577). Turned on automatically
     by cfmitchV52bApplyFrontCaps.
   readAt:
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:553
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:560
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:561
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:568
 - key: cfmitchV52bApplyFrontCaps
   path: /boundaryLayers
   type: bool
@@ -1054,8 +1058,8 @@
   cons: Off in the Rotor37 set (the census runs there, the caps do not). Untested elsewhere.
   typical: Off.
   readAt:
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:565
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:572
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:573
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:580
 - key: cfmitchV57QuadFanEscape
   path: /boundaryLayers
   type: bool
@@ -1068,8 +1072,8 @@
     validation cases.
   typical: Off.
   readAt:
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:583
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:590
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:591
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:598
 - key: cfmitchV8NeutralSeamBackoff
   path: /boundaryLayers
   type: bool
@@ -1169,8 +1173,8 @@
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:971
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:974
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:520
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:523
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:528
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:531
 - key: contactLineSmootherIterations
   path: /boundaryLayers
   type: label
@@ -1267,8 +1271,8 @@
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:270
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:436
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:438
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:659
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:661
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:667
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:669
 - key: followConcaveEdges
   path: /boundaryLayers
   label: Follow sharp concave edges
@@ -1410,8 +1414,8 @@
     points before anything more drastic.
   cons: Not in the Rotor37 set; untested on the validation cases.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2495
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2506
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2515
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2526
 - key: heightFirstRing1Scale
   path: /boundaryLayers
   type: scalar
@@ -1421,8 +1425,8 @@
   summary: Height scale in ring 1 around failing points.
   use: With heightFirstQualityRepair - the height scale one ring of points out.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2534
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2543
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2554
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2563
 - key: heightFirstRing2Scale
   path: /boundaryLayers
   type: scalar
@@ -1432,8 +1436,8 @@
   summary: Height scale in ring 2 around failing points.
   use: With heightFirstQualityRepair - the height scale two rings out.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2552
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2561
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2572
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2581
 - key: heightFirstSeedScale
   path: /boundaryLayers
   type: scalar
@@ -1443,8 +1447,8 @@
   summary: Height scale at the failing points.
   use: With heightFirstQualityRepair - the height scale at the failing points themselves.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2516
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2525
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2536
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:2545
 - key: joinFailedColumns
   path: /boundaryLayers
   label: Join failed columns to a neighbour
@@ -1755,6 +1759,26 @@
   readAt:
   - source/meshLibrary/utilities/boundaryLayers/boundaryLayers/boundaryLayers.C:989
   - source/meshLibrary/utilities/boundaryLayers/boundaryLayers/boundaryLayers.C:991
+- key: localLayerRepair
+  path: /boundaryLayers
+  label: Recover layers on eligible wall columns
+  type: bool
+  default: false
+  tier: advanced
+  tab: Boundary layers
+  summary: Retry a rejected sheet split on conforming prism columns.
+  help: 'In the 3D Cartesian sheet methods, retry a rejected split from the original sheet.
+    The retry uses the planned layer coordinates on eligible single-direction prisms. Unsplit
+    neighbours share the same subdivided interface. Multi-wall junctions can retain one cell.
+    If the recovered mesh has validity errors or reaches the lower of 4 and the configured
+    maximum acceptable skewness, the mesher rebuilds the same pass with ordinary recovery.
+    Inspect measured layer coverage and the final mesh quality. Offset layers use a separate
+    extrusion method. This option applies to a single meshing process, including threaded
+    runs.
+
+    '
+  readBy: cartesianMeshGenerator::refBoundaryLayers reads the switch on the restored sheet
+  readAt: []
 - key: maxFirstLayerThickness
   path: /boundaryLayers
   type: scalar
@@ -1790,8 +1814,8 @@
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:230
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:427
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:430
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:626
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:629
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:634
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:637
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:158
 - key: maxGapFraction
   path: /boundaryLayers
@@ -1903,8 +1927,8 @@
     '
   readAt:
   - source/meshLibrary/cartesian2DMesh/cartesian2DMeshGenerator/cartesian2DMeshGenerator.C:199
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:438
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:440
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:451
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:453
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:188
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:189
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:1950
@@ -1917,8 +1941,8 @@
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:228
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:416
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:418
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:615
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:617
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:623
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:625
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:156
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:156
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:158
@@ -2034,10 +2058,10 @@
   readAt:
   - source/meshLibrary/cartesian2DMesh/cartesian2DMeshGenerator/cartesian2DMeshGenerator.C:197
   - source/meshLibrary/cartesian2DMesh/cartesian2DMeshGenerator/cartesian2DMeshGenerator.C:198
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:423
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:425
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:446
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:449
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:436
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:438
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:459
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:462
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:190
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:192
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:898
@@ -2056,8 +2080,8 @@
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:238
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:449
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:452
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:672
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:675
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:680
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:683
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:173
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:175
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:163
@@ -2242,8 +2266,8 @@
     where they reach them.
   typical: The inlet and outlet patches of a rotor passage; empty otherwise.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:500
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:502
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:513
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:515
   - source/meshLibrary/utilities/boundaryLayers/boundaryLayers/boundaryLayers.C:1042
   - source/meshLibrary/utilities/boundaryLayers/boundaryLayers/boundaryLayers.C:1043
 - key: thicknessRatio
@@ -2275,8 +2299,8 @@
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:229
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:421
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:424
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:620
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:623
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:628
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:631
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:157
 - key: tripleJunctionFaceRingExclusion
   path: /boundaryLayers
@@ -2452,8 +2476,8 @@
     to the next, so the count falls in steps towards a junction instead of all at once.
   typical: 2 (Rotor 37).
   readAt:
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:525
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:530
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:533
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:538
 - key: neutralProjectionFloor
   path: /boundaryLayers/constraintPlanner
   type: scalar
@@ -2655,8 +2679,8 @@
   readAt:
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:490
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:493
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:713
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:716
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:721
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:724
 - key: maxFirstLayerThickness
   path: /boundaryLayers/patchBoundaryLayers/<name>
   type: scalar
@@ -2673,8 +2697,8 @@
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:254
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:477
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:482
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:700
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:705
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:708
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:713
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:181
 - key: nLayers
   path: /boundaryLayers/patchBoundaryLayers/<name>
@@ -2688,10 +2712,10 @@
   typical: 3 to 5 for wall functions; 8 with Offset layers and wall functions; 20 or more
     to resolve the wall.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:431
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:432
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:454
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:455
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:444
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:445
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:467
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:468
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:200
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:201
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:1942
@@ -2701,8 +2725,8 @@
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:251
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:464
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:467
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:687
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:690
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:695
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:698
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:179
 - key: targetLayerThickness
   path: /boundaryLayers/patchBoundaryLayers/<name>
@@ -2736,8 +2760,8 @@
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:253
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:471
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:474
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:694
-  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:697
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:702
+  - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:705
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:180
 - key: blade
   path: /boundaryLayers/patchRoles
@@ -3585,8 +3609,8 @@
   typical: Off.
   help: The other settings of this group do nothing while this is off.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:337
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:338
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:350
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:351
 - key: autoScaleWithCellSize
   path: /geometryPreprocessing
   type: bool
@@ -3596,8 +3620,8 @@
   use: Limit the weld tolerance to a fraction of minCellSize, so cleaning can never remove
     something a cell could resolve.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:348
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:349
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:361
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:362
 - key: minFeatureToCellRatio
   path: /geometryPreprocessing
   type: scalar
@@ -3606,8 +3630,8 @@
   summary: Feature size, relative to minCellSize, used by autoScaleWithCellSize.
   use: The fraction used by autoScaleWithCellSize.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:351
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:352
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:364
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:365
 - key: reportOnly
   path: /geometryPreprocessing
   type: bool
@@ -3616,8 +3640,8 @@
   summary: Only report what would be changed.
   use: See what the cleaning would change without changing anything.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:342
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:343
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:355
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:356
 - key: selectiveWeld
   path: /geometryPreprocessing
   type: bool
@@ -3626,8 +3650,8 @@
   summary: Weld only where it does not merge distinct features.
   use: Weld only where that does not join two distinct features.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:404
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:405
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:417
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:418
 - key: weldNearPoints
   path: /geometryPreprocessing
   type: bool
@@ -3636,8 +3660,8 @@
   summary: Merge surface points closer than weldTolerance.
   use: With the cleaning on - merge surface points closer than weldTolerance.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:345
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:346
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:358
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:359
 - key: weldTolerance
   path: /geometryPreprocessing
   type: scalar
@@ -3649,8 +3673,8 @@
   cons: Too large a value merges real small features.
   typical: Well below the smallest cell size.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:357
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:358
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:370
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:371
 - key: writeDiagnostics
   path: /geometryPreprocessing
   type: bool
@@ -3661,8 +3685,8 @@
   help: The mesher only prints "VTK output not yet implemented". Use reportOnly to see what
     the preprocessing finds.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:354
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:355
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:367
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:368
 - key: additionalRefinementLevels
   path: /localRefinement/<name>
   type: label

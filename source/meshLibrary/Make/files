@@ -279,6 +279,7 @@ $(bndLayers)/layerCellRows/layerCellRows.C
 
 $(refineBoundaryLayers)/refineBoundaryLayers.C
 $(refineBoundaryLayers)/refineBoundaryLayersFunctions.C
+$(refineBoundaryLayers)/refineBoundaryLayersLocal.C
 $(refineBoundaryLayers)/refineBoundaryLayersFaces.C
 $(refineBoundaryLayers)/refineBoundaryLayersCells.C
 

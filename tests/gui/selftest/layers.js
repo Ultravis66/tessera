@@ -30,6 +30,13 @@ export async function run(ctx) {
 
     // a higher ratio: thinner first layer, same stack
     const row = (title) => t.all('.setting', tab).find((d) => d.querySelector('.lbl') && d.querySelector('.lbl').title === title);
+    const repair = row('boundaryLayers / localLayerRepair')?.querySelector('select');
+    if (t.check(repair && bl.contains(repair), 'local layer recovery is available in Boundary layers')) {
+      t.change(repair, 'true');
+      t.check(S.edits['boundaryLayers/localLayerRepair'] === true, 'enabling recovery sets the case option');
+      t.change(repair, '');
+      t.check(!('boundaryLayers/localLayerRepair' in S.edits), 'returning to the default clears the edit');
+    }
     const ratio = t.one('.setup input[data-layer=thicknessRatio]');
     if (!t.check(!!ratio, 'the ratio setting is there (step 3 of Setup)')) return;
     t.change(ratio, '1.5');

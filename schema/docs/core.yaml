@@ -437,6 +437,23 @@
     The mesher moves nearby points by less with distance and checks the affected cells.
     Taper, fixed boundaries and quality backoff can reduce the realized height. Original
     Legacy, Offset layers and the 2D mesher have their own sizing.
+"/boundaryLayers localLayerRepair":
+  type: bool
+  tier: advanced
+  tab: Boundary layers
+  default: false
+  label: Recover layers on eligible wall columns
+  readBy: cartesianMeshGenerator::refBoundaryLayers reads the switch on the restored sheet
+  summary: Retry a rejected sheet split on conforming prism columns.
+  help: >
+    In the 3D Cartesian sheet methods, retry a rejected split from the original sheet.
+    The retry uses the planned layer coordinates on eligible single-direction prisms.
+    Unsplit neighbours share the same subdivided interface. Multi-wall junctions can
+    retain one cell. If the recovered mesh has validity errors or reaches the lower
+    of 4 and the configured maximum acceptable skewness, the mesher rebuilds the
+    same pass with ordinary recovery. Inspect measured layer coverage and the final mesh quality.
+    Offset layers use a separate extrusion method. This option applies to a single
+    meshing process, including threaded runs.
 "/boundaryLayers targetLayerThickness":
   type: scalar
   units: m

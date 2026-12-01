@@ -24,6 +24,14 @@ export async function run({ S }, { onRunStatus }) {
     t.change(after, !old); t.check(t.one('#wallAfter').checked !== old, 'automatic inspection can be selected before meshing');
     t.change(after, old);
     tab('quality'); t.check(!shown(), 'switching to Quality releases the setup overlay');
+    const selection = S.caseInfo.summary?.boundaryLayerRefinement?.localRepair;
+    const notice = t.one('#localLayerRecovery');
+    if (selection) {
+      t.check(notice && [selection.selectedWallFaces, selection.requestedWallFaces].every(
+        n => notice.textContent.includes(n.toLocaleString())), 'Quality identifies the recovered selection on the written mesh');
+    } else {
+      t.check(!notice, 'a mesh without retained local recovery has no recovery notice');
+    }
     t.click('#wallShow');
     await t.until(() => shown() && t.one('#wallSummary').textContent.includes('sampled distance'), 'measured CAD comparison');
     t.check(t.one('#wallLegendTitle').textContent.includes(t.one('#wallPatch').value), 'legend names the measured patch');

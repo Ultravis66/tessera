@@ -555,7 +555,7 @@ refLayers.setNeutralLayerScaleAtMeshPoint
         if( meshDict_.isDict("boundaryLayers") )
         {
             const dictionary& bndLAR = meshDict_.subDict("boundaryLayers");
-            if( bndLAR.found("preRefBLAutoRepair") )
+            if( !blSplitLocal_ && bndLAR.found("preRefBLAutoRepair") )
                 doAutoRepair =
                     bool(Switch(bndLAR.lookup("preRefBLAutoRepair")));
         }
@@ -735,7 +735,7 @@ refLayers.setNeutralLayerScaleAtMeshPoint
         if( blSplitKeepWhole_.size() )
             refLayers.setQualityMaxLayersAtFaces(blSplitKeepWhole_);
 
-        refLayers.refineLayers();
+        refLayers.refineLayers(blSplitLocal_);
 
         const bool initialRefinementValid =
             refLayers.refinementValid();
@@ -743,6 +743,7 @@ refLayers.setNeutralLayerScaleAtMeshPoint
         const bool initialRefinementCompleted =
             refLayers.refinementCompleted();
 
+        recoveredLocalLayers_ = blSplitLocal_ && initialRefinementValid && initialRefinementCompleted;
         if( !initialRefinementValid )
         {
             Info
@@ -909,6 +910,25 @@ refLayers.setNeutralLayerScaleAtMeshPoint
 
             nPointsBeforeBL_ = mesh_.points().size();
             blPoints_.clear();
+
+            if
+            (
+                !blSplitLocal_ && !Pstream::parRun()
+             && meshDict_.isDict("boundaryLayers")
+             && meshDict_.subDict("boundaryLayers").lookupOrDefault<Switch>
+                ("localLayerRepair", false)
+            )
+            {
+                // Replan on the restored sheet. No shared-face or child labels
+                // from the abandoned split are meaningful in this transaction.
+                mesh_.clearAddressingData();
+                blSplitLocal_ = true;
+                blSplitKeepWhole_.clear();
+                blSplitNoMore_ = true;
+                Info<< "Local layer repair: retrying eligible prism columns" << endl;
+                refBoundaryLayers();
+                return;
+            }
 
             Info
                 << "CFMITCH V3.6 INITIAL REFBL ROLLBACK:"
@@ -9251,6 +9271,7 @@ void cartesianMeshGenerator::boundaryLayerRefinementStep()
                 blSplitHadValid_ = false;
                 blSplitNoMore_ = false;
                 blSplitPlain_ = false;
+                blSplitLocal_ = false;
                 refBoundaryLayers();
 
 

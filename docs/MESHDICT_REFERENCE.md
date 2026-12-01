@@ -1,7 +1,7 @@
 # meshDict settings reference
 
 Generated from `schema/meshDict.schema.yaml` by `tools/schema/make_reference.py`;
-do not edit by hand. 231 settings. `<name>` stands for a patch or object name.
+do not edit by hand. 232 settings. `<name>` stands for a patch or object name.
 For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 
 ## Geometry
@@ -121,6 +121,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/knifeEdgeThickness` | scalar |  | 0 | *(experimental)* Offset layers only - thin the layers towards every sharp convex edge, down to this many cell sizes at the edge (0 - only where knifeEdgeThinFrom says so). |
 | `boundaryLayers/knifeEdgeThinFrom` | scalar |  | 2 | Offset layers only - where the layers are more than this many cells thick at a sharp convex edge they thin to one cell at the edge (0 - never). |
 | `boundaryLayers/layerCellRows` | label |  | 1 | Local background-cell rows available for wall-normal stack adjustment in 3D Legacy enhanced and Constraint planner. |
+| `boundaryLayers/localLayerRepair` | bool |  | False | Retry a rejected sheet split on conforming prism columns. |
 | `boundaryLayers/maxFirstLayerThickness` | scalar | m |  | Upper limit on the first cell at the split. Offset layers uses it as the nominal first height. |
 | `boundaryLayers/maxGapFraction` | scalar |  | 0.3333 | Offset layers only - the largest share of a gap between two facing walls that the layers of each wall may take. |
 | `boundaryLayers/maxLayerSkewAngle` | scalar |  | 45 | Offset layers only - a column whose layer cells would lean more than this (degrees) is made as one cell without layers. |

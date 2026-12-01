@@ -310,6 +310,7 @@ class refineBoundaryLayers
 
         //- map split edges onto a cell
         void generateNewFaces();
+        bool generateLocalPrismFaces();
 
         //- generate new cells for a prism with one boundary face
         bool generateNewCellsPrism
@@ -598,6 +599,7 @@ public:
     // Worker
         //- performs refinement based on the given settings
         void refineLayers();
+        void refineLayers(bool localRepair);
 
         //- True only when refineLayers() reached successful cell generation.
         //- Kept separate from refinementValid(): a no-op/early return may

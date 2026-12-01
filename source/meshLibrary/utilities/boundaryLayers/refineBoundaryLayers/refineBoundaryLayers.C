@@ -374,6 +374,11 @@ void refineBoundaryLayers::limitNumberOfLayersForPatch
 
 void refineBoundaryLayers::refineLayers()
 {
+    refineLayers(false);
+}
+
+void refineBoundaryLayers::refineLayers(bool localRepair)
+{
     // (see singleThreadedScope in threadBudget.H)
     const singleThreadedScope serialHere("refineLayers");
 
@@ -423,13 +428,16 @@ void refineBoundaryLayers::refineLayers()
     // by the caller, from the mesh as it was, with those cells left whole
     // (planning it again in place left the tip-gap case with cells that
     // were not closed).
-    if( checkChildren_ && keepWholeWhereChildrenTurn() > 0 )
+    if( !localRepair && checkChildren_ && keepWholeWhereChildrenTurn() > 0 )
     {
         refinementValid_ = false;
         return;
     }
 
-    generateNewFaces();
+    if( localRepair )
+        refinementValid_ = generateLocalPrismFaces();
+    else
+        generateNewFaces();
 
     //- Fail closed: if face refinement hit inconsistent split-edge
     //- metadata, abort before generateNewCells() mutates more topology.

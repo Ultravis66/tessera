@@ -134,6 +134,8 @@ class cartesianMeshGenerator
         bool blSplitHadValid_;
         bool blSplitNoMore_;
         bool blSplitPlain_;
+        bool blSplitLocal_ = false;
+        bool recoveredLocalLayers_ = false;
 
         //- layer split: per patch name, the number of layers its sheet can
         //- carry (layerCellRows)
@@ -288,6 +290,7 @@ public:
         //- Construct, adding objectRefinements on top of those in meshDict
         //- (used by the quality loop; meshDict on disk is not modified)
         cartesianMeshGenerator(const Time&, const dictionary& extraRefinements);
+        cartesianMeshGenerator(const Time&, const dictionary&, bool allowLocalRepair);
 
     // Destructor
 
@@ -334,6 +337,7 @@ public:
         scalar maxSkewness() const;
 
         //- False if layers were requested but could not be generated
+        bool recoveredLocalLayers() const { return recoveredLocalLayers_; }
         bool hasBoundaryLayers() const { return !blGenerationFailed_; }
 
         //- Faces failing OpenFOAM's face-tet decomposition test (checkMesh

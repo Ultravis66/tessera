@@ -54,6 +54,9 @@ part. Items marked *experimental* are new in this release and may change; the gu
   periodic planes, with `patchRoles` naming blade, hub, shroud, periodic and inlet/outlet patches),
   `offsetLayers` (layers of the asked first cell, ratio and number between the cut and the wall)
   and `legacy` (the layer code of the original cfMesh, unchanged).
+- Optional `boundaryLayers.localLayerRepair` preserves eligible columns when the ordinary
+  3D sheet split fails. Whole cells and split neighbours share conforming side faces.
+  The run summary identifies the selection kept on the written mesh.
 - Layer refinement that rolls back instead of aborting; a layer preview before the run and a
   layer report (share of wall with layers, first cell, ratio, jump to the cell above) after it.
 - Offset layers: gap-limited columns, fans round sharp edges along the grid, layers thinned

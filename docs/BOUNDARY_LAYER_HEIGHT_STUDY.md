@@ -11,7 +11,7 @@ The automatic method allows more backing cells on smooth open walls and reduces 
 - A flat plate with two surface resolutions requested five layers totalling 4 mm. On the snapped four-row fixture, the conventional coarse region reached 8.92 mm and the finer region reached 4.00 mm. With the physical request both medians reached 4.00 mm. At least 95.1% of the entire wall had all five layers and a total within 10%.
 - On a wing in a sphere, the 3 mm request used 20 layers and a 0.1 mm first-cell cap. On OpenFOAM 14 with cut cells and Constraint Planner, 2,624 matched upper and lower surface locations crossed 20 opposite cell faces in both meshes. The twentieth crossing was within 10% of the target at 41.4% of locations with conventional sizing and 97.2% with the physical target.
 - The 34.29 mm stack is more demanding. On the cut wing with 12 backing rows, a matched test of the planar-cap change raised the measured full-stack median on the tip from 10.15 to 22.68 mm. At least 20 mm inward from the rim, the median rose from 12.97 to 30.08 mm. A small number of very short stacks remained near the rim, and repaired columns can be unidentified.
-- On Rotor 37 the cut Constraint Planner configuration reverted to the unsplit sheet in both the conventional and initial physical-target tests. Ordinary mesh validity alone cannot establish that a requested stack was produced.
+- On Rotor 37 the cut Constraint Planner configuration reverted to the unsplit sheet in both the conventional and initial physical-target tests. The optional local repair recovered verified five-layer stacks on all six target walls in subsequent tests. See [conforming local repair](#conforming-local-repair).
 
 These figures describe the individual experiments. Use the exact binary receipts for comparisons across versions or combinations of the changes. For a finished case, run `tools/summary/layer_stack_audit.py` with the wall name and examine the requested-count coverage, first and total normal heights and unresolved area. See [wall-normal measurements](LAYER_STACK_AUDIT.md).
 
@@ -42,7 +42,38 @@ The rebuilt children passed their closure audit. The whole-mesh audit then rejec
 | 4 | 20.84 s | 160.57 s | `PASS-LAYERS-UNSPLIT` |
 | 8 | 29.11 s | 168.46 s | `PASS-LAYERS-UNSPLIT` |
 
-The corresponding first-pass refinement on the selected build took 14.54 s. Both trials restored the unsplit sheet, passed regular `checkMesh` on that sheet, and failed five extended categories. Recovery therefore remains experimental. A future trial needs to identify the collapsed shared-edge and face dependencies before splitting, build a conforming transition from the original mesh, and verify the orientation and volume of both the new children and their recipients. Layer count and physical thickness must be measured on the written mesh alongside regular and extended quality.
+The corresponding first-pass refinement on the selected build took 14.54 s. Both trials restored the unsplit sheet, passed regular `checkMesh` on that sheet, and failed five extended categories. Those cap-and-retry experiments were not integrated. The next approach needed to identify the collapsed shared-edge and face dependencies before splitting, build a conforming transition from the original mesh, and verify the orientation and volume of both the new children and their recipients. Layer count and physical thickness must be measured on the written mesh alongside regular and extended quality.
+
+### Conforming local repair
+
+Set `localLayerRepair yes;` in `boundaryLayers` to allow a local retry after the ordinary sheet splitter has exhausted its repairs. The GUI exposes **Recover layers on eligible wall columns** in the advanced settings under **Mesher → Setup → Boundary layers**. The switch defaults to off. A successful ordinary split takes the original path. This recovery applies to the 3D sheet splitter in a single process with OpenMP threads. Offset layers build their stack during extrusion.
+
+The retry starts from the saved original sheet. A column qualifies when each wall corner has a unique edge into the interior, the planned points advance inward along it, and all lateral faces match the prism topology. Each shared side face has one subdivision, used by both incident cells. An adjacent whole cell receives the same side panels and matching edge points on its other faces. A junction with multiple growth directions can therefore keep one cell while other columns split. The existing checks examine the children and the neighbouring cells before accepting the topology.
+
+After ordinary mesh repair, a recovered result must have zero native validity errors and peak skewness below both 4 and the configured acceptance limit. Failure repeats that quality pass with the ordinary sheet path. The mesher ranks admitted passes as usual. The kept-pass log and run summary identify how many of the wall faces still planned for two or more layers the local splitter selected. To assess physical coverage, inspect the written mesh with the wall-normal stack audit. The splitter's face count and the area with the requested thickness measure different things.
+
+On the cut Rotor 37 case the ordinary path restored an unsplit sheet on both versions and both planners. All four locally recovered cases kept the second quality pass, passed ordinary `checkMesh` and had a maximum skewness of 3.49981. Each used one meshing process on 16 physical cores.
+
+| OpenFOAM | Method | Wall faces selected / requested in kept pass | Written cells | Control → recovered time |
+| --- | --- | ---: | ---: | ---: |
+| 13 | Constraint Planner | 81,666 / 102,484 | 909,234 | 294.1 → 312.3 s |
+| 14 | Constraint Planner | 81,664 / 102,484 | 909,226 | 295.3 → 314.3 s |
+| 13 | Legacy Enhanced | 84,293 / 102,484 | 919,915 | 290.9 → 310.0 s |
+| 14 | Legacy Enhanced | 84,290 / 102,484 | 919,902 | 292.2 → 309.7 s |
+
+Peak process memory on those runs was 2.15–2.22 GiB, compared with 1.54–1.59 GiB on the controls. The local repair added about 13–14 seconds across the two layer-refinement stages.
+
+The physical request was five cells, 0.452155 mm total depth and a first-cell cap of 0.05 mm. On the OpenFOAM 14 planner mesh the audit verified all five cells and depth within 10% on 13.87% of the entire hub, 8.86% of the shroud and 32.41%, 17.16%, 13.87% and 8.05% of the four blade patches. Each percentage reproduced within 0.01 percentage point in the other three runs. Much of the remaining wall could not be traced unambiguously. The clearance at the blade tip was handled by the separate gap fill.
+
+Five extended `checkMesh` categories still failed on both the control and the recovered OpenFOAM 14 planner mesh. Concave cells increased from 5,196 to 15,110 and low-determinant cells from 278 to 2,131. Low-weight faces decreased from 4,025 to 454. Across all blade patches, the share of wall area with a vertex over 0.1 mm from the blade surface was 3.041% on the control and 3.038% after recovery. The maximum vertex distance remained 1.38 mm.
+
+The eight physical-target wing and propeller controls split on the ordinary path. All eight passed regular checks. Against their archived controls, the directly audited whole-wall coverage changed by at most 0.029 percentage points. The largest change in a peak non-orthogonality metric occurred on the Legacy Enhanced cut wing. Fresh runs of the archived executables on identical inputs and CPU placement reproduced the new peak on each version, 85.16265 degrees on OpenFOAM 13 and 82.58881 degrees on OpenFOAM 14.
+
+The 36 conventional runs covered the same three geometries, three layer methods, both cut selections and both OpenFOAM versions. The four cut Rotor runs with a sheet planner changed from an unsplit sheet to a regular pass with subdivision. Their time increased by 7.6–8.1% over the respective controls. The other 32 matched the archived regular, extended and sampled-wall metrics, including the six pre-existing failures. Offset layers used the forced-cut route for either cut selection. No extra generation was needed in any of the eight recovered Rotor runs.
+
+In 68 stock and supplemental runs with the recovery setting omitted, the same 58 cases passed and the same ten failed as in the 16-core reference. Fifty-eight normalized mesh hashes matched. The remaining ten matched in connectivity and physical face geometry within 1e-12 m, with a largest coordinate difference of 7.91e-13 m. Direct mesher wall time summed over the set was 794 seconds (816 seconds for the reference set).
+
+A separate single-pass OpenFOAM 14 test tightened the recovery skewness limit to 3.55. The candidate reached 3.79183, so the executable rebuilt the pass and wrote the ordinary 581,270-cell mesh. Its regular check passed and the retained-pass report correctly identified the unsplit sheet. Reproduce the positive regression with the case generator and coverage check in `tests/layers_matrix/PRODUCTION.md`.
 
 ## Preserving a renamed planar wall
 

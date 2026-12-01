@@ -259,6 +259,16 @@ cartesianMeshGenerator::cartesianMeshGenerator
     const dictionary& extraRefinements
 )
 :
+    cartesianMeshGenerator(time, extraRefinements, true)
+{}
+
+cartesianMeshGenerator::cartesianMeshGenerator
+(
+    const Time& time,
+    const dictionary& extraRefinements,
+    const bool allowLocalRepair
+)
+:
     db_(time),
     surfacePtr_(NULL),
     modSurfacePtr_(NULL),
@@ -279,6 +289,9 @@ cartesianMeshGenerator::cartesianMeshGenerator
     nPointsBeforeBL_(0),
     finalUntangleRejected_(false)
 {
+    if( !allowLocalRepair && meshDict_.isDict("boundaryLayers") )
+        meshDict_.subDict("boundaryLayers").remove("localLayerRepair");
+
     // cut cells need the cells crossed by the surface
     if( cutCellMesher::enabled(meshDict_) )
         meshDict_.set("keepCellsIntersectingBoundary", true);

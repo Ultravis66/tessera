@@ -15,6 +15,7 @@ REJECT = ('CFMITCH V3.6 INITIAL REFBL REJECTED: refinementValid=no '
           'refinementCompleted=no -- restoring clean Q0 before validation')
 ROLLBACK = ('CFMITCH V3.6 INITIAL REFBL ROLLBACK: restoredPoints=367 '
             '-- continuing from clean unrefined base-layer state')
+SELECT = 'Local layer repair: selected 7 of 10 requested wall faces for conforming prism splits'
 SPLIT = (START, FINISH)
 UNSPLIT = (START, REJECT, START, REJECT, ROLLBACK)
 KEPT_WITHOUT = 'Quality loop: the kept mesh has NO boundary layers'
@@ -48,6 +49,24 @@ class LayerRefinementStatusTest(unittest.TestCase):
     def test_retry_final_rollback_wins_over_earlier_finish(self):
         result = classify(*pass_log(0, (*SPLIT, *UNSPLIT)), 'Quality loop: kept pass 0 with 0 errors')
         self.assert_outcome(result, 'kept-pass', 0, 'unsplit', '-LAYERS-UNSPLIT')
+
+    def test_final_quality_gate_regenerates_same_pass(self):
+        gate = 'Local layer repair rejected at final quality gate: rebuilding'
+        for events, expected in [((), 'not-attempted'), (UNSPLIT, 'unsplit'), (SPLIT, 'completed')]:
+            result = classify(*pass_log(0, (*SPLIT, gate, *events)), 'Quality loop: kept pass 0')
+            self.assertEqual(result['state'], expected)
+            self.assertEqual(result['keptPass'], 0)
+
+    def test_local_selection_belongs_to_written_pass(self):
+        local = (START, SELECT, FINISH)
+        gate = 'Local layer repair rejected at final quality gate: rebuilding'
+        result = classify(*pass_log(0, local), *pass_log(1, UNSPLIT), 'Quality loop: kept pass 0')
+        self.assertEqual(result['localRepair'], {'selectedWallFaces': 7, 'requestedWallFaces': 10})
+        for events in [(*local, ROLLBACK), (*local, gate, *SPLIT)]:
+            result = classify(*pass_log(0, events), 'Quality loop: kept pass 0')
+            self.assertNotIn('localRepair', result)
+        result = classify(*pass_log(0, local), *pass_log(1, SPLIT), 'Quality loop: kept pass 1')
+        self.assertNotIn('localRepair', result)
 
     def test_failed_attempt_followed_by_completion(self):
         self.assert_outcome(classify(START, REJECT, *SPLIT), 'single-generation', None, 'completed')

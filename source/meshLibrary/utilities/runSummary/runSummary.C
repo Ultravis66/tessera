@@ -89,6 +89,10 @@ std::string number(const double v)
 
 void beginPass(const label pass)
 {
+    // Final quality can reject a local layer recovery before the pass is
+    // scored. A fresh generation of that pass replaces its partial record.
+    if( !passes.empty() && passes.back().pass == pass && !passes.back().done )
+        passes.pop_back();
     passes.emplace_back();
     passes.back().pass = pass;
 }

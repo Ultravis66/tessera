@@ -217,13 +217,14 @@ int main(int argc, char *argv[])
         runSummary::set("maxAcceptableSkewness", settings.maxAcceptableSkewness);
     }
 
-    for(label pass = 0; ; ++pass)
+    bool retryWithoutLocalLayers = false;
+    for(label pass = 0; ; )
     {
         generator.clear();
         runSummary::beginPass(pass);
         try
         {
-            generator.reset(new cartesianMeshGenerator(runTime, refinements));
+            generator.reset(new cartesianMeshGenerator(runTime, refinements, !retryWithoutLocalLayers));
         }
         catch (const std::exception& e)
         {
@@ -235,8 +236,27 @@ int main(int argc, char *argv[])
             return 2;
         }
 
+        // Only a newly recovered split needs this extra admission gate.
+        // If it fails after the normal repairs, repeat the same pass with
+        // recovery disabled before writing any mesh or ranking the result.
+        const auto rejectLocalRepair = [&](const cartesianMeshGenerator::passQuality& q)
+        {
+            const scalar limit = Foam::min(scalar(4), settings.maxAcceptableSkewness);
+            if( q.errors == 0 && q.maxSkew < limit ) return false;
+            Info<< "Local layer repair rejected at final quality gate: "
+                << q.errors << " validity errors, max skewness " << q.maxSkew
+                << ", limit " << limit << ". Rebuilding the original sheet." << endl;
+            retryWithoutLocalLayers = true;
+            return true;
+        };
+
         if( !settings.active )
+        {
+            if( generator->recoveredLocalLayers() &&
+                rejectLocalRepair(generator->evaluatePass(settings.targetMaxSkewness)) )
+                continue;
             break;
+        }
 
         if( pass == 0 )
         {
@@ -290,6 +310,7 @@ int main(int argc, char *argv[])
 
         const cartesianMeshGenerator::passQuality pq =
             generator->evaluatePass(settings.targetMaxSkewness);
+        if( generator->recoveredLocalLayers() && rejectLocalRepair(pq) ) continue;
         const std::vector<cartesianMeshGenerator::skewSite>& sites = pq.sites;
         const scalar skew = pq.maxSkew;
         const double tMeasure = seconds(t0);
@@ -431,6 +452,8 @@ int main(int argc, char *argv[])
                 << "cell size" << endl;
             break;
         }
+        ++pass;
+        retryWithoutLocalLayers = false;
     }
 
     Info<< "ExecutionTime = " << runTime.elapsedCpuTime() << " s\n"

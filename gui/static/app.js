@@ -798,6 +798,10 @@ function renderQuality() {
     else if (info.hasMesh && reg.ok === undefined) say = 'There is a mesh, but it has not been checked (it was not made by Run mesher here). Re-run the mesher to get its checks.';
     if (say) h += `<p id="verdict" class="small ${stWord === 'PASS' ? (ext?.failedChecks ? 'warnc' : 'good') : cls === 'fail' ? 'bad' : ''}">${esc(say)}</p>`;
   }
+  const repair = s.boundaryLayerRefinement?.localRepair;
+  if (repair) {
+    h += `<p id="localLayerRecovery" class="small">The written mesh kept the local layer repair. The splitter selected ${count(repair.selectedWallFaces)} of ${count(repair.requestedWallFaces)} wall faces planned for multiple layers. In Wall inspection, choose Measured stack height to check the depth on each patch.</p>`;
+  }
   // what the mesher itself warned about (a part missing from the mesh, layers that do not close, ...): a mesh
   // with such a warning passes checkMesh like any other
   if (s.warnings && s.warnings.length) {
