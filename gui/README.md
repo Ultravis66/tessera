@@ -41,6 +41,26 @@ warnings come up when you click **Run mesher** (Cancel / Run anyway) and under *
 After a run, Quality shows **Boundary layers made (measured)** and the preview shows the
 measured values beside the expected ones.
 
+Choose **Preview layer request** in Setup to color the input patches by stack height before a mesh exists.
+Click a colored patch for its name, layer count and thickness in metres. The preview follows unsaved edits.
+A physical target is a requested wall-normal distance. When a sheet uses a mesh-based depth, the preview
+shows the planner's estimate. Tick **Inspect layers after meshing** to open the measurement when a watched
+run finishes. The checkbox is remembered by this browser.
+
+After a run, open **Mesher → Quality → Wall inspection**, choose a patch and click **Show map**.
+
+* **Mesh to input surface** colors each boundary face by its largest sampled unsigned distance to
+  its corresponding input patch. The samples include vertices and triangle interiors. Turn on the input
+  outline to compare creases and open edges. **Locate maximum** centers the view on the worst sample. The signed area difference compares the whole mesh patch
+  with its matching input surface. Switch to **Input surface to mesh** to color the original
+  geometry and locate an omitted portion of the meshed wall.
+* **Stack height vs target** colors traced stacks by their signed percentage error. Green is within
+  ±10%. The summary gives the minimum confirmed fraction of the *whole patch* within tolerance,
+  including unmeasured area in the denominator. The comparison uses the current saved mesh settings.
+* **Measured stack height**, **Measured first height** and **Measured layer count** show individual wall
+  columns. Grey means a value is unavailable. **Layer measurement status** identifies rolled-back,
+  ambiguous and incomplete columns. Click a face for its value and status.
+
 A run has two parts: the mesher, then the checks of its mesh (checkMesh, the extended check, the
 layer report), which on a mesh of millions of cells take about as long as the meshing. As soon as
 the mesher has written the mesh the view shows it and the status reads "mesh written · checking

@@ -35,7 +35,7 @@ import tempfile
 import time
 from pathlib import Path
 
-NAMES = ['mesher', 'browse', 'guide', 'notes', 'export', 'settings', 'layers', 'solver', 'solver_monitor', 'results', 'results_vortices', 'results_movie', 'results_scene', 'results_line', 'handover', 'prep_bodies', 'prep_open', 'prep_all', 'prep_domain', 'solid_features', 'setup', 'sliding', 'sliding_join', 'cht', 'cht_results', 'warnings', 'parts', 'remesh']
+NAMES = ['mesher', 'browse', 'guide', 'notes', 'export', 'settings', 'layers', 'wall_views', 'solver', 'solver_monitor', 'results', 'results_vortices', 'results_movie', 'results_scene', 'results_line', 'handover', 'prep_bodies', 'prep_open', 'prep_all', 'prep_domain', 'solid_features', 'setup', 'sliding', 'sliding_join', 'cht', 'cht_results', 'warnings', 'parts', 'remesh']
 # tests that open a case of their own (unless --case is given)
 CASE_OF = {'setup': 'wing_disk', 'results_scene': 'scene_gui', 'remesh': 'remesh_gui', 'parts': 'parts_project', 'warnings': 'warn_layers', 'sliding': 'sliding_demo', 'sliding_join': 'sliding_stator', 'cht': 'cht_fluid', 'cht_results': 'cht_result'}
 # cases the tests make: removed before the test when GUI_TEST_CASES names the server's case folder

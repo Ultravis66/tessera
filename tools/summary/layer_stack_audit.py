@@ -295,6 +295,32 @@ def write_vtk(path, mesh, records):
                 out.write(str(-1 if value is None else value)+'\n')
 
 
+def measure_patch(mesh, patch, requested, target, tags, state):
+    """Summarize the audit and retain results in original boundary polygon order."""
+    faces = np.arange(patch['start'], patch['start'] + patch['n'])
+    weights = mesh.fMag[faces]
+    area = float(weights.sum())
+    entries = [measure(mesh, int(face), requested, tags, state) for face in faces]
+    statuses = np.array([v[0] for v in entries], dtype=object)
+    measured = (statuses == 'tagged') | (statuses == 'geometric')
+    known_absent = float(weights[(statuses == 'no-tagged-cell') | (statuses == 'no-layers')].sum())
+    first = np.array([entry[2] for entry in entries], dtype=float)
+    stack = np.array([entry[3] for entry in entries], dtype=float)
+    summary = {status: {'faces': int(np.sum(statuses == status)), 'area': float(weights[statuses == status].sum())}
+               for status in STATUS if np.any(statuses == status)}
+    usable, usable_states = usable_stack(entries, weights, target, requested)
+    return {
+        'usableRequestedStack': usable, 'faces': len(faces), 'wallArea': area,
+        'requestedLayers': requested, 'targets': target, 'status': summary,
+        'measuredAreaPct': 100 * float(weights[measured].sum()) / area if area else None,
+        'layerCountAreaWeighted': distribution([entry[1] for entry in entries if entry[2] is not None],
+                                               weights[measured]),
+        'firstNormalHeight': metric(first[measured], weights[measured], area, target['first'], known_absent),
+        'stackNormalHeight': metric(stack[measured], weights[measured], area, target['stack'], known_absent),
+        'neighbourJump': neighbours(mesh, faces, stack),
+    }, faces, entries, usable_states
+
+
 def audit(case, patches=(), totals=None, firsts=None, cell_set=None, log=None, vtk=None):
     case = Path(case)
     md = foamdict.load(case/'system/meshDict')
@@ -327,24 +353,9 @@ def audit(case, patches=(), totals=None, firsts=None, cell_set=None, log=None, v
         if settings['nLayers'] <= 0:
             continue
         target = patch_targets(name, settings, md.get('boundaryLayers') or {}, per, totals or {}, firsts or {}, is_3d)
-        faces = np.arange(p['start'], p['start']+p['n'])
-        weights = mesh.fMag[faces]
-        area = float(np.sum(weights))
-        entries = [measure(mesh, int(face), settings['nLayers'], tags, outcome['state']) for face in faces]
-        statuses = np.array([v[0] for v in entries], dtype=object)
-        mask = (statuses=='tagged') | (statuses=='geometric')
-        known_absent = float(weights[(statuses=='no-tagged-cell') | (statuses=='no-layers')].sum())
-        first = np.array([v[2] for v in entries], dtype=float)
-        stack = np.array([v[3] for v in entries], dtype=float)
-        summary = {s:{'faces':int(np.sum(statuses==s)), 'area':float(weights[statuses==s].sum())}
-                   for s in STATUS if np.any(statuses==s)}
-        usable, usable_states = usable_stack(entries, weights, target, settings['nLayers'])
-        output['patches'][name] = {'usableRequestedStack':usable,'faces':len(faces),'wallArea':area,'requestedLayers':settings['nLayers'],
-            'targets':target,'status':summary,'measuredAreaPct':100*float(weights[mask].sum())/area if area else None,
-            'layerCountAreaWeighted':distribution([v[1] for v in entries if v[2] is not None],weights[mask]),
-            'firstNormalHeight':metric(first[mask],weights[mask],area,target['first'],known_absent),
-            'stackNormalHeight':metric(stack[mask],weights[mask],area,target['stack'],known_absent),
-            'neighbourJump':neighbours(mesh,faces,stack)}
+        report, faces, entries, usable_states = measure_patch(mesh, p, settings['nLayers'], target, tags,
+                                                               outcome['state'])
+        output['patches'][name] = report
         if vtk:
             records.extend((int(f),STATUS.index(s),n,h,total,target['stack'],int(u))
                            for f,(s,n,h,total),u in zip(faces,entries,usable_states))

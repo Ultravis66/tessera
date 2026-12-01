@@ -31,6 +31,19 @@ Automatic-reach cut-wing tests found a local geometric regression at the positiv
 
 The Rotor 37 structural trials are separate from the wall-height implementation. Retaining ambiguous parent cells and removing consecutive duplicate point labels on derived polygons allowed subdivision to finish. After four quality passes the retained mesh still failed ordinary checkMesh on a blade-tip face with skewness 5.676. This trial took 840 seconds on 16 cores and is unsuitable as a production fix.
 
+## Local recovery at a collapsed layer junction
+
+Two Foundation 14 trials used the cut Rotor 37 input, Constraint Planner and a five-layer physical target of 0.452155 mm total thickness with a 0.05 mm first cell. Each ran one mesh quality pass on 16 physical cores. The prospective prism check identified 280 parents with more than one intact opposite face. The replan restored the pre-split mesh and capped 4,105 neighbouring wall faces at one layer, using the same retry and conformity checks as the normal splitter.
+
+The rebuilt children passed their closure audit. The whole-mesh audit then rejected the same 14 unsplit recipient cells seen in the earlier parent-retention experiment. The next cap set resolved the initial group and exposed one remaining recipient. Successive replans moved that failure to six different cells along the hub–blade junction. Each of those recipients had 13 faces, including two replacement faces with repeated point labels and zero polygon area. One representative recipient spanned 0.148 × 0.451 × 0.491 mm. Removing adjacent repeated labels leaves distinct indices at only two geometric positions on each collapsed face.
+
+| Maximum local retries | Boundary-layer refinement | Mesher elapsed | Written result |
+| ---: | ---: | ---: | --- |
+| 4 | 20.84 s | 160.57 s | `PASS-LAYERS-UNSPLIT` |
+| 8 | 29.11 s | 168.46 s | `PASS-LAYERS-UNSPLIT` |
+
+The corresponding first-pass refinement on the selected build took 14.54 s. Both trials restored the unsplit sheet, passed regular `checkMesh` on that sheet, and failed five extended categories. Recovery therefore remains experimental. A future trial needs to identify the collapsed shared-edge and face dependencies before splitting, build a conforming transition from the original mesh, and verify the orientation and volume of both the new children and their recipients. Layer count and physical thickness must be measured on the written mesh alongside regular and extended quality.
+
 ## Preserving a renamed planar wall
 
 The cut-wing fixture combines the two physical ends into one named tip patch before final repair. The area-weighted face normals of the two ends point in opposite directions. Testing their sum made the patch look nonplanar and allowed the repair to absorb a cell into the trailing corner. The first pass with all final repair disabled kept the tip on its design plane and produced 50 native validity errors.

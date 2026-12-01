@@ -150,12 +150,23 @@ def read_mesh(case):
     return points, offsets, labels, patches
 
 
-def triangulate_patch(points, offsets, labels, start, count):
+def patch_polydata(points, offsets, labels, start, count):
     o = offsets[start:start + count + 1]
     point_ids, local = np.unique(labels[o[0]:o[-1]], return_inverse=True)
     mesh = make_polydata(points[point_ids], o - o[0], local)
     add_field(mesh.GetCellData(), 'face', np.arange(start, start + count))
+    return mesh, point_ids
+
+
+def triangulate_patch(points, offsets, labels, start, count):
+    mesh, point_ids = patch_polydata(points, offsets, labels, start, count)
+    return triangulate_polygons(mesh, points, point_ids, start, count)
+
+
+def triangulate_polygons(mesh, points, point_ids, start, count):
     triangulator = vtk.vtkTriangleFilter()
+    triangulator.PassVertsOff()
+    triangulator.PassLinesOff()
     triangulator.SetInputData(mesh)
     triangulator.Update()
     tri_poly = triangulator.GetOutput()

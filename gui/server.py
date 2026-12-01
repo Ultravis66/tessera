@@ -568,7 +568,7 @@ def surface_patch_types(case, md, names):
     return out
 
 
-def api_layer_plan(case, pending=None, mesher=None):
+def api_layer_plan(case, pending=None, mesher=None, written_names=False):
     """What the boundary-layer settings will give on every layered patch (first layer,
     ratio, stack, jump to the next cell) and warnings, with the GUI's unsaved edits applied;
     and what the last run actually made (run_summary.json: layerReport)."""
@@ -588,6 +588,14 @@ def api_layer_plan(case, pending=None, mesher=None):
     types = surface_patch_types(case, md, list(sizes))
     mesher = mesher if mesher in mcp.MESHERS else mcp.case_mesher(case)
     plan = layer_plan.plan(md, {n: {'size': v['size'], 'type': types.get(n)} for n, v in sizes.items()}, bounds, mesher)
+    if written_names:
+        from boundary_audit import patch_mapping
+        try:
+            mapping, _, _ = patch_mapping(plan['patches'], [], md, {})
+        except (ValueError, re.error):
+            mapping = {}
+        for name, spec in plan['patches'].items():
+            spec['meshPatch'] = mapping.get(name)
     summary = mcp.read_summary(case) or {}
     plan['measured'] = summary.get('layerReport') or {}
     return plan
@@ -1562,8 +1570,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/log':
             return api_log(case, arg('name', 'log.cartesianMesh'), int(arg('offset', '-1')),
                            arg('key', '1') != '0')
+        if path in ('/api/wall/fidelity', '/api/wall/layers'):
+            import wall_views
+            if not arg('patch'):
+                raise mcp.ToolError('Select a mesh patch to inspect')
+            if mcp.is_running(case) or mesher_alive_in(case):
+                raise mcp.ToolError('The mesh is being written. Wait until the run finishes.')
+            if path.endswith('/fidelity'):
+                return wall_views.fidelity(case, arg('patch'), polydata_payload, from_input=arg('fromInput') == '1')
+            return wall_views.layers(case, arg('patch'), polydata_payload)
         if path == '/api/layerplan':
-            return api_layer_plan(case, json.loads(arg('pending', '{}') or '{}'), arg('mesher'))
+            return api_layer_plan(case, json.loads(arg('pending', '{}') or '{}'), arg('mesher'),
+                                  written_names=arg('writtenNames') == '1')
         if path == '/api/patchsizes':
             ov = json.loads(arg('pending', '{}') or '{}')
             return patch_sizes(case, ov)

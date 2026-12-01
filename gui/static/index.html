@@ -235,6 +235,17 @@
     </section>
 
     <section id="tab-quality" class="tab">
+      <details class="group" id="wallMapPanel" open><summary>Wall inspection</summary><div class="body">
+        <div class="row"><label for="wallMetric">Map</label><select id="wallMetric" class="wide">
+          <option value="cadDistance">Mesh to input surface</option><option value="fromInput">Input surface to mesh</option><option value="stackErrorPct">Stack height vs target</option>
+          <option value="stackNormalHeight">Measured stack height</option><option value="layerCount">Measured layer count</option>
+          <option value="layerStatus">Layer measurement status</option><option value="firstNormalHeight">Measured first height</option>
+        </select></div>
+        <div class="row"><label for="wallPatch">Patch</label><select id="wallPatch" class="wide"></select></div>
+        <div class="row" id="wallWireRow"><label><input type="checkbox" id="wallWire" checked> Input surface outline</label></div>
+        <div class="row buttons"><button id="wallShow" class="btn" disabled>Show map</button><button id="wallWorst" class="btn ghost" hidden>Locate maximum</button><button id="wallClose" class="btn ghost" hidden>Close map</button></div>
+        <div class="small" id="wallSummary" aria-live="polite">Open a finished mesh to inspect its walls.</div>
+      </div></details>
       <div id="qualityBody"><p class="muted small">Open a case to see its run summary.</p></div>
     </section>
 
@@ -286,6 +297,7 @@
       <button class="btn ghost" id="screenshot" title="Save a PNG">PNG</button>
       <button class="btn ghost" id="toggleLog" title="Mesher log (opens by itself while a run is going)">Log</button>
     </div>
+    <div id="wallLegend" hidden><b id="wallLegendTitle"></b><div id="wallScale"></div><span id="wallLegendText"></span><div id="wallPicked"></div></div>
     <div id="legend" hidden><div class="bar"></div><div class="lbl"><span id="legMin"></span><span id="legTitle"></span><span id="legMax"></span></div></div>
     <div id="solveBar" hidden></div>
     <div id="solveMonitor" hidden></div>

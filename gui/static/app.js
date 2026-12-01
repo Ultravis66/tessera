@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Mesher GUI client: three.js viewer, settings from the schema, runs, assistant.
 import * as THREE from 'three';
+import { createWallViews } from './wall_views.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // ------------------------------------------------------------------ util --
@@ -169,7 +170,9 @@ const modeOfGroup = (k) => Object.keys(MODE_GROUPS).find((m) => k.startsWith(MOD
 function fitView(dir = null) {
   // frame what is solid on screen (walls), not see-through farfield boxes
   const box = new THREE.Box3();
-  if (S.mode === 'prep') {
+  if (wallViews.active()) {
+    box.copy(wallViews.bounds());
+  } else if (S.mode === 'prep') {
     // pre-processor: the body (walls); while the enclosure is being set up,
     // everything including the shape drawn for it
     const all = $('#prepEncGroup').open;
@@ -508,6 +511,8 @@ async function openCase(path) {
   for (const m of Object.values(MODES)) if (m.caseChanged) m.caseChanged();
 }
 function clearScene() {
+  wallViews.reset();
+  S.layerPlan = null;
   // the mesher's own content; the other modes look after theirs
   for (const [k, g] of Object.entries(groups)) if (modeOfGroup(k) === 'mesher') g.clear();
   S.patches.clear(); S.geom.clear(); S.slice = null; S.problems.clear(); S.markers = []; S.tess = new Map(); S.sizes = null; S.activeShape = null;
@@ -527,7 +532,7 @@ async function loadPatches() {
     if (hasWalls && p.type !== 'wall') { setOpacity(obj, 0.12); s.edges.material.opacity = 0.08; }
   });
   S.bounds = d.bounds;
-  renderPatchList(); updateSliceRange(); applyTheme(); fitView();
+  renderPatchList(); wallViews.patchOptions(); updateSliceRange(); applyTheme(); fitView();
 }
 async function loadGeometry() {
   await guarded(async () => {
@@ -959,7 +964,7 @@ async function runMesher() {
     const sel = $('#runBuild'); const build = sel && !sel.hidden && sel.value ? sel.value : undefined;
     const mesher = $('#runMesher') ? $('#runMesher').value : undefined;
     await post('tool/run_mesh', { case: S.case, threads: +$('#runThreads').value || 24, extended: true, overwrite, build, mesher });
-    toast('Mesher started'); S.caseInfo.running = true; S.shownWhileChecking = false; renderStatus(); startPolling(); openLog();
+    wallViews.close(); toast('Mesher started'); S.caseInfo.running = true; S.shownWhileChecking = false; renderStatus(); startPolling(); openLog();
     $('#stopMesh').hidden = false;
   });
 }
@@ -1069,7 +1074,11 @@ async function onRunStatus(st) {
       const why = st.reason || (m && m[1].trim());
       if (why) modal(`<h3>The mesher stopped: ${esc(word)}</h3><p>It is not running any more. What it said:</p><pre class="small" style="white-space:pre-wrap;max-height:40vh;overflow:auto">${esc(why.slice(0, 1500))}</pre>`, [['Close', null]]);
     }
-    try { await openCase(S.case); await refreshCases(); } catch (e) { console.error(e); }
+    const finishedCase = S.case;
+    try {
+      await openCase(finishedCase); await refreshCases();
+      if (S.case === finishedCase && S.mode === 'mesher' && S.caseInfo?.hasMesh && /^(PASS|FAIL)/.test(word)) wallViews.afterRun();
+    } catch (e) { console.error(e); }
   }
 }
 function startPolling() {
@@ -1526,6 +1535,7 @@ function setupSection() {
         'Leave empty to choose the backing depth locally on walls with a physical target. Other walls use one row. Enter a row count to set the backing depth explicitly.'));
     }
   }
+  wrap.appendChild(wallViews.setupControls());
   const warn = document.createElement('div'); warn.id = 'setupWarnings'; wrap.appendChild(warn);
   more('layers');
   setupShowWarnings();
@@ -1894,12 +1904,13 @@ function selectedMesher() {
 async function refreshLayerPlan() {
   const box = $('#layerPlan');
   if (!box || !S.case) return;
+  const casePath = S.case;
   const seq = refreshLayerPlan.seq = (refreshLayerPlan.seq || 0) + 1;
   let plan;
   try { plan = await api('layerplan', { case: S.case, pending: JSON.stringify(S.edits), mesher: selectedMesher() }); }
   catch (e) { if (seq === refreshLayerPlan.seq) box.innerHTML = `<summary class="subhead">What these settings will give</summary><p class="muted small">${esc(e.message)}</p>`; return; }
-  if (seq !== refreshLayerPlan.seq || !$('#layerPlan')) return;
-  S.layerPlan = plan; setupShowWarnings();
+  if (casePath !== S.case || seq !== refreshLayerPlan.seq || !$('#layerPlan')) return;
+  S.layerPlan = plan; wallViews.planChanged(plan); setupShowWarnings();
   const ratioOutput = $('#layerTargetRatio');
   if (ratioOutput) {
     const patchPlans = Object.entries(plan.patches || {});
@@ -2215,6 +2226,7 @@ function applyViewerAction(v) {
 
 // ------------------------------------------------------------ interaction --
 function activateTab(name) {
+  wallViews.tabChanged(name);
   $$('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   $$('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
   redrawShapes();   // refinement shapes show only while editing settings
@@ -2441,6 +2453,7 @@ $('#chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e
 const raycaster = new THREE.Raycaster(); const mouse = new THREE.Vector2();
 renderer.domElement.addEventListener('contextmenu', (ev) => {
   ev.preventDefault();
+  if (wallViews.active()) return;
   if (S.mode === 'prep') { prepContextMenu(ev); return; }
   if (S.mode && S.mode !== 'mesher') { if (MODES[S.mode] && MODES[S.mode].contextMenu) MODES[S.mode].contextMenu(ev); return; }
   const r = renderer.domElement.getBoundingClientRect();
@@ -2490,6 +2503,7 @@ groups.prepPreview = new THREE.Group(); groups.prepPreview.visible = false; scen
 S.mode = 'mesher';
 
 function setMode(mode) {
+  wallViews.close();
   if (S.mode && S.mode !== mode && MODES[S.mode] && MODES[S.mode].leave) MODES[S.mode].leave();
   S.mode = mode;
   $$('#modeTabs button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
@@ -3156,6 +3170,7 @@ for (const [mode, file] of [['solve', './solver.js'], ['results', './results.js'
 // ------------------------------------------------------------------ start --
 try { const t = localStorage.getItem('mesherTheme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
 $('#toggleEdges').classList.add('on');
+const wallViews = createWallViews({ THREE, $, api, fmt, S, groups, debugGroup, scene, fitView, flyToBox, decode, renderer, camera, activateTab, selectedMesher });
 resize(); applyTheme();
 loadInfo().then(async () => {
   // URL parameters (bookmarks): case, tab, slice=<axis>,<fraction 0-1>, mode, colour

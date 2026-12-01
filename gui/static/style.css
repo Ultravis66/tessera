@@ -488,3 +488,15 @@ body.prep #topbar, body.flow #topbar { grid-template-columns: minmax(0, 1fr) aut
   #solveBar { top: 44px; }
   #viewport:has(#solveMonitor:not([hidden])) #solveBar { top: 8px; }
 }
+
+.wallSetup { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0; }
+.wallSetup label { font-size: 12px; }
+#wallPreviewNote { flex-basis: 100%; }
+#wallLegend { position: absolute; right: 12px; bottom: 34px; z-index: 3; width: min(340px, 75%);
+  background: var(--panel); padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius); font-size: 12px; }
+#wallScale { height: 8px; border-radius: 3px; margin: 6px 0; }
+#wallPicked:not(:empty) { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 5px; }
+#wallLegendText { color: var(--muted); }
+.wallStatus { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; }
+.wallStatus i { width: 10px; height: 10px; }
+#viewport.logopen #wallLegend { bottom: calc(var(--logh, 34%) + 34px); }
