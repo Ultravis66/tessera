@@ -30,6 +30,20 @@ Apply this check to a single planar opening per patch or a coplanar collection. 
 The 3D Cartesian mesher constrains every output patch of OpenFOAM type `symmetryPlane` to its input plane. It follows the actual patch rename and merge map. A point shared by two planes is projected onto their common line. Input faces merged into a single symmetry plane must be coplanar within source precision. The quality loop measures the constrained mesh, and the same constraint applies with the quality loop disabled. This restores the plane condition. The opening check measures the remaining in-plane outline error independently.
 
 
+### Mesh resolution across a thin domain
+
+On a NACA 0012 test disk of radius 50 m and span 1 m, the snapped constraint planner with
+`maxCellSize 3.2` produced a mesh around the airfoil but lost the outer freestream. The written
+side patches shared 72 vertices across two parallel planes 1 m apart. Changing only
+`maxCellSize` to 0.25 m recovered the disk on OpenFOAM 13 and 14. The two sides had separate
+rims, each missed less than 0.001% of its specified footprint, and ordinary `checkMesh` passed
+with 1,133,243 cells. The mesher took about 42 s on 16 physical cores.
+
+In this two-layer test, the first cell measured about 0.10 mm. No sampled column had two
+confirmed cells at the requested growth ratio. Five extended check categories also remained.
+The 0.25 m setting is a tested resolution for this disk. For a different span or enclosure,
+measure the actual side footprints, freestream, and wall stacks again.
+
 ## Patch correspondence
 
 The audit matches exact patch names, applies declared `renameBoundary.newPatchNames`
