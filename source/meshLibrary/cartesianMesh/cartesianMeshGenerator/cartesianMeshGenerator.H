@@ -44,6 +44,7 @@ SourceFiles
 #include <map>
 #include "workflowControls.H"
 #include "meshQualityTypes.H"
+#include "sourceSymmetryPlanes.H"
 //#include "volFields.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -87,6 +88,7 @@ class cartesianMeshGenerator
 
         //- mesh
         polyMeshGen mesh_;
+        sourceSymmetryPlanes symmetryPlanes_;
 
         //- workflow controller
         workflowControls controller_;
@@ -307,6 +309,9 @@ public:
             scalar cellSize;
             scalar skewness;
         };
+
+        const sourceSymmetryPlanes& symmetryPlanes() const { return symmetryPlanes_; }
+        void constrainSymmetryPlanes() { symmetryPlanes_.apply(mesh_); }
 
         //- Total cell volume and face count of every boundary patch, used to
         //- check that a remeshing pass still covers the whole domain

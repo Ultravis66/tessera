@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Mitchell Stolk
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "refineBoundaryLayers.H"
 #include "meshSurfaceEngine.H"

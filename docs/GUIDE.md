@@ -573,9 +573,11 @@ What the case does, and why:
   2026-11-22 had none), so the case stops before the setup. The offset-layer meshes pass.
 - **Periodic sides:** joined by a rotational non-conformal couple,
   `tools/solver/sliding.py periodic <case> --patches periodic_1 periodic_2 --angle 20`
-  (periodic_2 turned +20 degrees about +z lands on periodic_1; -20 finds nothing). The part
-  of a side its partner does not cover becomes a wall that turns with the frame; a standing slip
-  wall there lets gas through in the rotating frame.
+  (periodic_2 turned +20 degrees about +z lands on periodic_1; -20 finds nothing). Every face on
+  both sides must have coverage within 0.0001% of one. Failed coverage leaves the original mesh
+  in place and stops validation before solver setup. For a different case with a deliberately
+  uncovered part, use `--allow-partial`. That part stays on the original patch and becomes a wall
+  that turns with the frame in a rotating-frame setup.
 - **Solver:** density-based (`densityFluid`), HLLC face flux, implicit stepping with the
   automatic Courant number (start 2, lowest 1, highest 20: chosen, not yet tried on this case),
   k-omega SST with wall functions, rotating frame over the whole mesh. Inflow: total pressure

@@ -84,6 +84,18 @@ through undisturbed (the interface's error, measured), and with a paddle in it t
 finish with the interface covered and the mass balance closed. Runs the real solver on one
 process; run it for both OpenFOAM versions (`--build build` and `--build build-of14`).
 
+## Rotational periodic coupling
+
+```bash
+tests/solver/periodic/run.py --bashrc /opt/openfoam13/etc/bashrc --work work/periodic-of13
+tests/solver/periodic/run.py --bashrc /opt/openfoam14/etc/bashrc --work work/periodic-of14
+```
+
+The test uses blockMesh to build a matching sector with different radial face subdivisions,
+a nearly matching sector with low output precision, and a sector with a quarter of one side
+uncovered. It checks rejection before solver setup and runs foamRun on the matching case and
+on the partially covered case after explicitly allowing the residual wall.
+
 ## Conjugate heat transfer
 
 ```bash

@@ -471,6 +471,7 @@ $(cartesianMeshExtractor)/cartesianMeshExtractorPolyMesh.C
 $(cartesianMeshExtractor)/cartesianMeshExtractorDecomposeSplitHexes.C
 
 $(cartesianMeshGenerator)/cartesianMeshGenerator.C
+$(cartesianMeshGenerator)/sourceSymmetryPlanes.C
 $(cartesianMeshGenerator)/cartesianMeshGeneratorSurface.C
 $(cartesianMeshGenerator)/cartesianMeshGeneratorBoundaryLayers.C
 $(cartesianMeshGenerator)/cartesianMeshGeneratorRefineBoundaryLayers.C

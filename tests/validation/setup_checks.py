@@ -31,11 +31,10 @@
      the surface's checksum and the facts the case relies on (hub leading edge, sector, the swapped patch
      names); the runner's stages (boundary entries replaced in a field file, ASCII and binary, the internal field
      kept byte for byte); the periodic couple's dictionary; the speed-line comparison on made-up points; then a
-     throwaway mesh (the coarse layered variant's sizes, 4 threads) through the runner with the solver not run: periodic sides coupled,
-     setup without errors, the files of densityFluid in a rotating frame, the last stage's back pressure and
-     speed in the files, a record per back pressure with the station mass flow of the starting field against
-     the annulus area. The case's geometry check (volume, flat patch areas, wall faces in a periodic plane) on
-     the throwaway mesh. With ROTOR37_OLD_RUN=<an old run> also the old station numbers at its time 12000.
+     throwaway mesh (the coarse layered variant's sizes, 4 threads) through the runner with the solver not run.
+     An incomplete periodic pair must stop before writing the solver files. With full coverage the test also
+     checks the densityFluid setup, last stage's pressure and speed, and the starting mass flow. With
+     ROTOR37_OLD_RUN=<an old run> also the old station numbers at its time 12000 on a fully covered mesh.
   8. Least-squares gradients (2026-11-26, 27): the pressure's gradient is written cell-limited least squares (steady, transient,
      pseudo-time; automatic or chosen, with or without the limiter; compressible with least squares chosen), U and
      the turbulence keep least squares; with Gauss linear chosen, and compressible flow on automatic, no grad(p)
@@ -489,6 +488,18 @@ def rotor37_checks(runner, work):
     v = dict(r7.VARIANTS[2], name='setup_layers', mesh=r7.mesh(0.008, True), cores=4)
     res = runner.run_variant(r7, v, str(work), 4, True)
     d = work / 'rotor37' / v['name']
+    log = d / 'log.createNonConformalCouples'
+    types = {q['name']: q['type'] for q in SETUP.read_patches(d)}
+    cov = sliding.couple_coverage(log.read_text(errors='replace'), ('periodic_1', 'periodic_2')) if log.is_file() else {}
+    if log.is_file():
+        try:
+            sliding.check_periodic_coverage(cov, 'periodic_1', 'periodic_2', 20.0, log.resolve(), False)
+        except sliding.SlidingError as error:
+            check(res.get('status') == 'ERROR' and res.get('error') == str(error)
+                  and 'nonConformalCyclic' not in types.values() and not (d / 'constant/fvMesh').exists()
+                  and not (d / '0/U').exists() and not (d / 'system/solverSetup.json').exists(),
+                  'incomplete periodic pair rejected before solver setup (source and target coverage %s)' % cov)
+            return
     errs = []
     if res.get('error') and 'saved no results' not in res['error']:
         errs.append(res['error'])
@@ -503,11 +514,10 @@ def rotor37_checks(runner, work):
     check(not g['problems'] and abs(g['volume'] / g['surfaceVolume'] - 1) < r7.VOLUME_LIMIT,
           'geometry check: volume %+.3f %%, periodic sides %+.3f / %+.3f %% of the surface\'s, no wall faces in their planes' % (
               100 * (g['volume'] / g['surfaceVolume'] - 1), *(100 * (g['areas'][k][0] / g['areas'][k][1] - 1) for k in ('periodic_1', 'periodic_2'))))
-    log = (d / 'log.createNonConformalCouples').read_text(errors='replace') if (d / 'log.createNonConformalCouples').exists() else ''
-    cov = sliding.couple_coverage(log)
-    types = {q['name']: q['type'] for q in SETUP.read_patches(d)}
-    check(types.get('periodic_on_periodic_1') == 'nonConformalCyclic' and cov and min(c[1] for c in cov.values()) > 0.99,
-          'periodic sides coupled, average coverage %s' % '/'.join('%.5f' % c[1] for c in cov.values()))
+    check(types.get('periodic_on_periodic_1') == types.get('periodic_on_periodic_2') == 'nonConformalCyclic'
+          and set(cov) == {'source', 'target'}
+          and all(abs(x - 1) <= sliding.NCC_TOLERANCE for row in cov.values() for x in row),
+          'periodic sides coupled, source and target coverage %s' % cov)
     U, p, T = ((d / '0' / f).read_text() for f in ('U', 'p', 'T'))
     check(patch_type(d / '0' / 'U', 'outlet') == 'totalConditionsInletVelocity' and patch_type(d / '0' / 'p', 'outlet') == 'totalPressure'
           and patch_type(d / '0' / 'T', 'outlet') == 'totalTemperature', 'inflow on "outlet": total-conditions velocity, total pressure, total temperature')

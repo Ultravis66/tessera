@@ -184,10 +184,8 @@ word worstLocation(const std::vector<cartesianMeshGenerator::skewSite>& sites)
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
-int main(int argc, char *argv[])
+static int generateMesh(Time& runTime)
 {
-#   include "setRootCase.H"
-#   include "createTime.H"
 
     // thread count requested by the user, before any stage pins one thread
     threadBudget::record();
@@ -208,6 +206,7 @@ int main(int argc, char *argv[])
     label bestPass = -1;
     scalar referenceVolume = 0;
     labelList referencePatchSizes;
+    sourceSymmetryPlanes bestSymmetryPlanes;
     scalar bestVolume = 0;
     labelList bestPatchSizes;
 
@@ -222,19 +221,7 @@ int main(int argc, char *argv[])
     {
         generator.clear();
         runSummary::beginPass(pass);
-        try
-        {
-            generator.reset(new cartesianMeshGenerator(runTime, refinements, !retryWithoutLocalLayers));
-        }
-        catch (const std::exception& e)
-        {
-            Info<< "Mesh generation refused: " << e.what() << nl
-                << "No mesh was written." << endl;
-            runSummary::set("status", "refused");
-            runSummary::set("error", e.what());
-            runSummary::write(casePath);
-            return 2;
-        }
+        generator.reset(new cartesianMeshGenerator(runTime, refinements, !retryWithoutLocalLayers));
 
         // Only a newly recovered split needs this extra admission gate.
         // If it fails after the normal repairs, repeat the same pass with
@@ -252,6 +239,7 @@ int main(int argc, char *argv[])
 
         if( !settings.active )
         {
+            generator->constrainSymmetryPlanes();
             if( generator->recoveredLocalLayers() &&
                 rejectLocalRepair(generator->evaluatePass(settings.targetMaxSkewness)) )
                 continue;
@@ -306,6 +294,7 @@ int main(int argc, char *argv[])
         // can leave a cut mesh with new checkMesh failures; the cut-cell
         // repair gate has the last word before the pass is measured
         const bool cutRepaired = generator->cutCellFinalRepair();
+        generator->constrainSymmetryPlanes();
         const double tCutRepair = seconds(t0); t0 = clock::now();
 
         const cartesianMeshGenerator::passQuality pq =
@@ -417,6 +406,7 @@ int main(int argc, char *argv[])
             bestErrors = errors;
             bestFaceTets = faceTets;
             bestSkewness = skew;
+            bestSymmetryPlanes = generator->symmetryPlanes();
             bestPass = pass;
             generator->writeMesh();
             runSummary::keptCurrentPass();
@@ -499,7 +489,12 @@ int main(int argc, char *argv[])
 
         polyMeshGen pmg(runTime);
         pmg.read();
-        if( cutCellMesher::finalRepair(pmg, gate) )
+        const bool repaired = cutCellMesher::finalRepair(pmg, gate);
+        // The rescue evaluated the geometry before this check. If it displaced
+        // a symmetry point, retain the already evaluated mesh on disk.
+        if( repaired && bestSymmetryPlanes.apply(pmg) )
+            Info<< "Validity gate: repair moved the symmetry boundary; kept the previous mesh" << endl;
+        else if( repaired )
         {
             const unsigned int prec = IOstream::defaultPrecision();
             IOstream::defaultPrecision(std::numeric_limits<scalar>::max_digits10);
@@ -521,6 +516,24 @@ int main(int argc, char *argv[])
     Info<< "End\n" << endl;
 
     return 0;
+}
+
+int main(int argc, char *argv[])
+{
+#   include "setRootCase.H"
+#   include "createTime.H"
+    try
+    {
+        return generateMesh(runTime);
+    }
+    catch (const std::exception& error)
+    {
+        Info<< "Mesh generation refused: " << error.what() << endl;
+        runSummary::set("status", "refused");
+        runSummary::set("error", error.what());
+        runSummary::write(runTime.path());
+        return 2;
+    }
 }
 
 

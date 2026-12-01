@@ -18,6 +18,12 @@ part. Items marked *experimental* are new in this release and may change; the gu
 
 ### Mesher
 
+- Restore explicit symmetry planes from the input surface before evaluating mesh quality, including
+  intersecting and renamed patches. The opening fidelity tool measures planar inlet and outlet
+  outlines, area and displacement against the input.
+- Rotational periodic setup verifies coverage on each face on both sides before installing the
+  OpenFOAM couple. A designed residual wall requires an explicit partial-coverage request.
+
 - Quality loop, on by default: the mesh is measured with checkMesh's formulas, repaired locally
   (skewness smoothing, face splits at sharp edges, face-tet repair, folded-column splits) and
   refined where faces stay above the skewness target; the best pass is kept, a pass that repeats

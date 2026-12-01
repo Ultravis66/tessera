@@ -61,8 +61,20 @@ void cartesianMeshGenerator::replaceBoundaries()
                 if( sizing.target[p] > 0 && sizing.splitCount[p] > 1 )
                     requested.append(p);
     }
+    wordList original(mesh_.boundaries().size());
+    forAll(original, p) original[p] = mesh_.boundaries()[p].patchName();
     labelList oldToNew;
-    renameBoundaryPatches rbp(mesh_, meshDict_, requested.empty() ? nullptr : &oldToNew);
+    renameBoundaryPatches rbp(mesh_, meshDict_, &oldToNew);
+    wordList destinations;
+    forAll(original, p)
+    {
+        const auto& patch = mesh_.boundaries()[oldToNew[p]];
+        if( patch.patchType() != "symmetryPlane" ) continue;
+        if( destinations.empty() ) destinations.setSize(surfacePtr_->patches().size());
+        forAll(surfacePtr_->patches(), r)
+            if( surfacePtr_->patches()[r].name() == original[p] ) destinations[r] = patch.patchName();
+    }
+    symmetryPlanes_.fit(*surfacePtr_, destinations);
     finalHeightPatches_.clear();
     if( !requested.empty() )
     {

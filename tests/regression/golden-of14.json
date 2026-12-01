@@ -298,19 +298,19 @@
   "volume": 0.0009972352894289068
  },
  "sBendOctree": {
-  "cells": null,
+  "cells": "66776",
   "exit": 0,
-  "failed": null,
-  "hash": "54ff8bb4099a88c812509d9be73fee92d4b4ffebe25f46fbecac2a2fe21489cb",
-  "max_non_ortho": null,
-  "max_skew": null,
+  "failed": "0",
+  "hash": "a7bb194dccc82d624565515e85f2637b7a97d09b3af6e6d1416799da0caccb27",
+  "max_non_ortho": "73.59587781099934",
+  "max_skew": "3.0816530091954735",
   "patch_areas": {
-   "inlet": 0.36804420010394756,
-   "outlet": 0.3601069255123978,
-   "symm": 7.681528502069921,
-   "walls": 16.245744336503904
+   "inlet": 0.3696702332724197,
+   "outlet": 0.3613763281562894,
+   "symm": 7.671824549409644,
+   "walls": 16.261990047043923
   },
-  "volume": 3.387570995982404
+  "volume": 3.3878677627789253
  },
  "sawOctree": {
   "cells": "434689",

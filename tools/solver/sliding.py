@@ -7,6 +7,7 @@
                             [--axis "x y z"] [--origin "x y z"] [--rpm N]
     tools/solver/sliding.py coverage CASE
     tools/solver/sliding.py periodic CASE --patches A B --angle DEG [--axis "x y z"] [--origin "x y z"]
+                          [--allow-partial]
 
 The two regions are meshed as two ordinary cases:
 
@@ -35,14 +36,18 @@ See docs/GUIDE.md, "Sliding mesh (a region that really turns)".
 `periodic` joins the two periodic sides of a passage (a rotor sector, Rotor 37) by the same kind of couple
 with a rotational transform: A and B are ordinary patches of one mesh, B turned by the angle about the axis
 lands on A (Rotor 37: periodic_1 at +10 degrees, periodic_2 at -10, axis z, angle +20; -20 finds nothing to
-couple). The sides need not match face for face. What one side does not cover of the other stays on the
-original patches: in a rotating frame the solver setup makes it a wall that turns with the frame."""
+couple). The sides may have different face subdivisions. Their transformed surfaces must cover each other.
+Use --allow-partial only for a designed residual wall. The solver setup leaves this wall on the original
+patches and makes it turn with the rotating frame."""
 import argparse
+import fcntl
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -273,47 +278,134 @@ def periodic_dict(a, b, angle, axis=(0.0, 0.0, 1.0), origin=(0.0, 0.0, 0.0), nam
     """The createNonConformalCouplesDict that joins patch b, turned by `angle` degrees about the axis, to patch a."""
     if not re.fullmatch(r'[A-Za-z_]\w*', name):
         raise SlidingError('the couple name must be letters, digits and _')
-    if S.mag(axis) == 0:
-        raise SlidingError('the rotation axis has zero length')
+    axis, origin = tuple(map(float, axis)), tuple(map(float, origin))
+    if len(axis) != 3 or len(origin) != 3 or not all(map(math.isfinite, axis + origin)):
+        raise SlidingError('the rotation axis and centre must each contain three finite numbers')
+    axis_length = math.hypot(*axis)
+    if not 0 < axis_length < math.inf:
+        raise SlidingError('the rotation axis must have a finite nonzero length')
     if not 0 < abs(float(angle)) < 360:
         raise SlidingError('the angle must be between 0 and 360 degrees (either sign)')
-    return COUPLES_DICT % {'name': name, 'a': a, 'b': b, 'axis': ' '.join('%.12g' % x for x in S.unit(axis)),
-                           'origin': ' '.join('%.12g' % float(x) for x in origin), 'angle': '%.12g' % float(angle)}
+    return COUPLES_DICT % {'name': name, 'a': a, 'b': b, 'axis': ' '.join('%.12g' % (x / axis_length) for x in axis),
+                           'origin': ' '.join('%.12g' % x for x in origin), 'angle': '%.12g' % float(angle)}
 
 
-def couple_coverage(text):
-    """{'source': (min, average, max), 'target': (...)} from the log of createNonConformalCouples (the last report)."""
+NCC_TOLERANCE = 1e-6
+NCC_REPORT_START = re.compile(r'^patchToPatch: Calculating couplings between[^\n]*$', re.M)
+NCC_REPORT_PATCHES = re.compile(r'^ *source patch (\S+) with [^\n]+\n *target patch (\S+) with ', re.M)
+NCC_COVERAGE_ROW = re.compile(
+    r'^ *(Source|Target) min/average/max coverage = *([^/\s]+)/([^/\s]+)/([^/\s]+) *$', re.M)
+
+
+def couple_coverage(text, patches=None):
+    """Read min/area-weighted average/max from the last report for the named source and target."""
+    if patches is not None:
+        matching = [r for r in NCC_REPORT_START.split(text)[1:]
+                    if (m := NCC_REPORT_PATCHES.search(r)) and m.groups() == patches]
+        text = matching[-1] if matching else ''
     out = {}
-    for side, a, b, c in re.findall(r'(Source|Target) min/average/max coverage = ([-+0-9.eE]+)/([-+0-9.eE]+)/([-+0-9.eE]+)', text):
-        out[side.lower()] = (float(a), float(b), float(c))
+    for side, *values in NCC_COVERAGE_ROW.findall(text):
+        try:
+            out[side.lower()] = tuple(map(float, values))
+        except ValueError:
+            out[side.lower()] = ()
     return out
 
 
-def periodic(case, a, b, angle, axis=(0.0, 0.0, 1.0), origin=(0.0, 0.0, 0.0), name='periodic', bashrc=None):
-    """Join the periodic sides a and b of the case's mesh (in place). -> {'couple', 'patches', 'coverage', 'log'}."""
-    case = Path(case)
-    bashrc = bashrc or default_bashrc()
+def check_periodic_coverage(cov, a, b, angle, log, allow_partial):
+    low = 0.5 if allow_partial else 1 - NCC_TOLERANCE
+    high = 1 + NCC_TOLERANCE
+    problems = []
+    for side, patch in (('source', a), ('target', b)):
+        values = cov.get(side, ())
+        detail = '/'.join(format(v, '.8g') for v in values) or 'not reported'
+        if len(values) != 3 or not all(math.isfinite(v) for v in values):
+            problems.append(f'{side} patch {patch} has an invalid coverage report ({detail})')
+            continue
+        lo, average, hi = values
+        if not 0 <= lo <= hi or not low <= average <= high or hi > high or (not allow_partial and lo < low):
+            problems.append(f'{side} patch {patch} min/average/max coverage {detail}')
+    if problems:
+        requirement = ('an average of at least 0.5 and no overcoverage' if allow_partial else
+                       f'full coverage within {NCC_TOLERANCE:g}')
+        raise SlidingError(f'{a} and {b}: {", ".join(problems)}. Expected {requirement} '
+                           f'after turning {b} by {angle:g} degrees onto {a} (see {log})')
+
+
+def _staged_periodic(case, stage, a, b, angle, axis, origin, name, bashrc, allow_partial):
     patches = {p['name']: p for p in S.read_patches(case)}
     for n in (a, b):
         if n not in patches:
             raise SlidingError('no patch %s in %s (patches: %s)' % (n, case, ', '.join(patches)))
+        if not patches[n]['faces']:
+            raise SlidingError(f'{case}: patch {n} has no faces')
+    if a == b:
+        raise SlidingError('a periodic couple requires two different patches')
     if any(p['type'] == 'nonConformalCyclic' and p.get('originalPatch') in (a, b) for p in patches.values()):
         raise SlidingError('%s and %s are joined already' % (a, b))
-    # the couple is made on plain patches (a wall type is put back by the solver setup where it is wanted)
-    S.set_patch_types(case, {n: (patches[n]['type'], 'patch') for n in (a, b) if patches[n]['type'] != 'patch'})
-    (case / 'system' / 'createNonConformalCouplesDict').write_text(periodic_dict(a, b, angle, axis, origin, name))
-    foam(case, bashrc, 'createNonConformalCouples', 'log.createNonConformalCouples')
-    text = (case / 'log.createNonConformalCouples').read_text(errors='replace')
-    cov = couple_coverage(text)
-    made = [p for p in S.read_patches(case) if p['type'] == 'nonConformalCyclic']
-    if not made:
-        raise SlidingError('createNonConformalCouples made no couple in constant/polyMesh (see %s)' % (case / 'log.createNonConformalCouples'))
-    if not cov or min(v[1] for v in cov.values()) < 0.5:
-        raise SlidingError('the two sides hardly overlap (average coverage %s): is the angle\'s sign right? %s turned by %s '
-                           'degrees about the axis must land on %s' % (
-                               '/'.join('%.3g' % v[1] for v in cov.values()) or 'not reported', b, angle, a))
-    return {'couple': name, 'patches': [p['name'] for p in made], 'coverage': cov,
-            'log': str(case / 'log.createNonConformalCouples')}
+
+    mesh_paths = ('constant/polyMesh', 'constant/fvMesh')
+    for folder in ('constant', 'system'):
+        (stage / folder).mkdir()
+        for f in (case / folder).iterdir():
+            dst = stage / folder / f.name
+            if f.relative_to(case).as_posix() in mesh_paths:
+                shutil.copytree(f, dst)
+            elif folder == 'system' and f.name == 'controlDict':
+                shutil.copy2(f, dst)
+            elif folder != 'system' or f.name != 'createNonConformalCouplesDict':
+                dst.symlink_to(f.resolve())
+    (stage / 'system' / 'createNonConformalCouplesDict').write_text(periodic_dict(a, b, angle, axis, origin, name))
+    # The solver setup applies the desired boundary condition to the original patches.
+    S.set_patch_types(stage, {n: (patches[n]['type'], 'patch') for n in (a, b) if patches[n]['type'] != 'patch'})
+    log = case / 'log.createNonConformalCouples'
+    # OpenFOAM uses writePrecision for log output too. Roundoff at low precision can hide uncovered area.
+    foam(stage, bashrc, 'foamDictionary system/controlDict -entry writePrecision -set 16', 'log.foamDictionary')
+    foam(stage, bashrc, 'createNonConformalCouples', str(log))
+    cov = couple_coverage(log.read_text(errors='replace'), (a, b))
+    check_periodic_coverage(cov, a, b, float(angle), log, allow_partial)
+    made = {p.get('originalPatch'): p['name'] for p in S.read_patches(stage)
+            if p['type'] == 'nonConformalCyclic' and p.get('originalPatch') in (a, b)}
+    if made != {a: f'{name}_on_{a}', b: f'{name}_on_{b}'}:
+        raise SlidingError(f'createNonConformalCouples did not write both sides of {name} (see {log})')
+
+    # Publish the accepted mesh only after validation. Keep the previous paths until every move succeeds.
+    files = ('constant/fvMesh', 'constant/polyMesh', 'system/createNonConformalCouplesDict')
+    backup = stage / 'original'
+    backup.mkdir()
+    installed = []
+    saved = []
+    try:
+        for path in files:
+            src, dst = stage / path, case / path
+            if dst.exists() or dst.is_symlink():
+                dst.rename(backup / dst.name)
+                saved.append(dst)
+            src.rename(dst)
+            installed.append(path)
+    except BaseException:
+        for path in reversed(installed):
+            (case / path).rename(stage / path)
+        for dst in reversed(saved):
+            (backup / dst.name).rename(dst)
+        raise
+    return {'couple': name, 'patches': list(made.values()), 'coverage': cov, 'log': str(log)}
+
+
+def periodic(case, a, b, angle, axis=(0.0, 0.0, 1.0), origin=(0.0, 0.0, 0.0), name='periodic', bashrc=None,
+             *, allow_partial=False):
+    """Join two sides of a passage only when the OpenFOAM coverage passes."""
+    case = Path(case).resolve()
+    bashrc = Path(bashrc or default_bashrc()).resolve()
+    if not case.is_dir():
+        raise SlidingError(f'{case} is not a case directory')
+    fd = os.open(case, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(prefix='.periodic-', dir=case) as directory:
+            return _staged_periodic(case, Path(directory), a, b, angle, axis, origin, name, bashrc, allow_partial)
+    finally:
+        os.close(fd)
 
 
 def vector(text):
@@ -346,15 +438,18 @@ def main():
     q.add_argument('--axis', type=vector, default=[0.0, 0.0, 1.0])
     q.add_argument('--origin', type=vector, default=[0.0, 0.0, 0.0])
     q.add_argument('--name', default='periodic')
+    q.add_argument('--allow-partial', action='store_true', help='allow a designed residual wall on the original patches')
     q.add_argument('--bashrc', help='OpenFOAM etc/bashrc (default: that of the mesher build in use)')
     args = ap.parse_args()
     try:
         if args.cmd == 'periodic':
-            r = periodic(args.case, args.patches[0], args.patches[1], args.angle, args.axis, args.origin, args.name, args.bashrc)
+            r = periodic(args.case, args.patches[0], args.patches[1], args.angle, args.axis, args.origin, args.name, args.bashrc,
+                         allow_partial=args.allow_partial)
             print('%s: couple %s (%s)' % (args.case, r['couple'], ', '.join(r['patches'])))
             for side, v in sorted(r['coverage'].items()):
                 print('  %s side coverage min/average/max %.4g/%.6g/%.4g' % ((side,) + v))
-            print('  what is not covered stays on %s and %s (a wall turning with the frame in a rotating-frame setup)' % tuple(args.patches))
+            if args.allow_partial:
+                print('  residual area stays on %s and %s as a wall' % tuple(args.patches))
         elif args.cmd == 'assemble':
             r = assemble(args.stator, args.rotor, args.out, args.stator_patch, args.rotor_patch, args.zone, args.bashrc,
                          args.axis, args.origin, args.rpm)
@@ -377,7 +472,7 @@ def main():
                   'the two sides do NOT fit everywhere: uncovered faces act as walls without friction. Mesh the stator with '
                   'the snapped mesher and the rotor snapped or with cut cells and offset layers, and check that both use the '
                   'same interface surface.')
-    except (SlidingError, S.SetupError) as e:
+    except (SlidingError, S.SetupError, OSError) as e:
         sys.exit('error: %s' % e)
 
 

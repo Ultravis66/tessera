@@ -15,6 +15,21 @@ and FMS preserve source patch names. A format with one unlabelled surface region
 filename stem. Use `--surface` to override the resolved input file. The report includes hashes
 of the reference surface and the three boundary files.
 
+## Planar openings and symmetry planes
+
+The optional opening check compares the footprint of each named patch with the union of its input triangles. It uses the original mesh polygons, including their rims and any holes. Missing area, excess area and overlap are measured separately as percentages of the reference area. The distance limit applies to both directions around every projected rim and to mesh displacement normal to the input plane. Mismatched patch names, invalid face rings and mixed winding on the mesh fail the check. A repaired projection of an invalid ring contributes to the area report while its invalidity remains a failure.
+
+The command below uses example limits of 1 mm and 0.1%. Choose limits appropriate to the physical opening and surface precision. The command prints JSON and exits with status 1 when a requested patch fails. It requires the boundary audit dependencies and Shapely 1.8 or later (`python3-shapely` on Ubuntu 22.04). The check runs on demand.
+
+~~~sh
+python3 tools/summary/opening_fidelity.py "$CASE" inlet outlet --distance-m 0.001 --area-pct 0.1
+~~~
+
+Apply this check to a single planar opening per patch or a coplanar collection. For curved farfields use the bidirectional patch distances in the boundary audit. For rotational periodic pairs use the solver's transformed coverage check. A geometric footprint test on each side alone cannot establish partner coverage.
+
+The 3D Cartesian mesher constrains every output patch of OpenFOAM type `symmetryPlane` to its input plane. It follows the actual patch rename and merge map. A point shared by two planes is projected onto their common line. Input faces merged into a single symmetry plane must be coplanar within source precision. The quality loop measures the constrained mesh, and the same constraint applies with the quality loop disabled. This restores the plane condition. The opening check measures the remaining in-plane outline error independently.
+
+
 ## Patch correspondence
 
 The audit matches exact patch names, applies declared `renameBoundary.newPatchNames`
