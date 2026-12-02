@@ -30,14 +30,14 @@ EXE_INC = \
     $(OMP_FLAGS) $(CFMESH_MACROS) \
     -I$(LIB_SRC)/triSurface/lnInclude \
     \
-    -I$(LIB_SRC)/meshTools/lnInclude
+    -I$(LIB_SRC)/meshTools/lnInclude \
+    -I$(LIB_SRC)/meshCheck/lnInclude
 
 LIB_LIBS = $(LIBS) -lstdc++fs
 
 LIB_LIBS += -fopenmp
 
 # Separate Foundation aspect/closure gate for private coordinate transactions.
-EXE_INC += -I$(LIB_SRC)/meshCheck/lnInclude
 LIB_LIBS += -lmeshCheck
 
 # extra compiler flags for a build (e.g. CFMESH_EXTRA_FLAGS=-g for line numbers when profiling)

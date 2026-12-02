@@ -5,7 +5,7 @@
 # tree stays clean. OpenFOAM's bashrc resets FOAM_USER_*, so it is sourced first.
 #
 #   ./build.sh            incremental build
-#   ./build.sh clean      remove build/ and rebuild from scratch
+#   ./build.sh clean      replace the generated source, libraries and binaries
 #   BUILD_DIR=/path ./build.sh   build somewhere else (e.g. while a run uses build/)
 #   OPENFOAM_VERSION=14 ./build.sh   build against OpenFOAM 14 into build-of14/
 #                         (default: 13 if /opt/openfoam13 is installed, else the newest /opt/openfoam<N>)
@@ -24,10 +24,29 @@ fi
 OFV=${OFV:-13}
 BASHRC=${OPENFOAM_BASHRC:-/opt/openfoam$OFV/etc/bashrc}
 [ -f "$BASHRC" ] || { echo "OpenFOAM environment not found: $BASHRC"; exit 1; }
-if [ "$OFV" = 13 ]; then DEF=$ROOT/build; else DEF=$ROOT/build-of$OFV; fi
-B=${BUILD_DIR:-$DEF}
-[ "${1:-}" = clean ] && rm -rf "$B"
+BASHRC=$(realpath "$BASHRC")
 source "$BASHRC" >/dev/null 2>&1 || true
+if [ -z "${WM_PROJECT_VERSION:-}" ] || ! command -v wmake >/dev/null; then
+    echo "Could not load OpenFOAM from $BASHRC" >&2
+    exit 1
+fi
+if [ "$WM_PROJECT_VERSION" = 13 ]; then DEF=$ROOT/build; else DEF=$ROOT/build-of$WM_PROJECT_VERSION; fi
+B=$(realpath -m "${BUILD_DIR:-$DEF}")
+# Never clean an unrelated directory. The marker also binds incremental
+# objects to the installation that supplied their headers and libraries.
+if [ -d "$B" ] && [ -n "$(find "$B" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+    if [ ! -f "$B/openfoam_bashrc" ]; then
+        if [ "${1:-}" = clean ] || [ -e "$B/src" ] || [ -e "$B/bin" ] || [ -e "$B/lib" ]; then
+            echo "Cannot replace existing files in an unmarked build directory: $B" >&2
+            exit 1
+        fi
+    elif [ "${1:-}" = clean ]; then
+        rm -rf -- "$B/src" "$B/lib" "$B/bin"
+    elif [ "$(realpath -m "$(cat "$B/openfoam_bashrc")")" != "$BASHRC" ]; then
+        echo "Build directory belongs to a different OpenFOAM installation. Use a separate BUILD_DIR or rebuild with clean." >&2
+        exit 1
+    fi
+fi
 export FOAM_USER_LIBBIN="$B/lib" FOAM_USER_APPBIN="$B/bin"
 export WM_NCOMPPROCS=${WM_NCOMPPROCS:-$(nproc)}
 mkdir -p "$B/lib" "$B/bin" "$B/src"
