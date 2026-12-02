@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use the process's CPU allocation for the GUI thread selector and the
+  single-node scaling runner, including allocations larger than 64 cores.
+
 - Add opt-in cut-cell refinement for a named closed wall. It can recover missing
   bodies and pinched vertices, checks the rebuilt wall against the input in
   both directions, and preserves the polygons of unrelated boundaries.

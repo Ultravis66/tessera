@@ -38,7 +38,7 @@
     <button id="exportMesh" class="btn" disabled title="Write the finished mesh for another solver: Fluent, STAR-CCM+, SU2, VTK, EnSight">Export…</button>
     <button id="nextStep" class="btn primary" hidden title="Open simulation setup for this mesh">To Simulation &#8594;</button>
     <span id="runMemory" class="small muted" hidden title="Memory the mesher holds, of the machine's total"></span>
-    <input id="runThreads" type="number" min="1" max="64" value="24" title="Threads the mesher uses"> <span class="muted small">threads</span>
+    <input id="runThreads" type="number" min="1" value="1" title="Threads the mesher uses"> <span class="muted small">threads</span>
     <select id="runBuild" hidden title="The build (OpenFOAM version) the run uses"></select>
     <select id="runMesher" title="3D: the mesher for every case. 2D (experimental): one cell thick between two empty planes; the surface must be the outline in the x-y plane extruded along z, with no end faces"><option value="cartesianMesh">3D</option><option value="cartesian2DMesh">2D (experimental)</option></select>
   </div>

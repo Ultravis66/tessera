@@ -39,7 +39,9 @@ python3 tests/tools/scale_mesher.py inputs/propeller build-of14 /scratch/propell
 
 The runner uses one hardware thread per available physical core and spreads
 the selection across visible NUMA nodes. The scheduler's CPU affinity takes
-precedence. `scaling.json` records the selected CPU IDs, build hashes, elapsed
+precedence. The GUI thread selector uses the same available-core count,
+including counts above 64. When the operating system hides sibling topology,
+the available logical CPUs provide the fallback. `scaling.json` records the selected CPU IDs, build hashes, elapsed
 mesher times, speedup, parallel efficiency and the hashes of the five native
 mesh files. Check the runner status and mesh equivalence when comparing times.
 Budget disk space for one output per trial. Tessera's cut-cell engine uses one

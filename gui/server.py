@@ -45,6 +45,8 @@ sys.path.insert(0, str(REPO / 'tools' / 'mesher_mcp'))
 sys.path.insert(0, str(REPO / 'tools' / 'summary'))
 sys.path.insert(0, str(REPO / 'tools' / 'schema'))
 
+sys.path.append(str(REPO / 'tools'))
+from cpu_allocation import physical_cpus  # noqa: E402
 import server as mcp  # noqa: E402  (the MCP tool functions)
 import geometry  # noqa: E402  (geometry tools and the 3D-view action queue)
 sys.path.insert(0, str(HERE))
@@ -758,19 +760,8 @@ def read_meshdict(case):
 
 
 def physical_cores():
-    """The machine's cores (not its hardware threads: the mesher gains nothing from those)."""
-    try:
-        seen, phys = set(), '0'
-        for line in open('/proc/cpuinfo'):
-            if line.startswith('physical id'):
-                phys = line.split(':')[1].strip()
-            elif line.startswith('core id'):
-                seen.add((phys, line.split(':')[1].strip()))
-        if seen:
-            return len(seen)
-    except OSError:
-        pass
-    return os.cpu_count() or 4
+    """Count available physical cores in this workstation or scheduler allocation."""
+    return len(physical_cpus())
 
 
 def local_path(text):

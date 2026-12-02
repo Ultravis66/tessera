@@ -240,7 +240,12 @@ function fillBuilds() {
 }
 async function loadInfo() {
   S.info = await api('info');
-  if (S.info.cores) { $('#runThreads').value = S.info.cores; $('#runThreads').title = 'Threads the mesher uses (this machine has ' + S.info.cores + ' cores)'; }
+  if (S.info.cores) {
+    const threads = $('#runThreads');
+    threads.max = S.info.cores;
+    threads.value = S.info.cores;
+    threads.title = `Mesher threads (${S.info.cores} cores available to this process)`;
+  }
   fillBuilds();
   S.schema = await api('schema');
   S.schemaIndex = new Map(S.schema.map((e) => [e.path + ' ' + e.key, e]));
@@ -967,7 +972,7 @@ async function runMesher() {
   await guarded(async () => {
     const sel = $('#runBuild'); const build = sel && !sel.hidden && sel.value ? sel.value : undefined;
     const mesher = $('#runMesher') ? $('#runMesher').value : undefined;
-    await post('tool/run_mesh', { case: S.case, threads: +$('#runThreads').value || 24, extended: true, overwrite, build, mesher });
+    await post('tool/run_mesh', { case: S.case, threads: +$('#runThreads').value || S.info.cores || 1, extended: true, overwrite, build, mesher });
     wallViews.close(); toast('Mesher started'); S.caseInfo.running = true; S.shownWhileChecking = false; renderStatus(); startPolling(); openLog();
     $('#stopMesh').hidden = false;
   });

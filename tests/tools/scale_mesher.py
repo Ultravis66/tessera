@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Measure one OpenMP meshing job at a time within a Linux workstation or scheduler allocation."""
 import argparse
-from collections import defaultdict
 import hashlib
-from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -15,24 +13,11 @@ import statistics
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from cpu_allocation import physical_cpus  # noqa: E402
+
 RUNNER = Path(__file__).resolve().with_name('run_mesher.sh')
 MESH_FILES = ('points', 'faces', 'owner', 'neighbour', 'boundary')
-
-
-def physical_cpus():
-    """One allowed logical CPU per physical core, interleaved over available NUMA nodes."""
-    seen = set()
-    nodes = defaultdict(list)
-    for cpu in sorted(os.sched_getaffinity(0)):
-        path = Path(f'/sys/devices/system/cpu/cpu{cpu}')
-        siblings = (path / 'topology/thread_siblings_list').read_text().strip()
-        if siblings in seen:
-            continue
-        seen.add(siblings)
-        node = next(path.glob('node[0-9]*'), None)
-        nodes[int(node.name[4:]) if node else 0].append(cpu)
-    return [cpu for group in zip_longest(*(nodes[i] for i in sorted(nodes)))
-            for cpu in group if cpu is not None]
 
 
 def digest(path):
