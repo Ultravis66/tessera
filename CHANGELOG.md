@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- At a change in octree resolution, cut-cell repair now considers a wall
+  cell's parent cube as well as its neighbours before sacrificing the wall
+  face. This prevents a fine cell from leaving a cell-sized protrusion when
+  a split can repair it.
+
 - Ordinary cut cells now recover sharp edges by default, including before
   Constraint Planner and Legacy Enhanced layers. Set `recoverSharpEdges false;`
   in `cutCell` to reproduce the previous behaviour. Offset layers retain their

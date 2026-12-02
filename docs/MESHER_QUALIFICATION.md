@@ -226,3 +226,39 @@ each version, only the unlayered propeller changed its saved mesh. Its cell
 count rose from 457,975 to 458,305, its rotor area rose from 1.07033 to
 1.07059 m², and regular `checkMesh` passed. The single-patch rotated box
 now exercises the implicit default against its previous explicit-on reference.
+
+## Leading-edge wall at a refinement transition
+
+The 14-layer NACA 0012 case had a 2.5 mm leading-edge refinement box,
+a 10 mm target stack and a 0.1 mm first-cell cap. Sharp-edge recovery was
+already enabled. A cut-stage checkpoint showed a protrusion on the lower
+surface at the negative-span tip. The largest wall-vertex error was
+2.763 mm. The mesh passed regular `checkMesh`.
+
+The cut-stage repair found one invalid face on a cell with a volume of
+7.994e-9 m³, about 13.4% of its largest neighbour. Absorbing this cell
+turned its internal grid faces into part of the wing. Considering the
+volume of the parent octree cube when ranking repairs let the mesher split
+the cell behind its wall face. Both the original and corrected cut stages
+met the same validity targets. Neither needed to drop an inverted cell.
+
+With the original case settings, the complete OpenFOAM 13 and 14 meshes
+passed regular `checkMesh`. The largest sampled lower-wall triangle-centre
+error in the leading 35 mm of chord fell from 2.322 mm to 0.154 mm.
+On OpenFOAM 14 the run took 176 s on 16 threads, compared with 143 s
+previously. Reported median stack heights remained 9.84 mm on the lower
+wall, 6.69 mm on the upper wall, and 5.68 mm on the tip. This change is
+confined to repairs that have an octree parent volume available.
+
+A separate case experiment set `absorbFraction`, `absorbInvalidFraction`
+and `finalAbsorbFraction` to zero. Its measured leading-edge error fell to
+0.058 mm and regular checks passed. The extended checks still flagged five
+categories. These settings may leave cells unrepaired on another geometry.
+
+All 14 cut-cell and offset-layer regression fixtures retained their
+version-specific mesh hashes on both OpenFOAM releases. On version 14 the
+layered Rotor 37 and propeller runs also retained byte-identical points,
+faces and patch definitions. A separately generated wing reproduced four
+leading-edge polygon centres more than 1 mm from the input geometry on the
+previous release and zero with the repair. Eight such samples farther aft,
+with a peak of 1.215 mm, stayed at the same coordinates and distances.

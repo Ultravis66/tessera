@@ -825,6 +825,16 @@ void repairCutMesh
             for( const auto& x : cf[c] ) if( !nfBoundary[x.first] ) v = max(v, VV[other(x.first, c)]);
             return v;
         };
+        // At a refinement transition an uncut fine cell can be one eighth
+        // of its coarse neighbour. Use the parent cube when judging whether
+        // removing this cell would displace the wall by a whole local cell.
+        auto substantialWallCell = [&](const label c) -> bool
+        {
+            scalar reference = largestNeighbourVol(c);
+            if( cellRef && c < label(cellRef->size()) && (*cellRef)[c] > 0 )
+                reference = min(reference, (*cellRef)[c]);
+            return VV[c] >= rs.absorbFraction*reference;
+        };
         // depth of the pit that absorbing cell x would leave on a layered
         // wall, measured along the wall normal and added to that of a pit
         // x already stands in; limit: the depth from which it counts as a
@@ -1854,10 +1864,10 @@ void repairCutMesh
                     cand x; x.kind = 2; x.cells = {c}; x.pt = -1; x.to = Zero;
                     const bool fails = failsCheckMesh(c);
                     x.after = evalAbsorb(c, fails ? rs.absorbInvalidFraction : rs.absorbFraction, x.before);
-                    // not small beside the cells it touches (the size test above also looks two cells
-                    // away, where the grid may be a level coarser: a full cell at a refinement step
-                    // counts as small there)
-                    x.big = VV[c] >= rs.absorbFraction*largestNeighbourVol(c);
+                    // Absorption eligibility above looks two neighbours away. Rank
+                    // wall-preserving alternatives against the local cell size
+                    // before selecting a removal that would expose grid faces.
+                    x.big = substantialWallCell(c);
                     // such a cell that passes the mesh check as it is (its faces are only above the
                     // targets) stays: absorbed, it leaves a pit of its own size in the wall, which
                     // is worse than a face a tenth over the target
@@ -2078,7 +2088,7 @@ void repairCutMesh
                 if( !best )
                 {
                     bool bigCell = false;
-                    for( const cand& x : cands ) if( x.kind == 5 && x.cone && VV[x.cells[0]] >= rs.absorbFraction*largestNeighbourVol(x.cells[0]) ) bigCell = true;
+                    for( const cand& x : cands ) if( x.kind == 5 && x.cone && substantialWallCell(x.cells[0]) ) bigCell = true;
                     if( bigCell )
                         for( const cand& x : cands )
                             if( !best && x.kind == 5 && x.cone && x.after.nInv == 0 && x.after.mx <= 1.25 && better(x.after, x.before) ) best = &x;
