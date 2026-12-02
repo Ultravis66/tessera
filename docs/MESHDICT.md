@@ -187,9 +187,10 @@ thickness, and every cut face is extruded back to its nearest wall points and sp
 
 What it gives:
 
-* The thickness the settings ask for (first cell height times the growth over `nLayers`),
-  independent of the cell size, and a first cell of exactly `maxFirstLayerThickness`.
-* Straight layer lines normal to the wall.
+* A physical target stack built from `maxFirstLayerThickness`, the growth ratio and
+  `nLayers`. Edge thinning, available clearance and quality repairs can reduce the
+  first cell and the total height locally.
+* Wall-normal extrusion on smooth walls. Columns can lean near curved surfaces and junctions.
 * Layers on nearly the whole wall: 97% of the full-size propeller carries all 15 layers
   (the other methods: 36 to 56% on the same geometry, coarser).
 * Speed: the full-size propeller (10.5 million cells) takes about 3.5 minutes.
@@ -206,18 +207,12 @@ What it needs (clean geometry):
 * Offset layers always uses cut cells, including with `cutCell/enabled false` or no
   `cutCell` block. Other cut-cell settings can still tune the cut. Keep the quality loop on.
 
-What it cannot do yet:
-
-* Two layered walls meeting in a concave corner (a blade on a hub when both carry layers).
-  The corner needs its own block of cells, which is not built.
-* A layered wall crossing an inlet, outlet or periodic plane.
-* Gaps narrower than two layer thicknesses (a tip clearance).
-
-Rotor37 fails for the first two reasons; use Legacy enhanced or Constraint planner there. Wall-
-resolved external flow at high speed, where the near-wall cells must have an exact height
-and wall-normal lines, is the kind of case this method is meant for; it has not been run
-on one yet. Numbers:
-[reports/BOUNDARY_LAYER_OPTIONS_2026-11-19.html](reports/BOUNDARY_LAYER_OPTIONS_2026-11-19.html).
+Concave corners between layered walls, intersections with domain openings, and gaps narrower
+than two requested stacks can limit layer coverage and clearance. On the tested Rotor 37
+case, Offset passed ordinary `checkMesh` and all sampled gap lines reached the named walls.
+Local blade-to-shroud contact still appeared on the written mesh. Inspect narrow passages
+with the [gap walk](BOUNDARY_AUDIT.md#tip-clearance-and-fluid-connectivity). Measurements for
+the tested wall settings are in the [three-geometry qualification](MESHER_QUALIFICATION.md).
 
 ## Gap fill: a set number of cells across a narrow gap
 
@@ -259,7 +254,7 @@ or omitted, and cut cells when it is true. `legacy` supports only snapped cells.
 
 Run cut cells with the quality loop on (the default): two kinds of cell are not cured
 by the repair alone and need the loop's local refinement. Serial and OpenMP only (no
-MPI). Results and open items: [reports/CODE_REVIEW_2026-11-19.md](reports/CODE_REVIEW_2026-11-19.md).
+MPI). See the [quality loop and repair stages](ARCHITECTURE.md#quality-loop-meshquality-in-meshdict).
 `meshRepair` runs the same repair on an existing mesh.
 
 ## Quality targets: skewness-driven repair (on by default)

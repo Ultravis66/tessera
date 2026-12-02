@@ -7,7 +7,7 @@ prepares the geometry, runs the mesher, sets up and runs the OpenFOAM simulation
 and shows the results. Everything builds and runs inside the repository folder: nothing is
 installed into OpenFOAM, and no root rights are needed.
 
-Version 2.0.0, the first release of this repository (see [CHANGELOG.md](CHANGELOG.md)).
+Private development build for Tessera 2.0.0. Changes are recorded in the [changelog](CHANGELOG.md).
 Licence GPL-3.0 ([COPYING](COPYING)); origins and credits below and in [NOTICE](NOTICE).
 
 ## Quick start
@@ -64,7 +64,7 @@ choose). Three ways to mesh a wall:
 
 | | Snapped (default) | Cut cells | Offset layers |
 |---|---|---|---|
-| How | grid points are moved onto the surface | cubes are sliced by the surface | sliced, then layers of exact thickness are built between the cut and the wall |
+| How | grid points are moved onto the surface | cubes are sliced by the surface | cells are cut at the layer front and extruded back to the wall |
 | Use it for | pipes, ducts, bluff bodies, rotors: anything without knife-thin edges | geometry the snapped mesher cannot follow; compressible flow without layers | external flow where the first cell height matters (airfoils, plates) |
 
 Around them:
@@ -131,6 +131,7 @@ validated"). The meshes and results are published separately: https://github.com
   validated and what not
 * [meshDict guide](docs/MESHDICT.md) and the [settings reference](docs/MESHDICT_REFERENCE.md)
 * [Architecture](docs/ARCHITECTURE.md): the meshing pipeline and where each stage lives
+* [Mesher qualification on the wing, Rotor 37 and propeller](docs/MESHER_QUALIFICATION.md)
 * [Development](docs/DEVELOPMENT.md): building, the regression rule, tests, conventions
 * [GUI](gui/README.md), the [assistant design](docs/GUI_AI_SPEC.md), the
   [solver add-ons](tools/solver/openfoam/README.md) and the
@@ -143,9 +144,11 @@ From the guide, which has the measurements behind each.
 * **checkMesh is the gate, not proof of accuracy.** Regular `checkMesh` must pass; the extended
   checks (`-allGeometry -allTopology`) are tracked but not gating. Layer coverage is reported by
   wall area; point counts overstate it.
-* **Snapped boundary layers cannot be sized for the flow.** The whole stack is about 0.75 of the
-  wall cell; `nLayers` and the ratio only divide it, and `maxFirstLayerThickness` is an upper
-  limit, not a target. For a given first cell height use offset layers.
+* **Requested and achieved layer heights can differ.** On a 3D mesh with at least two
+  layers, Legacy Enhanced and Constraint Planner accept a total wall-normal height in
+  metres. Cell size, curvature and available clearance limit the achieved stack.
+  Inspect coverage and achieved height separately on each wall. See the
+  [layer-height measurements](docs/BOUNDARY_LAYER_HEIGHT_STUDY.md).
 * **Snapped layers fail at a sharp trailing edge with many layers** (NACA 0012 at 8 degrees: three
   layers mesh cleanly, eight leave inverted cells). Cut cells and offset layers mesh it.
 * **Cut cells** give 1.7 to 2.3 times the cells of the snapped mesh and irregular cells at the

@@ -10,12 +10,14 @@ is `cartesianMesh`; the work happens in `libmeshLibrary`.
 source/
   executables/
     cartesianMesh/             main(): the quality loop around the generator
+    cartesian2DMesh/           writes a planar mesh with empty front and back patches
     meshRepair/                the cut-cell repair on an existing mesh
     meshQualityFields/         OpenFOAM's per-cell quality measures (for the GUI)
     meshDebug/                 probes of single faces and cells (for the GUI)
   meshLibrary/
     cartesianMesh/             cartesian mesher: octree -> template mesh -> generator
-    cartesian2DMesh/ tetMesh/ voronoiMesh/   other cfMesh meshers (library code only)
+    cartesian2DMesh/           generator used by the 2D executable
+    tetMesh/ voronoiMesh/      other cfMesh generators in the library
     utilities/                 everything the meshers share, see below
 schema/                        every meshDict setting (type, default, tier, help)
 gui/                           browser GUI and its server
@@ -77,6 +79,14 @@ validity measure gets worse, and it evaluates only the cells it touches.
 
 With cut cells, the repair gate runs once more after these repairs, before the pass is
 measured (`cartesianMeshGenerator::cutCellFinalRepair`).
+
+On a snapped mesh, the executable can reopen the best pass once for the final
+validity gate. The skewness-only branch in `cutCellFinalRepair.H` restricts
+changes to interior topology and verifies every ordered boundary polygon.
+`cutCellWriteMesh.H` maps selected faces before changing the mesh.
+The normal runner then checks the written mesh with OpenFOAM. The
+[developer guide](DEVELOPMENT.md#checking-a-snapped-skewness-rescue) covers
+refusal conditions and how to reproduce the same-run boundary comparison.
 
 Boundary-layer refinement is transactional: a recovery snapshot is taken before refinement,
 and a rejected refinement rolls back to it instead of aborting.

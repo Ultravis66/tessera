@@ -31,7 +31,7 @@ gets on it, which is why the validation cases exist.
 | Cells at the wall | regular, follow the surface | irregular pieces | regular layer cells, irregular behind them |
 | Cell count | lowest | 1.7 to 2.3 times the snapped mesh | between the two |
 | Sharp or thin features | snapping can invert cells | cutting can leave pits at a tip | local thinning can keep the stack usable |
-| Conventional boundary-layer thickness | tied to the wall cell: the whole stack is about 0.75 of it | about 0.25 to 0.5 of the wall cell | requested first cell, ratio and count, subject to corner thinning and repair |
+| Conventional layers without an explicit total-height target | tied to the wall cell: the whole stack is about 0.75 of it | about 0.25 to 0.5 of the wall cell | requested first cell, ratio and count, subject to corner thinning and repair |
 | Use it for | pipes, ducts, bluff bodies, rotors: anything without knife-thin edges | geometry the snapped mesher cannot follow; compressible flow without layers | external flow where the first cell height matters (airfoils, plates) |
 
 Things that are easy to miss:
@@ -158,7 +158,7 @@ accepts a total stack thickness in metres. This target can grow or contract the 
 Measure the result on the skins and tips separately. Clearance, sharp corners and subdivision
 rollback can limit coverage. See [measured results on Foundation 13 and 14](BOUNDARY_LAYER_HEIGHT_STUDY.md).
 
-The **layer preview** in the Boundary layers tab shows the stack you will get before you run,
+The **layer preview** in the Boundary layers tab shows the requested stack before you run,
 and the **layer report** after a run shows what was made: the share of the wall that has
 layers, the first cell, the ratio and the jump in size to the cell above the stack.
 

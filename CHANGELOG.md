@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Recover excessive skewness on eligible snapped meshes through interior changes while
+  preserving the ordered boundary polygons. Face and point selections must survive
+  remapping. The reader supports polyhedral cells with more than 255 faces.
+- Restore the best relaxed layer-untangling state only after a repeatable quality
+  comparison when the stored and recomputed counts differ. Untyped imported STL
+  and OBJ regions start as generic patches. Native boundary types are retained.
+- Reuse the boundary-point map while evaluating folded layer columns. This removes
+  repeated whole-boundary scans during a read-only stage.
+- Compare source and written whole-boundary component counts in the fidelity audit.
+  The optional component-count check detects extra disconnected shells in a completed
+  mesh. See [the boundary audit guide](docs/BOUNDARY_AUDIT.md#detached-boundary-components).
+- Clear previous quality reports on a rerun, record failed check processes, and show
+  total meshing time including final repair. Reused validation-archive scratch
+  folders preserve previous files and an archive must contain a result to pass.
+
 ## 2.0.0 (first release of Tessera)
 
 The first release of this repository. It continues cfMesh-OpenFOAM13 1.0.0 (a port of cfMesh to

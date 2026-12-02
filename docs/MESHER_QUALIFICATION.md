@@ -1,0 +1,83 @@
+# Mesher qualification on three fluid volumes
+
+December 2026. This private working build was reviewed on the NACA 0012 wing in a spherical fluid volume, Rotor 37, and the propeller. Ordinary OpenFOAM mesh quality, fidelity to the supplied surface, and runtime were judged separately.
+
+## Scaling
+
+The host was an AMD Ryzen 9 7950X3D with 16 physical cores. Each mesh ran alone with OpenMP pinned to one hardware thread on each selected physical core. The table gives mesher-process wall seconds from the external timer on OpenFOAM Foundation 13. The time includes local repairs and mesh writing. Post-run geometry audits and OpenFOAM checks are timed separately from the mesher. Each thread count has one observation per row, with an additional 16-core before/after pair on Rotor 37.
+
+| Geometry and setting | Cells | 1 core | 4 cores | 8 cores | 16 cores | 1 to 16 speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| NACA wing in sphere, Offset / on | 768,736 | 63.39 | 27.94 | 22.20 | 20.22 | 3.14× |
+| Rotor 37, Offset / on | 844,115 | 89.22 | 46.18 | 37.23 | 38.32 | 2.33× |
+| Propeller, Constraint Planner / off | 545,095 | 31.90 | 15.24 | 12.28 | 12.87 | 2.48× |
+
+On these three benchmarks, all five native mesh files (points, faces, boundary, owner and neighbour) were byte-identical across the four thread counts. Eight cores edged out 16 on the propeller and Rotor 37. The extra cores still helped the wing. These single observations describe the tested machine and case settings.
+
+Rotor’s folded-column search used to construct a smoother for each candidate cell. Each construction classified every boundary point. The search now shares one read-only geometry object across all candidates. The quality criteria and iteration order are unchanged.
+
+| Rotor 37 offset, 16 physical cores | Before (s) | After (s) | Fold repair before (s) | Fold repair after (s) |
+|---|---:|---:|---:|---:|
+| Sweep | 46.44 | 38.32 | 12.15 | 3.77 |
+| Reverse-order repeat | 38.87 | 35.35 | 7.40 | 3.61 |
+
+## Geometry and acceptance
+
+The 18 final runs include nine version/geometry/setting combinations at 16 cores and nine lower-core repeats. All passed ordinary `checkMesh -constant`. The cut switch is the requested setting. Offset builds the layer front on cut topology under either switch setting. All 18 runs completed within the watchdog limits. No flow solver was run during this qualification.
+
+| Version | Geometry | Layers / cut switch | Cells | Max skew | Max non-orthogonality (°) | Mesher (s) |
+|---|---|---|---:|---:|---:|---:|
+| 13 | Propeller | Constraint Planner / off | 545,095 | 2.995 | 69.76 | 12.87 |
+| 13 | Rotor 37 | Offset / on | 844,115 | 3.521 | 82.55 | 38.32 |
+| 13 | NACA wing in sphere | Legacy Enhanced / off | 2,297,534 | 3.497 | 79.50 | 102.06 |
+| 13 | NACA wing in sphere | Offset / on | 768,736 | 3.530 | 81.08 | 20.22 |
+| 14 | Propeller | Legacy Enhanced / on | 1,129,956 | 3.914 | 84.14 | 104.84 |
+| 14 | Propeller | Offset / off | 578,321 | 3.498 | 79.99 | 10.08 |
+| 14 | Rotor 37 | Constraint Planner / off | 415,139 | 3.797 | 84.72 | 122.29 |
+| 14 | Rotor 37 | Offset / off | 844,115 | 3.521 | 82.55 | 36.00 |
+| 14 | NACA wing in sphere | Constraint Planner / on | 2,722,065 | 3.498 | 79.88 | 79.62 |
+
+Sixteen final meshes were byte-identical to the comparison build on all five native mesh files. The other two were wing cases with the same faces, patch definitions and cell addressing. The cut wing had identical boundary coordinates. Ten snapped-wing boundary vertices differed by at most 19.3 picometres between runs. Repeating the surface audits returned the same wall peak, 99th percentile and area above the distance thresholds.
+
+### NACA wing in sphere
+
+The wing formed one connected closed wall under all three tested layer methods. The largest sampled interior distance to the input surface was 0.89 mm on snapped Legacy Enhanced, 6.77 mm on cut Constraint Planner and 8.14 mm on Offset. The largest Offset vertex deviation was 8.33 mm. The old failing control contained a detached 20-triangle wall approximately 1.38 m from the wing. Ordinary mesh checks had accepted that older mesh. The component and distance audits detected it.
+
+### Propeller
+
+The reference contains a connected rotor wall and a separate enclosure. Snapped Constraint Planner and Offset reproduced those two components. Sampled peak wall-interior errors were 1.84 mm and 4.12 mm respectively.
+
+With standard cuts, Legacy Enhanced reproduced 47 extra closed shells around the propeller, despite passing ordinary checks. Their combined area was about 1.17 cm², and their total excluded volume about 13 mm³. The largest sampled distance on the full propeller wall was 6.35 mm. The worst shell-interior distance was 0.63 mm. A checkpoint after template generation already contained all 47 shells before layers were generated. The same defect was present in earlier cut Constraint Planner results.
+
+For this four-layer propeller, enabling both existing options below on copies of the same input produced one connected rotor wall with Legacy Enhanced and Constraint Planner on OpenFOAM 13 and 14. The whole boundary then had the expected two components.
+
+```foam
+cutCell
+{
+    enabled true;
+    cutThinParts true;
+    recoverSharpEdges true;
+}
+```
+
+The test used a nominal 6.25 mm rotor surface cell size, a first-layer cap of 0.60 mm, growth ratio 1.3 and local layer repair enabled. In the complete Legacy Enhanced mesh, the sampled peak wall-interior error fell from 6.35 to 3.42 mm and the vertex peak from 6.66 to 3.65 mm. The two methods retained all four layers on about 97.3% of the sampled wall area. The settings took roughly 173–176 s on 16 cores. The standard cut Legacy Enhanced case was faster. Five categories still failed the extended checks in both Legacy meshes. Thin-part recovery decreased face-tet flags but increased low-weight and low-volume-ratio faces. These results qualify this resolution and geometry.
+
+A separate trial with only `finalRepairKeepWallClosed true` still had the 47 shells in its saved pass and seven validity errors in a subsequent pass. It was stopped at 4 min 57 s. A closed shell can enclose an unintended pocket.
+
+### Rotor 37
+
+The snapped Constraint Planner mesh retained only 11.72% of the input blade-tip patch area. The cell walk verified a fluid passage across 9.54% of the sampled tip area. Some blade and shroud polygons shared edges where the input surfaces are separate. Offset retained the named tip and all 144 clearance probes hit both walls, but the minimum measured gap was 94.3% of the input gap and the cell walk verified a connected passage on 98.5% of the sampled tip area. Direct edge checks still found local blade-to-shroud contact. These meshes need a separate clearance assessment before a tip-leakage study.
+
+On the snapped repair path, snapshots taken either side of the repair in the same run showed exactly the same ordered boundary coordinates, polygons and patch metadata on all 73,324 Rotor faces and 99,171 wing faces. Preserving the existing boundary during repair cannot recover a tip patch that was already under-resolved.
+
+## Reproducing the checks
+
+Use separate case copies and version-specific builds. Retain the original geometry, dictionary and OpenFOAM version for each comparison. Use the same physical CPU list for each repeated timing. The example below uses 16 physical cores on a host with adjacent sibling CPU IDs. Verify this mapping with `lscpu -p=CPU,CORE` before choosing an affinity mask.
+
+```sh
+OPENFOAM_VERSION=14 ./build.sh
+OMP_DYNAMIC=FALSE OMP_PROC_BIND=spread OMP_PLACES=cores taskset -c 0-30:2 tests/tools/run_mesher.sh "$CASE" "$PWD/build-of14" 16 30 8
+python3 tools/summary/boundary_audit.py "$CASE" --out "$AUDIT" --require-component-count
+```
+
+Compare both directions of distance in the [boundary audit](BOUNDARY_AUDIT.md), inspect the patch-specific junctions, and use the named tip/shroud gap walk for tip-clearance work. Component counts alone cannot rule out a spike attached to a wall or a mislabeled patch. The extended OpenFOAM checks and solver accuracy have separate acceptance criteria.

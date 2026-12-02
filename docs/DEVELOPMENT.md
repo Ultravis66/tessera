@@ -13,6 +13,10 @@ OPENFOAM_BASHRC=/path/etc/bashrc ./build.sh   # any other OpenFOAM installation
 ./build.sh clean                          # from scratch
 ```
 
+Use separate build directories for the two OpenFOAM installations. The script
+resolves relative build paths and checks the recorded environment before reusing
+objects. A clean build replaces its generated source, binaries and libraries.
+
 Each build records the OpenFOAM it was made with (`<build>/openfoam_bashrc`); the run
 scripts source that one. The two versions share one source tree; the few differences
 are behind `#if CFMESH_OF_VERSION >= 14`. The build log is `<build>/build.log` and
@@ -36,6 +40,11 @@ than 4 percent available while the mesher holds more than half; `MEMORY_GUARD=0`
 that off). A mesh whose layers were
 never subdivided is flagged `-LAYERS-UNSPLIT`. Judge layers by wall area
 (`layer_coverage.py`), not by the mesher's point-based coverage line.
+
+On a repeated run the runner clears its previous generated quality reports before
+starting. An early refusal cannot inherit the previous mesh check. The external
+`log.time` measures the mesher process, including final repair and writing.
+Post-run OpenFOAM checks and optional layer reports run afterward.
 
 When the quality loop makes several meshes, the runner derives the layer-refinement status from
 the pass written to disk. A rollback to the macro layer in that pass adds `-LAYERS-UNSPLIT`,
@@ -67,6 +76,10 @@ the last few digits across independent runs.
 ```bash
 python3 tests/tools/check_snapped_skew_rescue.py /path/to/kept /path/to/rescued
 ```
+
+To exercise reading a saved cell with more than 255 faces, run
+`tests/regression/check_wide_cell_read.sh build` and repeat with `build-of14`.
+The probe checks all 262 face labels on each of two adjoining polyhedra.
 
 The check follows selected faces and points through label renumbering. A missing
 selected face, cell selections or zone addressing can cause the gate to retain
