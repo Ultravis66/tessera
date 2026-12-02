@@ -15,6 +15,21 @@ and FMS preserve source patch names. A format with one unlabelled surface region
 filename stem. Use `--surface` to override the resolved input file. The report includes hashes
 of the reference surface and the three boundary files.
 
+## Detached boundary components
+
+The JSON field `boundaryComponents` compares all input triangles with all original
+mesh boundary polygons. Components connect through shared indexed edges across patch
+names. Triangulation diagonals and vertex-only contact do not join components.
+The report also counts edges incident to one face or more than two faces on each
+surface. The source uses the point indexing returned by its file reader.
+
+Use `--require-component-count` when the input represents the complete boundary
+of the requested fluid domain. The command still writes its report and exits with
+status 1 if the counts differ. A wing and a separate outer sphere normally give
+two components. Legitimate multi-body inputs can have more. Equal totals alone
+cannot establish wall fidelity or detect every closed gap. For a thin clearance,
+inspect the patch junctions and the gap walk as well.
+
 ## Planar openings and symmetry planes
 
 The optional opening check compares the footprint of each named patch with the union of its input triangles. It uses the original mesh polygons, including their rims and any holes. Missing area, excess area and overlap are measured separately as percentages of the reference area. The distance limit applies to both directions around every projected rim and to mesh displacement normal to the input plane. Mismatched patch names, invalid face rings and mixed winding on the mesh fail the check. A repaired projection of an invalid ring contributes to the area report while its invalidity remains a failure.

@@ -234,6 +234,44 @@ def edge_groups(tri, face_ids=None):
     return points[starts[:-1]], faces, forward, starts[:-1], np.diff(starts)
 
 
+def polygon_components(sizes, vertices):
+    """Count surfaces joined along original polygon edges, across patch names."""
+    faces = np.repeat(np.arange(len(sizes)), sizes)
+    if not len(faces):
+        return {'count': len(sizes), 'openEdges': 0, 'nonManifoldEdges': 0}
+    ends = np.cumsum(sizes)[sizes > 0] - 1
+    following = np.roll(vertices, -1)
+    following[ends] = vertices[ends - sizes[sizes > 0] + 1]
+    # Repeated consecutive vertices have no edge length in the index graph.
+    used = vertices != following
+    edges = np.column_stack((vertices[used], following[used]))
+    edges.sort(axis=1)
+    order = np.lexsort((edges[:, 1], edges[:, 0]))
+    edges, faces = edges[order], faces[used][order]
+    if not len(edges):
+        return {'count': len(sizes), 'openEdges': 0, 'nonManifoldEdges': 0}
+    starts = np.r_[0, np.flatnonzero(np.any(np.diff(edges, axis=0), axis=1)) + 1]
+    counts = np.diff(np.r_[starts, len(edges)])
+    # For a non-manifold edge, link all incident faces to its first face.
+    left = np.repeat(faces[starts], counts - 1)
+    right = faces[np.arange(len(faces)) != np.repeat(starts, counts)]
+    graph = coo_matrix((np.ones(len(left), bool), (left, right)), shape=(len(sizes), len(sizes)))
+    count = connected_components(graph, directed=False, return_labels=False)
+    return {'count': int(count), 'openEdges': int(np.count_nonzero(counts == 1)),
+            'nonManifoldEdges': int(np.count_nonzero(counts > 2))}
+
+
+def boundary_components(source_triangles, offsets, vertices, patches):
+    reference = polygon_components(np.full(len(source_triangles), 3), source_triangles.ravel())
+    sizes, rings = [], []
+    for _, start, count in patches:
+        if count:
+            sizes.append(np.diff(offsets[start:start + count + 1]))
+            rings.append(vertices[offsets[start]:offsets[start + count]])
+    mesh = polygon_components(np.concatenate(sizes), np.concatenate(rings))
+    return {'reference': reference, 'mesh': mesh, 'difference': mesh['count'] - reference['count']}
+
+
 def source_orientation(data):
     """Use input winding on locally coherent triangles away from non-manifold seams."""
     _, faces, forward, start, counts = edge_groups(data.tri)
@@ -561,6 +599,7 @@ def audit(case, out, *, surface=None, overrides=None, absolute=.0005, components
               'boundaryInputSha256': {name: sha256(case / 'constant/polyMesh' / name)
                                       for name in ('points', 'faces', 'boundary')},
               'coordinateUnits': 'input coordinates', 'absoluteThreshold': absolute, 'numericFloor': floor,
+              'boundaryComponents': boundary_components(st, offsets, labels, mesh_patches),
               'patchMapping': targets, 'missingMeshPatches': missing, 'unmappedMeshPatches': unmatched,
               'emptyMeshPatches': sorted(name for name, _, count in mesh_patches if count == 0),
               'patches': {}, 'layers': existing_layers(case, mesh_patches, (mp, offsets, labels))}
@@ -621,6 +660,8 @@ def main():
     parser.add_argument('--absolute', type=float, default=.0005,
                         help='absolute error threshold in input coordinate units (default: 0.0005)')
     parser.add_argument('--components', type=int, default=5, help='number of largest components detailed per threshold')
+    parser.add_argument('--require-component-count', action='store_true',
+                        help='fail if the whole written boundary and input have different component counts')
     parser.add_argument('--json-only', action='store_true', help='skip writing ParaView data')
     args = parser.parse_args()
     case, out = args.case.resolve(), args.out.resolve()
@@ -636,9 +677,16 @@ def main():
                        components_limit=args.components, export=not args.json_only)
     except (KeyError, OSError, RuntimeError, ValueError, re.error) as exc:
         parser.exit(1, f'{exc}\n')
+    topology = result['boundaryComponents']
+    if topology['difference']:
+        print(f"Boundary component counts differ: input {topology['reference']['count']}, "
+              f"mesh {topology['mesh']['count']}. Inspect detached or missing surfaces.")
     measured = sum('meshToReference' in row for row in result['patches'].values())
     print(f'{case.name}: compared {measured}/{len(result["patches"])} named patches, wrote {out / "report.json"}')
+    if args.require_component_count and topology['difference']:
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

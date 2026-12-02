@@ -12,7 +12,7 @@ import vtk
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/summary'))
 from boundary_audit import (Locator, Triangles, add_block, audit, components, existing_layers,  # noqa: E402
-                            indexed_polydata, interface_reports, measure_patch, patch_mapping, write_surfaces)
+                            boundary_components, indexed_polydata, interface_reports, measure_patch, patch_mapping, write_surfaces)
 
 
 class BoundaryAuditTest(unittest.TestCase):
@@ -49,6 +49,20 @@ class BoundaryAuditTest(unittest.TestCase):
         mesh = Triangles(points, np.array([[0, 1, 2], [0, 2, 3], [1, 4, 5]]), np.arange(3))
         active = np.ones(3, bool)
         self.assertEqual(components(mesh, active, mesh.area, np.zeros(3), mesh.coords.mean(1), 5)['count'], 2)
+
+    def test_component_count_uses_original_edges_across_patch_names(self):
+        # A quad and triangle meet across a patch seam. Another triangle only
+        # touches a vertex. A third coincides with a potential quad diagonal.
+        # Neither is connected to the quad through a physical polygon edge.
+        refs = np.array([[0, 1, 2], [0, 2, 3], [3, 2, 4]])
+        sizes = [4, 3, 3, 3]
+        vertices = np.array([0, 1, 2, 3, 3, 2, 4, 0, 5, 6, 0, 2, 7])
+        result = boundary_components(refs, np.r_[0, np.cumsum(sizes)], vertices,
+                                     [('side', 0, 1), ('tip', 1, 3)])
+        self.assertEqual(result['reference']['count'], 1)
+        self.assertEqual(result['mesh']['count'], 3)
+        self.assertEqual(result['difference'], 2)
+        self.assertEqual(result['mesh']['nonManifoldEdges'], 0)
 
     def test_named_rim_distance_and_unmatched(self):
         points = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., -1., 0.]])
