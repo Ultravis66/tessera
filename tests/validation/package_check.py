@@ -15,7 +15,8 @@ Meshes one small regression case (sphere_box_snapped, one thread, a few seconds)
   4. the privacy scan: a clean run passes; a local path in a copied log is cleaned on the way; an e-mail
      address in a variant's note fails the run (exit 3); the scan alone fails on a file with a local path;
   5. the download: `package.py verify` unzips it and the project's results reader loads every variant with
-     the cell count of its result.json (and checkMesh passes, when OpenFOAM is there);
+     the cell count of its result.json (and checkMesh passes, when OpenFOAM is there); an archive without
+     any case variants fails verification;
   6. one zip per variant above --split-mb; --standalone writes one case as a repository of its own;
      --finished-markers skips a case without a marker.
 """
@@ -233,6 +234,15 @@ def main():
     rc, txt = run(args)
     check(rc == 0 and sum(1 for ln in txt.splitlines() if ln.startswith('OK')) == 2, 'verify: both variants load with the cell count of result.json%s\n%s' % (
         ' and pass checkMesh' if bashrc else '', txt.strip()))
+
+    empty = work / 'without_variants.zip'
+    with zipfile.ZipFile(empty, 'w') as z:
+        z.writestr('fake_a/VIEW.md', 'This archive contains no case variants.\n')
+    marker = work / 'unzipped' / 'retain.txt'
+    marker.write_text('existing scratch content')
+    rc, txt = run(['verify', empty, '--scratch', work / 'unzipped'])
+    check(marker.read_text() == 'existing scratch content', 'reused verification folder retains earlier files')
+    check(rc == 1 and 'no case variants' in txt, 'verify rejects an archive without case variants')
 
     print('4b. privacy: an e-mail address in a variant note fails the run; the scan alone finds a local path', flush=True)
     r = json.loads((root / 'fake_b' / 'b_offset' / 'result.json').read_text())

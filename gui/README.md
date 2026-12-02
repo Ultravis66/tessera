@@ -10,8 +10,8 @@ gui/run_gui.sh            # then open http://localhost:8765
 gui/run_gui.sh --remote   # all interfaces + access token (SSH tunnel / private network only)
 ```
 
-Private by default: the server listens on 127.0.0.1 only. Cases are read and created only
-below the work root (default `cases/` in the repository, `--work-root` to change).
+The server listens on 127.0.0.1 by default. Cases live in the configured case folders.
+The default folder is `cases/` in the repository. Use `--work-root` to change it.
 
 ## Starting a case
 
@@ -27,7 +27,8 @@ below the work root (default `cases/` in the repository, `--work-root` to change
   opened this way joins the case list; a folder of cases can be added whole ("Add them all to
   my case list") and taken out again with the x beside its name. No restart is needed.
 * The case folders are kept in `~/.config/mesher-gui/case_roots.json`; the file can also be
-  edited by hand, and a running GUI follows it. (When the folders are given with `--work-root`
+  edited by hand as a JSON array of folder paths, and a running GUI follows it.
+  (When the folders are given with `--work-root`
   or `MESHER_WORK_ROOT`, additions last until the server stops. With `--remote` the folder
   browser is off.)
 

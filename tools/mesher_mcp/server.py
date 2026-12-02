@@ -56,7 +56,10 @@ _roots_config_mtime = None
 
 def _config_roots():
     try:
-        return [Path(x).expanduser().resolve() for x in json.loads(ROOTS_CONFIG.read_text()) if isinstance(x, str) and x]
+        paths = json.loads(ROOTS_CONFIG.read_text())
+        if not isinstance(paths, list):
+            return []
+        return [Path(x).expanduser().resolve() for x in paths if isinstance(x, str) and x]
     except (OSError, ValueError):
         return []
 

@@ -47,6 +47,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -1206,13 +1207,19 @@ def verify(opts):
     """Unzip a download into a scratch folder and load every variant with the project's results reader."""
     import fields as FIELDS
     scratch = Path(opts.scratch).resolve()
-    if scratch.exists():
-        shutil.rmtree(scratch)
-    scratch.mkdir(parents=True)
+    scratch.mkdir(parents=True, exist_ok=True)
+    # Keep previous extractions and user files. A fresh directory also prevents
+    # a second archive from passing on the strength of a previous result.
+    scratch = Path(tempfile.mkdtemp(prefix='verify-', dir=scratch))
+    print(f'Extracting to {scratch}')
     with zipfile.ZipFile(opts.zip) as z:
         z.extractall(scratch)
+    results = sorted(scratch.glob('*/*/result.json'))
+    if not results:
+        print('FAIL no case variants with result.json in the archive')
+        return 1
     ok = True
-    for res in sorted(scratch.glob('*/*/result.json')):
+    for res in results:
         d = res.parent
         r = json.loads(res.read_text())
         t = str(r['time'])
@@ -1227,7 +1234,7 @@ def verify(opts):
             good, line = False, line + 'NOT READ: %s' % e
         if opts.checkmesh:
             bashrc = opts.bashrc
-            p = subprocess.run(['bash', '-c', 'source "%s" >/dev/null 2>&1; checkMesh -constant' % bashrc], cwd=str(d),
+            p = subprocess.run(['bash', '-c', 'source "$1" >/dev/null 2>&1; checkMesh -constant', 'verify', bashrc], cwd=str(d),
                                capture_output=True, text=True)
             passed = p.returncode == 0 and 'Mesh OK.' in p.stdout
             line += '; checkMesh %s' % ('Mesh OK' if passed else 'FAILED')
