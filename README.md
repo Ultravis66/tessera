@@ -119,11 +119,17 @@ You bring the provider (Claude or OpenAI-compatible by API key, or the Claude Co
 command-line tools). Nothing about the assistant is saved, but its tools send facts about your
 case to the provider you choose: for controlled data use a provider cleared for it, or none.
 
-**Validation**: flow cases with references (laminar and turbulent pipe, subsonic venturi, nozzle
-with a shock, Sajben transonic diffuser, sphere at Re 100 and at Mach 3, cylinder at Re 40 and
-100, laminar flat plate, NACA 0012, Mach 2 ramp, dam break, marine propeller) are defined in
-`tests/validation/cases`; what passes and what does not is listed in the guide ("What has been
-validated"). The meshes and results are published separately: https://github.com/Ultravis66/tessera-validation.
+## Validation
+
+The [Tessera validation repository](https://github.com/Ultravis66/tessera-validation)
+contains CFD cases and results. The [NACA 0012 validation page](https://github.com/Ultravis66/tessera-validation/tree/main/naca0012)
+compares predicted section lift and drag with wind-tunnel measurements at a
+chord Reynolds number of six million.
+
+Additional cases in `tests/validation/cases` cover pipe flow, a subsonic venturi,
+a nozzle with a shock, the Sajben transonic diffuser, spheres and cylinders,
+a laminar flat plate, a Mach 2 ramp, dam break and a marine propeller.
+The [guide](docs/GUIDE.md) records which comparisons pass.
 
 ## Documentation
 
