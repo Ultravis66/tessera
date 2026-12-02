@@ -49,8 +49,10 @@ def number(pattern, text, cast=float):
 
 def parse(text):
     failed = number(r'Failed (\d+) mesh checks', text, int)
+    exit_code = number(r'(?m)^checkMesh exited with code (\d+)$', text, int)
+    complete = text.rstrip().endswith('\nEnd') and 'FOAM FATAL' not in text
     out = {
-        'ok': 'Mesh OK' in text and failed is None,
+        'ok': complete and bool(re.search(r'^Mesh OK\.$', text, re.M)) and failed is None,
         'failedChecks': failed or 0,
         'cells': number(r'\n\s*cells:\s+(\d+)', text, int),
         'maxSkew': number(r'Max skewness = ([0-9.eE+-]+)', text),
@@ -58,6 +60,8 @@ def parse(text):
         'severeNonOrtho': number(r'severely non-orthogonal \(> 70 degrees\) faces: (\d+)',
                                  text, int) or 0,
     }
+    if exit_code is not None:
+        out['exitCode'] = exit_code
     for key, pat in EXTENDED:
         v = number(pat, text, int)
         if v is not None:

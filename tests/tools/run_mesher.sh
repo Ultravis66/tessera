@@ -14,6 +14,10 @@
 # MEMORY_MIN_FREE_PCT and MEMORY_MESHER_PCT change the two limits).
 # Results also go into <case>/run_summary.json (EXTENDED=1 adds checkMesh -allGeometry -allTopology).
 # The OpenFOAM bashrc resets FOAM_USER_* variables, so it is sourced first.
+if [ "$#" -lt 2 ] || [ ! -d "$1" ] || [ ! -d "$2" ]; then
+    echo "Usage: $0 <existing case> <build prefix> [threads] [timeout minutes] [stall minutes]" >&2
+    exit 2
+fi
 CASE=$(readlink -f "$1"); PREFIX=$(readlink -f "$2"); THREADS=${3:-16}
 # where this script is, resolved before the change into the case folder (called by a relative
 # path, the tools below were looked for under the case and silently not run: no checkMesh
@@ -34,7 +38,7 @@ REFINEMENT_TOOL="$HERE/../../tools/summary/layer_refinement_status.py"
 # and, when this run made a mesh, the boundary layers it has (measured: first layer, ratio, stack)
 finish() {
     python3 "$SUMMARY_TOOL" . 2>/dev/null || true
-    [ -d constant/polyMesh ] && python3 "$GAP_TOOL" . "$PREFIX/bin/meshDebug" > log.gapFill 2>&1 || true
+    [ "$1" -le 1 ] && [ -d constant/polyMesh ] && python3 "$GAP_TOOL" . "$PREFIX/bin/meshDebug" > log.gapFill 2>&1 || true
     if [ "$1" -le 1 ] && [ -f constant/polyMesh/faces ] && [ "${LAYER_REPORT:-1}" != 0 ]; then
         if [ -f .layerReport.json ]; then
             # measured beside the mesh check (below): into the summary
@@ -49,7 +53,10 @@ open("run_summary.json","w").write(json.dumps(s, indent=1))' 2>/dev/null || true
     rm -f .layerReport.json .checking
     exit "$1"
 }
-rm -f STATUS STOP .checking
+# Every derived report belongs to one invocation, including early refusals on
+# a reused case. Keep the existing mesh until the mesher writes its successor.
+rm -f STATUS STOP .checking .layerReport.json run_summary.json \
+    log.checkMesh log.checkMesh.all log.gapFill log.layerReport || exit 2
 mem_total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
 start=$(date +%s)
 # MESHER_EXE: another mesher of the build (cartesian2DMesh for 2D cases); the log keeps its name
@@ -106,13 +113,22 @@ touch .checking
 # 1.9 GB against the mesher's 3.7 GB), so they run one after the other when less than three times that is free
 # (CHECKS_SIDE_BY_SIDE=0: always one after the other).
 rm -f .layerReport.json
-side=""; bg=""
+# A tool may print its normal verdict and then fail during output or cleanup.
+# Keep that failure in the log so standalone JSON re-parsing agrees with STATUS.
+run_check_mesh() {
+    checkMesh "$@" && return 0
+    local rc=$?
+    echo "checkMesh exited with code $rc"
+    return "$rc"
+}
+side=""; bg=""; extended_pid=""
 mem_free=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
 if [ "${CHECKS_SIDE_BY_SIDE:-1}" != 0 ] && [ -n "$memory" ] && [ -n "$mem_free" ] && [ "$mem_free" -ge $((3 * memory)) ]; then
     side=1
     if [ "${EXTENDED:-0}" = 1 ]; then
         checkMesh -constant -allGeometry -allTopology -writeSets -writeSurfaces -surfaceFormat vtk > log.checkMesh.all 2>&1 &
-        bg="$bg $!"
+        extended_pid=$!
+        bg="$bg $extended_pid"
     fi
     if [ -f constant/polyMesh/faces ] && [ "${LAYER_REPORT:-1}" != 0 ]; then
         python3 "$LAYER_TOOL" . --into .layerReport.json > log.layerReport 2>&1 &
@@ -122,10 +138,11 @@ fi
 if [ -n "$side" ] && [ "${EXTENDED:-0}" = 1 ]; then
     # the extended check writes the surfaces of the failing faces (it finds every set this one
     # does): two checks at once must not write the same files
-    checkMesh -constant > log.checkMesh 2>&1
+    run_check_mesh -constant > log.checkMesh 2>&1
 else
-    checkMesh -constant -writeSurfaces -surfaceFormat vtk > log.checkMesh 2>&1
+    run_check_mesh -constant -writeSurfaces -surfaceFormat vtk > log.checkMesh 2>&1
 fi
+check_code=$?
 if [ -f STOP ]; then
     [ -n "$bg" ] && kill $bg 2>/dev/null
     rm -f STOP .layerReport.json; echo "STOPPED by the user during the mesh check" > STATUS; finish 6
@@ -137,7 +154,13 @@ north=$(grep -oP 'non-orthogonality Max: \K[0-9.eE+-]+' log.checkMesh)
 severe=$(grep -oP 'severely non-orthogonal \(> 70 degrees\) faces: \K\d+' log.checkMesh)
 failed=$(grep -oP 'Failed \K\d+(?= mesh checks)' log.checkMesh)
 passes=$(grep -cE '^Quality pass [0-9]+:' log.cartesianMesh)
-result=$([ -z "$failed" ] && grep -q 'Mesh OK' log.checkMesh && echo PASS || echo "FAIL($failed)")
+if [ "$check_code" -ne 0 ]; then
+    result="FAIL(checkMesh-exit-$check_code)"
+elif [ -z "$failed" ] && grep -qx 'Mesh OK\.' log.checkMesh && grep -qx End log.checkMesh; then
+    result=PASS
+else
+    result="FAIL(${failed:-incomplete})"
+fi
 # Report the layer outcome of the mesh written by the quality loop.
 # A preceding or subsequent refinement attempt can belong to another pass.
 result="$result$(python3 "$REFINEMENT_TOOL" log.cartesianMesh)"
@@ -145,9 +168,15 @@ result="$result$(python3 "$REFINEMENT_TOOL" log.cartesianMesh)"
 # (-writeSets: the set sizes are the true face counts; checkMesh's "Error in
 #  face tets: N faces" line counts failed tests, up to three per face)
 if [ -n "$side" ]; then
-    [ -n "$bg" ] && wait $bg
+    for check_pid in $bg; do
+        wait "$check_pid"
+        rc=$?
+        if [ "$check_pid" = "$extended_pid" ] && [ "$rc" -ne 0 ]; then
+            echo "checkMesh exited with code $rc" >> log.checkMesh.all
+        fi
+    done
 elif [ "${EXTENDED:-0}" = 1 ]; then
-    checkMesh -constant -allGeometry -allTopology -writeSets -writeSurfaces -surfaceFormat vtk > log.checkMesh.all 2>&1
+    run_check_mesh -constant -allGeometry -allTopology -writeSets -writeSurfaces -surfaceFormat vtk > log.checkMesh.all 2>&1
 fi
 echo "$result cells=$cells maxSkew=$skew skewFaces=${nskew:-0} maxNonOrtho=$north severe70=${severe:-0} qualityPasses=$passes time=$elapsed memKB=$memory" > STATUS
 [ "$result" = PASS ] && finish 0 || finish 1  # PASS-NO-LAYERS / -LAYERS-UNSPLIT count as failures

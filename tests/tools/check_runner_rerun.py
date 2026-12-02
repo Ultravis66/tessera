@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Run the real watchdog on one reused case with controlled executable results."""
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+RUNNER = Path(__file__).resolve().with_name("run_mesher.sh")
+
+
+def executable(path, body):
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        case, prefix = root / "case", root / "build"
+        (case / "constant/polyMesh").mkdir(parents=True)
+        (case / "system").mkdir()
+        (case / "system/meshDict").write_text("maxCellSize 1;\n")
+        bin_dir = prefix / "bin"
+        bin_dir.mkdir(parents=True)
+        bashrc = prefix / "bashrc"
+        bashrc.write_text(f"export PATH={shlex.quote(str(bin_dir))}:$PATH\n")
+        (prefix / "openfoam_bashrc").write_text(str(bashrc) + "\n")
+        executable(bin_dir / "cartesianMesh", 'exit "$MESH_EXIT"')
+        executable(bin_dir / "checkMesh", 'printf "Mesh OK.\\nEnd\\n"; exit "$CHECK_EXIT"')
+
+        def run(mesh_exit, check_exit, extended, expected):
+            env = os.environ | dict(MESH_EXIT=str(mesh_exit), CHECK_EXIT=str(check_exit),
+                                    EXTENDED=str(extended), LAYER_REPORT="0", CHECKS_SIDE_BY_SIDE="0")
+            result = subprocess.run([RUNNER, case, prefix], env=env, timeout=25)
+            assert result.returncode == expected, (case / "STATUS").read_text()
+            return json.loads((case / "run_summary.json").read_text())
+
+        first = run(0, 0, 1, 0)
+        assert first["checkMesh"]["extended"]["ok"]
+        second = run(0, 0, 0, 0)
+        assert set(second["checkMesh"]) == {"regular"}
+        failed = run(1, 0, 0, 2)
+        assert failed["status"] == "ERROR" and "checkMesh" not in failed
+        assert not (case / "log.gapFill").exists()
+        interrupted = run(0, 1, 0, 1)
+        assert interrupted["status"] == "FAIL(checkMesh-exit-1)"
+        assert interrupted["checkMesh"]["regular"]["exitCode"] == 1
+        assert not interrupted["checkMesh"]["regular"]["ok"]
+    print("Passed repeated-case reporting and checkMesh exit checks")
+
+
+if __name__ == "__main__":
+    main()
