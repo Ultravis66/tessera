@@ -247,19 +247,19 @@
   "volume": 0.1918304437621252
  },
  "propeller_cut_cells": {
-  "cells": "457975",
+  "cells": "458305",
   "exit": 0,
   "failed": "0",
-  "hash": "77773f99ad94ae0485cb0f7bc9a0e2d2e85bf90d576b216b8f08b01da2ea343d",
-  "max_non_ortho": "78.169742919192018",
-  "max_skew": "3.4983423147655257",
+  "hash": "f30734e33f3ec22d662bbd9f38a6dc89fb88f480575b3371581a4bd40a36bf5d",
+  "max_non_ortho": "78.169742919191066",
+  "max_skew": "3.4979167114143546",
   "patch_areas": {
    "inlet": 5.759999999999999,
    "outlet": 5.759999999999999,
-   "rotor": 1.0703272097560639,
+   "rotor": 1.0705906997266061,
    "sides": 67.19999999999999
   },
-  "volume": 40.30231394741678
+  "volume": 40.302315751061585
  },
  "propeller_offset_layers": {
   "cells": "517080",

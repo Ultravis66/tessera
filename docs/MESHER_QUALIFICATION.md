@@ -200,3 +200,29 @@ input and the refinement floor.
 Run `python3 tests/regression/check_cut_wall_presence.py build` and repeat with
 `build-of14` to exercise the native refusal, disabled quality loop, renamed and
 merged walls, and an explicitly optional surface.
+
+## Sharp-edge recovery as the ordinary cut-cell default
+
+With a 10 mm requested wall size, two Constraint Planner layers and a 2 mm
+stack on the NACA 0012 wing, the original wall extended 7.172 mm beyond a
+tip plane. On OpenFOAM 13 and 14, omitting `recoverSharpEdges` produced
+1,110,066 cells, passed regular `checkMesh` and removed the measurable spanwise
+protrusion. Setting it to `false` on version 14 reproduced the 7.172 mm
+protrusion. The corrected version-14 mesh still failed four extended checks.
+
+On the version-14 Rotor 37 Constraint Planner case, sharp-edge recovery
+passed regular `checkMesh` in one quality pass and produced 362 faces above
+70 degrees, compared with 501 in the earlier two-pass reference. On the
+four-layer Legacy Enhanced propeller, maximum sampled rotor wall-interior
+distance to the CAD fell from 6.35 to 2.63 mm. Both propeller runs had 47
+detached rotor wall components. Their combined area rose from 1.17 to
+1.71 cm² and faces above 70 degrees increased from 419 to 766. For that
+propeller, the separate test using both sharp-edge and thin-part recovery
+gave one connected rotor wall. Thin-part recovery remains opt-in.
+
+The version-13 runs reproduced the version-14 cell counts for these two
+layered turbomachinery cases. Of the nine cut-cell regression fixtures on
+each version, only the unlayered propeller changed its saved mesh. Its cell
+count rose from 457,975 to 458,305, its rotor area rose from 1.07033 to
+1.07059 m², and regular `checkMesh` passed. The single-patch rotated box
+now exercises the implicit default against its previous explicit-on reference.

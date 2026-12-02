@@ -95,9 +95,15 @@ bool cartesianMeshGenerator::cutCellFinalRepair()
             }
         }
     }
+    // Supply the cutting policy to the shared repair routine. Offset runs
+    // can have an empty thickness table when no patch requests layers.
+    // schema-path: cutSettings = /cutCell
+    dictionary cutSettings(meshDict_.subOrEmptyDict("cutCell"));
+    if( !cutSettings.found("recoverSharpEdges") )
+        cutSettings.add("recoverSharpEdges", !cutCellMesher::offsetLayers(meshDict_));
     return cutCellMesher::finalRepair
     (
-        mesh_, meshDict_.subOrEmptyDict("cutCell"),
+        mesh_, cutSettings,
         thickness.size() ? &thickness : nullptr, finalHeightPatches_
     );
 }

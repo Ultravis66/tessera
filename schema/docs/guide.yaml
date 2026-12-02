@@ -216,10 +216,10 @@
   cons: No effect with offset layers. Alone it leaves the rim of a thin part stepped.
   typical: yes together with recoverSharpEdges yes; default off.
 "/cutCell recoverSharpEdges":
-  use: Bodies with sharp edges inside one patch (a box, a bracket, a blade exported as one surface), meshed with cut cells and no boundary layers.
+  use: Bodies with sharp edges inside one patch (a box, a bracket, a blade exported as one surface), meshed with ordinary cut cells.
   pros: Edges and corners come out exact instead of chamfered one cell wide; Rotor 37 without layers passes at the first attempt.
   cons: No effect with offset layers. Cells at an edge are split in two, most of them to a new point on a grid edge; more faces above 70 degrees non-orthogonality (airfoil 63 -> 428). On an airfoil the flow came out closer to the reference (Cl -4.2 -> -1.7 percent).
-  typical: yes on sharp-edged bodies without layers; default off.
+  typical: On by default for ordinary cut cells. Set false to use straight cuts.
 "/cutCell minCellVolumeFraction":
   use: Compressible flow on cut cells without boundary layers. Cut cells smaller than this fraction of the grid cell they came from are merged with a neighbour, because a density-based solver takes its time step from the smallest cell.
   pros: The nozzle with a shock converges like the snapped mesh and gives the same mass flow; without it the run never settled.

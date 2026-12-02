@@ -492,7 +492,7 @@
   tab: Cut cells
   label: Recover sharp edges
   type: bool
-  default: false
+  default: true
   summary: Cut lines follow the surface triangles round sharp edges, inside one patch as well as between patches, and a cell that wraps round a sharp edge is split in two along it.
   help: >
     The cut line across a grid face runs straight from one cut point to the next. Where the
@@ -504,7 +504,7 @@
     put in at every sharp edge it crosses; the cut face of a cell is split along the sharp
     edges and corner points of the surface inside it; and a cell left wrapped round an edge
     of the solid (L-shaped, its centre outside itself) is split in two along the edge, to an
-    existing point of the cell or a new point on a grid edge. Without boundary layers only.
+    existing point of the cell or a new point on a grid edge. Applies before Constraint Planner or Legacy Enhanced layers. Offset layers use their own cut surface.
     Measured 2026-11-23, no layers - a box given as one patch, 2.5 cells thick: faces tilted
     more than 30 degrees 11 -> 0 percent of the area, area 8.3 percent short -> exact, edges
     within 1e-7. With cutThinParts as well - plate 0.3 cells thick 45 -> 1.2 percent tilted,

@@ -1140,6 +1140,8 @@ function textToValue(e, text) {
   return t;
 }
 function settingRow(e, parts) {
+  if (e.path === '/cutCell' && e.key === 'recoverSharpEdges' && layerMethodNow() === 'offsetLayers')
+    e = { ...e, default: false };
   const v = currentValue(parts); const set = v !== undefined; const changed = editKey(parts) in S.edits;
   const div = document.createElement('div'); div.className = 'setting' + (changed ? ' changed' : '') + (set ? '' : ' unset');
   let input;

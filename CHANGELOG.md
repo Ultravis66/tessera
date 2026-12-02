@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Ordinary cut cells now recover sharp edges by default, including before
+  Constraint Planner and Legacy Enhanced layers. Set `recoverSharpEdges false;`
+  in `cutCell` to reproduce the previous behaviour. Offset layers retain their
+  own cutting method.
+
 - Use the process's CPU allocation for the GUI thread selector and the
   single-node scaling runner, including allocations larger than 64 cores.
 

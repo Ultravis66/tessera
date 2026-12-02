@@ -269,7 +269,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `cutCell/optimiseVolume` | bool |  | False | Smooth the volume of a cut mesh at the end, wall points locked (default on with boundary layers, which need it; off without, where it is slow and changed nothing on Rotor37). |
 | `cutCell/optionalWallPatches` | wordList |  | () | Input region names of walls that may legitimately lie outside the retained fluid. |
 | `cutCell/recoverClosedWall` | word |  | omitted | Name one complete input wall region whose closed bodies must survive cutting. |
-| `cutCell/recoverSharpEdges` | bool |  | False | Cut lines follow the surface triangles round sharp edges, inside one patch as well as between patches, and a cell that wraps round a sharp edge is split in two along it. |
+| `cutCell/recoverSharpEdges` | bool |  | True | Cut lines follow the surface triangles round sharp edges, inside one patch as well as between patches, and a cell that wraps round a sharp edge is split in two along it. |
 | `cutCell/recoveryMaxDistance` | scalar |  | omitted | Maximum sampled distance in case length units for accepting a refined wall. |
 | `cutCell/repairGroupMerges` | bool |  | True | Allow the repair to merge three or more cells (agglomeration). |
 | `cutCell/repairMaxAspectRatio` | scalar |  | 900 | Repair target - cells above this aspect ratio are merged with a neighbour (checkMesh fails above 1000). |

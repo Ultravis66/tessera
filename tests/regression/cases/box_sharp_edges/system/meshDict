@@ -13,5 +13,5 @@ cutCell
     enabled             true;
     thinPartLevels      0;
     cutThinParts        yes;
-    recoverSharpEdges   yes;
+    // Exercise the cut-cell default for sharp edges inside a single patch.
 }

@@ -295,6 +295,10 @@ scalar cutCellMesher::offsetLayerGapShare(const dictionary& meshDict)
 
 void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
 {
+    // Offset layers cut the outside of the stack. Preserve their existing
+    // point-merge policy when the user has not requested edge recovery.
+    if( !meshDict.subOrEmptyDict("cutCell").found("recoverSharpEdges") )
+        recoverSharpEdges_ = false;
     layers_ = readLayers(meshDict, octree_.surface(), true);
     // schema-path: bl = /boundaryLayers
     const dictionary& bl = meshDict.subDict("boundaryLayers");
@@ -340,7 +344,7 @@ cutCellMesher::cutCellMesher
     splitAtJunctions_(settings.lookupOrDefault<bool>("splitAtPatchJunctions", true)),
     exactFlatBoundaries_(settings.lookupOrDefault<bool>("exactFlatBoundaries", true)),
     cutThinParts_(settings.lookupOrDefault<bool>("cutThinParts", false)),
-    recoverSharpEdges_(settings.lookupOrDefault<bool>("recoverSharpEdges", false)),
+    recoverSharpEdges_(settings.lookupOrDefault<bool>("recoverSharpEdges", true)),
     keepDisconnectedRegions_(settings.lookupOrDefault<bool>("keepDisconnectedRegions", false)),
     layerGapShare_(1.0/3.0),
     layerEdgeThickness_(0),
