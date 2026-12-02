@@ -125,7 +125,7 @@
   type: bool
   default: true
   summary: Repair the kept mesh locally when it still fails regular checkMesh.
-  help: When the mesh the quality loop keeps still has inverted pyramids, negative cells or faces at 90 degrees, the offending cells are merged with a neighbour (a layer cell with the one above it) or a free point is moved. Nothing is taken away at the wall. A mesh that passes is not touched.
+  help: When the mesh the quality loop keeps still has inverted pyramids, negative cells or faces at 90 degrees, the offending cells are merged with a neighbour (a layer cell with the one above it) or a free point is moved. For a snapped mesh whose only measured failure is skewness above 4, the gate can merge cells and combine interior faces. It keeps the ordered faces on every patch and their vertex positions. It accepts the result only if the repair checks pass and the worst non-orthogonality stays within the larger of 70 degrees and the original maximum (within numerical precision). Local layer rows can merge. A mesh that passes is untouched. The skewness repair keeps a mesh with additional patch dictionary entries or finite-volume addressing.
 "/ gapFill":
   tier: advanced
   tab: Refinement

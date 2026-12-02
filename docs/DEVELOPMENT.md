@@ -49,6 +49,40 @@ non-positive-volume cell above the stack. Run ordinary `checkMesh` for whole-mes
 For first and total thickness projected onto each wall normal, use the
 [written-mesh stack audit](LAYER_STACK_AUDIT.md).
 
+### Checking a snapped skewness rescue
+
+When the quality loop keeps a snapped mesh with zero measured validity errors and
+skewness above 4, the final gate can try interior topology changes. It freezes
+every existing boundary face and vertex. The gate must resolve the repair checks
+within the larger of 70 degrees and the original worst non-orthogonality.
+Adjacent cells can merge through a layer row. Check the written layer coverage
+and height as well as the ordinary OpenFOAM verdict.
+
+To verify a rescue, save the kept mesh before the gate writes the result. Run
+ordinary `checkMesh -constant` on both case directories and keep each output as
+`log.checkMesh`. Compare the two with the command below. Taking the copy from the
+same run allows an exact boundary comparison even when threaded meshing changes
+the last few digits across independent runs.
+
+```bash
+python3 tests/tools/check_snapped_skew_rescue.py /path/to/kept /path/to/rescued
+```
+
+The check follows selected faces and points through label renumbering. A missing
+selected face, cell selections or zone addressing can cause the gate to retain
+the kept mesh. It also retains meshes with additional boundary dictionary
+entries or finite-volume addressing in an `fvMesh` directory. These can carry
+coupling or group data tied to the original face labels. Use the boundary
+audit to measure distances to the supplied surface.
+
+The relaxed layer untangler saves the best point coordinates. A very small
+face can have a different centre in incremental geometry and a full rebuild.
+If restoring a saved state produces a different defect count, the untangler
+rebuilds geometry for the rejected state and the saved state, then checks the
+saved count a second time. It accepts the rollback only when the saved state
+has a reproducible, strictly lower defect count. The normal layer transaction
+and final mesh quality checks still decide which mesh is written.
+
 ## Edge cases
 
 ```bash

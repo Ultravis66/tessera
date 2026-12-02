@@ -35,6 +35,7 @@ License
 
 #include <fstream>
 #include "cutCellMesher.H"
+#include "OSspecific.H"
 #include "primitivePatch.H"
 #include "PatchTools.H"
 #include "meshOctree.H"
@@ -569,10 +570,10 @@ void cutCellMesher::cut()
         forAll(bnd, pI)
         {
             if( pI >= surf.patches().size() ) continue;
-            // an STL carries no types (its patches read as "empty", which
-            // is wrong for a 3D mesh): those stay "patch"
+            // Untyped surface formats have already been normalized at input.
+            // Native surfaces can explicitly declare an empty patch.
             const word type = surf.patches()[pI].geometricType();
-            if( type.size() && type != "empty" ) bnd[pI].patchType() = type;
+            if( type.size() ) bnd[pI].patchType() = type;
         }
     }
 

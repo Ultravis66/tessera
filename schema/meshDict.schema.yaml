@@ -159,13 +159,13 @@
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:513
   - source/meshLibrary/utilities/boundaryLayers/triangulateNonPlanarBaseFaces/triangulateNonPlanarBaseFaces.C:84
   - source/meshLibrary/utilities/boundaryLayers/triangulateNonPlanarBaseFaces/triangulateNonPlanarBaseFaces.C:86
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:130
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:131
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:152
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:132
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:153
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:290
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:154
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:291
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:299
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:292
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:300
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:73
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:76
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:93
@@ -173,10 +173,10 @@
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:97
   - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/boundaryLayerOptimisation/boundaryLayerOptimisation.C:167
   - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/boundaryLayerOptimisation/boundaryLayerOptimisation.C:169
-  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:573
-  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:575
-  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:864
-  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:866
+  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:584
+  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:586
+  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:875
+  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:877
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:150
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:154
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:182
@@ -219,8 +219,8 @@
   - source/meshLibrary/utilities/boundaryLayers/boundaryLayers/boundaryLayers.C:912
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:1120
   - source/meshLibrary/utilities/boundaryLayers/layerCellRows/layerCellRows.C:1121
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:122
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:123
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:124
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:68
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:70
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:583
@@ -950,7 +950,7 @@
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:120
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:517
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:520
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:132
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:133
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:77
 - key: cappedFirstLayerGrowth
   path: /boundaryLayers
@@ -1134,7 +1134,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:322
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:323
 - key: concaveSeamReach
   path: /boundaryLayers
   label: Concave seam reach
@@ -1158,7 +1158,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:323
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:324
 - key: constraintPlanner
   path: /boundaryLayers
   type: dict
@@ -1299,7 +1299,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:321
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:322
 - key: footSmoothingMaxTurn
   path: /boundaryLayers
   label: Largest move of a column's foot
@@ -1324,7 +1324,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:316
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:317
 - key: footSmoothingSweeps
   path: /boundaryLayers
   label: Even out the layer columns' feet
@@ -1354,7 +1354,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:315
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:316
 - key: gapLoserRing1MaxLayers
   path: /boundaryLayers
   type: label
@@ -1478,7 +1478,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:320
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:321
 - key: knifeEdgeAngle
   path: /boundaryLayers
   label: Sharp edge from
@@ -1498,7 +1498,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:307
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:308
 - key: knifeEdgeFanSideFraction
   path: /boundaryLayers
   label: Fans in blocks - join narrow columns beside the fan
@@ -1519,7 +1519,7 @@
     little more coarsely. A lens with a curved rim neither gains nor loses (46, 45).
   typical: 0.5; range 0 to 1.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:311
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:312
 - key: knifeEdgeFans
   path: /boundaryLayers
   label: Fans round sharp edges
@@ -1559,7 +1559,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:308
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:309
 - key: knifeEdgeFansFrom
   path: /boundaryLayers
   label: Block fans from this layer thickness
@@ -1581,7 +1581,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:310
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:311
 - key: knifeEdgeFansOblique
   path: /boundaryLayers
   label: Fans round oblique and curved sharp edges
@@ -1617,7 +1617,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:309
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:310
 - key: knifeEdgeSlope
   path: /boundaryLayers
   label: Growth of the layers away from a sharp edge
@@ -1635,7 +1635,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:306
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:307
 - key: knifeEdgeThickness
   path: /boundaryLayers
   label: Layer thickness at sharp edges
@@ -1666,7 +1666,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:304
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:305
 - key: knifeEdgeThinFrom
   path: /boundaryLayers
   label: Thin thick layers at sharp edges from
@@ -1699,7 +1699,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:305
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:306
 - key: layerCellRows
   path: /boundaryLayers
   label: Cell rows the layers may take
@@ -1816,7 +1816,7 @@
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:430
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:634
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:637
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:158
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:159
 - key: maxGapFraction
   path: /boundaryLayers
   label: Layers' share of a gap
@@ -1850,7 +1850,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:300
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:301
 - key: maxLayerSkewAngle
   path: /boundaryLayers
   label: Largest lean of a layer column
@@ -1879,7 +1879,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:312
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:313
 - key: minColumnAreaFraction
   path: /boundaryLayers
   label: Smallest layer column
@@ -1902,7 +1902,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:314
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:315
 - key: nLayers
   path: /boundaryLayers
   type: label
@@ -1943,7 +1943,7 @@
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:418
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:623
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:625
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:156
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:157
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:156
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:158
 - key: openFailedColumns
@@ -1966,7 +1966,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:317
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:318
 - key: optimisationParameters
   path: /boundaryLayers
   type: dict
@@ -1996,8 +1996,8 @@
   readAt:
   - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/boundaryLayerOptimisation/boundaryLayerOptimisation.C:171
   - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/boundaryLayerOptimisation/boundaryLayerOptimisation.C:174
-  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:577
-  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:578
+  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:588
+  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:589
 - key: optimiseLayerBuffer
   path: /boundaryLayers
   type: bool
@@ -2018,8 +2018,8 @@
     checkMesh. Where the buffer cannot be built (propeller) it is skipped and the mesh restored.
     Not used with cut cells.
   readAt:
-  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:583
-  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:585
+  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:594
+  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:596
 - key: outerEdgeFacesByPoints
   path: /boundaryLayers
   label: Outer-edge faces across thin edges
@@ -2042,7 +2042,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:318
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:319
 - key: patchBoundaryLayers
   path: /boundaryLayers
   type: dict
@@ -2082,8 +2082,8 @@
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:452
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:680
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:683
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:173
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:175
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:174
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:176
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:163
   - source/meshLibrary/voronoiMesh/voronoiMeshGenerator/voronoiMeshGenerator.C:166
 - key: patchRoles
@@ -2227,7 +2227,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:313
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:314
 - key: targetLayerThickness
   path: /boundaryLayers
   label: Target total layer thickness
@@ -2301,7 +2301,7 @@
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:424
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:628
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:631
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:157
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:158
 - key: tripleJunctionFaceRingExclusion
   path: /boundaryLayers
   type: bool
@@ -2382,8 +2382,8 @@
   cons: Layer cells may lose their even spacing where it acts.
   typical: Unset.
   readAt:
-  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:868
-  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:871
+  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:879
+  - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/optimizeMeshFV.C:882
 - key: useContactLineHeightSmoother
   path: /boundaryLayers
   type: bool
@@ -2699,7 +2699,7 @@
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:482
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:708
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:713
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:181
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:182
 - key: nLayers
   path: /boundaryLayers/patchBoundaryLayers/<name>
   type: label
@@ -2727,7 +2727,7 @@
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:467
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:695
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:698
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:179
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:180
 - key: targetLayerThickness
   path: /boundaryLayers/patchBoundaryLayers/<name>
   label: Target total layer thickness
@@ -2762,7 +2762,7 @@
   - source/meshLibrary/utilities/boundaryLayers/legacy/legacyRefineBoundaryLayers.C:474
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:702
   - source/meshLibrary/utilities/boundaryLayers/refineBoundaryLayers/refineBoundaryLayers.C:705
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:180
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:181
 - key: blade
   path: /boundaryLayers/patchRoles
   type: wordList
@@ -2847,7 +2847,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:366
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:367
 - key: absorbInvalidFraction
   path: /cutCell
   type: scalar
@@ -2859,7 +2859,7 @@
     checkMesh whatever else is done.
   typical: 1.0
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:367
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:368
 - key: absorbLayerColumns
   path: /cutCell
   label: Let the repair absorb whole layer columns
@@ -2887,7 +2887,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:82
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:135
 - key: cutThinParts
   path: /cutCell
   label: Cut thin parts against the triangles
@@ -2918,7 +2918,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:341
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:342
 - key: dropFraction
   path: /cutCell
   type: scalar
@@ -2931,7 +2931,7 @@
     are dropped as a last resort.
   typical: 0.1.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:365
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:366
 - key: enabled
   path: /cutCell
   label: Use cut cells
@@ -2975,7 +2975,7 @@
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:144
   - source/meshLibrary/utilities/boundaryLayers/boundaryLayers/boundaryLayers.C:914
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:124
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:125
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:71
 - key: exactFlatBoundaries
   path: /cutCell
@@ -3017,7 +3017,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:340
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:341
 - key: finalAbsorbFraction
   path: /cutCell
   type: scalar
@@ -3036,7 +3036,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:41
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:94
 - key: finalMoveFraction
   path: /cutCell
   type: scalar
@@ -3049,7 +3049,7 @@
     of their longest edge.
   typical: 0.3.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:106
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:159
 - key: finalRepair
   path: /cutCell
   type: bool
@@ -3064,7 +3064,7 @@
   help: Faces that would fail checkMesh are removed by merging cells, moving interior points
     or, as a last resort, absorbing a wall cell. Patches and their types are kept.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:29
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:75
 - key: finalRepairKeepWallClosed
   path: /cutCell
   type: bool
@@ -3077,7 +3077,7 @@
     not.
   typical: Off.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:40
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:93
 - key: keepDisconnectedRegions
   path: /cutCell
   label: Keep separate flow regions
@@ -3107,7 +3107,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:343
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:344
 - key: minCellVolumeFraction
   path: /cutCell
   label: Smallest cut cell
@@ -3147,7 +3147,7 @@
     '
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:139
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:373
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:374
 - key: optimiseVolume
   path: /cutCell
   type: bool
@@ -3207,8 +3207,8 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:81
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:342
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:134
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:343
 - key: repairGroupMerges
   path: /cutCell
   type: bool
@@ -3219,7 +3219,7 @@
   use: Leave on. It lets the repair merge three or more cells where merging two does not pass.
   typical: On.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:371
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:372
 - key: repairMaxAspectRatio
   path: /cutCell
   type: scalar
@@ -3234,7 +3234,7 @@
     ratio of the cell's area components along the axes); merging the sliver with its neighbour
     in the layer stack fixes it locally.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:368
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:369
 - key: repairMaxNonOrtho
   path: /cutCell
   type: scalar
@@ -3246,7 +3246,7 @@
   use: The non-orthogonality (degrees) the repair aims for.
   typical: 80 (checkMesh fails at 90).
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:364
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:365
 - key: repairMaxSkewness
   path: /cutCell
   type: scalar
@@ -3259,7 +3259,7 @@
   cons: Lower targets mean more merging and more irregular cells.
   typical: 3.5 (checkMesh fails above 4).
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:363
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:364
 - key: repairMoves
   path: /cutCell
   type: bool
@@ -3270,7 +3270,7 @@
   use: Leave on. It lets the repair move grid points that are not on the surface.
   typical: On.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:370
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:371
 - key: repairRounds
   path: /cutCell
   type: int
@@ -3284,7 +3284,7 @@
   help: While faces that would fail checkMesh remain, the repair carries on for up to four
     times this many rounds.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:369
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:370
 - key: slideLayersAtEndPlanes
   path: /cutCell
   type: bool
@@ -3318,7 +3318,7 @@
   help: Keeps every cut at least that thick (no slivers, no pinched cells). 0.1 to 0.3 all
     pass on Rotor37.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:337
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:338
 - key: splitAtPatchJunctions
   path: /cutCell
   label: Recover sharp edges
@@ -3351,7 +3351,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:339
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:340
 - key: thinPartCells
   path: /cutCell
   label: Refine parts thinner than (cells)
@@ -3426,7 +3426,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:44
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:97
 - key: uniteSmallFaceAngle
   path: /cutCell
   label: United faces - largest angle between the two
@@ -3439,7 +3439,7 @@
   use: Leave at 30.
   typical: 30; range 8 to 45.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:69
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:122
 - key: uniteSmallFaceFraction
   path: /cutCell
   label: United faces - what counts as small
@@ -3452,7 +3452,7 @@
   use: Leave at 0.25.
   typical: 0.25; range 0 to 0.5.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:68
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:121
 - key: uniteSmallFacesOn
   path: /cutCell
   label: Patches whose small faces are united (sliding interfaces)
@@ -3472,8 +3472,8 @@
     gone). Not meant for walls.
   typical: not set.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:65
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:67
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:118
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:120
 - key: additionalRefinementLevels
   path: /edgeMeshRefinement/<name>
   type: label
@@ -3855,8 +3855,13 @@
   typical: On.
   help: When the mesh the quality loop keeps still has inverted pyramids, negative cells or
     faces at 90 degrees, the offending cells are merged with a neighbour (a layer cell with
-    the one above it) or a free point is moved. Nothing is taken away at the wall. A mesh
-    that passes is not touched.
+    the one above it) or a free point is moved. For a snapped mesh whose only measured failure
+    is skewness above 4, the gate can merge cells and combine interior faces. It keeps the
+    ordered faces on every patch and their vertex positions. It accepts the result only if
+    the repair checks pass and the worst non-orthogonality stays within the larger of 70 degrees
+    and the original maximum (within numerical precision). Local layer rows can merge. A mesh
+    that passes is untouched. The skewness repair keeps a mesh with additional patch dictionary
+    entries or finite-volume addressing.
   readAt:
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:90
 - key: additionalRefinementLevels

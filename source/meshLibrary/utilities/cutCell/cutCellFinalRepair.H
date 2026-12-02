@@ -26,6 +26,52 @@ bool cutCellMesher::finalRepair
     const labelList& targetedPatches
 )
 {
+    scalar unusedSkew = 0;
+    return finalRepairImpl(mesh, settings, layerThickness, targetedPatches, false, unusedSkew);
+}
+
+
+bool cutCellMesher::repairSnappedSkew
+(
+    polyMeshGen& mesh, const dictionary& settings, scalar& finalSkew
+)
+{
+    // The interior topology changes would invalidate cell selections or
+    // on-disk zone labels. The writer has no mapping for those selections.
+    DynList<label> ids;
+    mesh.cellSubsetIndices(ids);
+    const Time& time = mesh.returnTime();
+    const fileName constantDir(time.path()/time.constant());
+    const fileName dir(constantDir/"polyMesh");
+    // The mesh writer cannot preserve these dictionaries or non-conformal
+    // finite-volume addressing, which depends on the old face labels.
+    if
+    (
+        mesh.hasExtraBoundaryEntries()
+     || isDir(constantDir/"fvMesh")
+     || isDir(time.path()/time.name()/"fvMesh")
+    )
+    {
+        Info<< "Skewness rescue: retaining mesh with boundary metadata "
+            << "or finite-volume addressing" << endl;
+        return false;
+    }
+    if( ids.size() || isFile(dir/"cellZones") || isFile(dir/"faceZones")
+     || isFile(dir/"pointZones") )
+    {
+        Info<< "Skewness rescue: retaining mesh with topology selections" << endl;
+        return false;
+    }
+    return finalRepairImpl(mesh, settings, nullptr, labelList(), true, finalSkew);
+}
+
+
+bool cutCellMesher::finalRepairImpl
+(
+    polyMeshGen& mesh, const dictionary& settings, const dictionary* layerThickness,
+    const labelList& targetedPatches, const bool keepBoundaryFaces, scalar& finalSkew
+)
+{
     if( !settings.lookupOrDefault<bool>("finalRepair", true) ) return false;
     scopeTimer timer_("cutCellMesher::finalRepair");
     // (CFMESH_TIMINGS=1 lists the time of each part)
@@ -35,10 +81,17 @@ bool cutCellMesher::finalRepair
         FatalErrorInFunction
             << "the cut-cell repair runs in serial (OpenMP) only" << exit(FatalError);
     repairSettings rs = readRepair(settings);
+    rs.keepBoundaryFaces = keepBoundaryFaces;
+    if( keepBoundaryFaces )
+    {
+        rs.moves = false;
+        rs.absorbFraction = 0;
+        rs.dropFraction = 0;
+    }
     // nothing after this needs a closed wall (checkMesh does not fail a
     // multiply connected patch), so absorbing may open it
     rs.keepManifold = settings.lookupOrDefault<bool>("finalRepairKeepWallClosed", false);
-    rs.absorbInvalidFraction = settings.lookupOrDefault<scalar>("finalAbsorbFraction", 4.0);
+    rs.absorbInvalidFraction = keepBoundaryFaces ? 0 : settings.lookupOrDefault<scalar>("finalAbsorbFraction", 4.0);
     // experimental (block fans of layers round oblique edges leave the faces
     // between stacked fan cells in pieces): see repairSettings
     rs.uniteFacePieces = settings.lookupOrDefault<bool>("uniteFacePieces", false);
@@ -145,7 +198,8 @@ bool cutCellMesher::finalRepair
             if( curved[v] ) { slide[v] = vector::zero; maxMove[v] = 0; }
             else ++nSlide;
         }
-        Info<< "Final repair: " << nSlide << " boundary points on flat patches may slide in their plane" << endl;
+        if( rs.moves )
+            Info<< "Final repair: " << nSlide << " boundary points on flat patches may slide in their plane" << endl;
     }
     if( !rs.moves ) std::fill(maxMove.begin(), maxMove.end(), 0);
 
@@ -276,7 +330,46 @@ bool cutCellMesher::finalRepair
       + st.absorbed + st.dropped + st.isolated + st.splits == 0
     )
         return false;                       // nothing changed
-    if( nCells == nCells0 && label(nf.size()) == faces.size() )
+    // A rejected trial leaves the kept mesh intact. Cell merges use the
+    // same point labels throughout repair, including the local submesh path.
+    if( keepBoundaryFaces )
+    {
+        if( st.failCheckMesh || st.dropped || st.absorbed || st.isolated
+         || !std::isfinite(st.maxOrtho) || !std::isfinite(st.maxSkew)
+         || st.maxOrtho > rs.maxNonOrtho + 1e-7 || st.maxSkew > 4 )
+        {
+            Info<< "Skewness rescue: residual errors or angle limit exceeded" << endl;
+            return false;
+        }
+        labelList seen(bnd.size(), 0);
+        for( size_t i = 0; i < nf.size(); ++i )
+        {
+            if( !nfBoundary[i] ) continue;
+            const label patch = nfPatch[i];
+            if( patch < 0 || patch >= bnd.size() || seen[patch] >= bnd[patch].patchSize() ) return false;
+            const face& old = faces[bnd[patch].patchStart() + seen[patch]++];
+            if( label(nf[i].size()) != old.size()
+             || !std::equal(old.begin(), old.end(), nf[i].begin()) ) return false;
+        }
+        forAll(bnd, i) if( seen[i] != bnd[i].patchSize() ) return false;
+        // Every selected point must survive the compaction in writeMesh.
+        DynList<label> ids;
+        mesh.pointSubsetIndices(ids);
+        if( ids.size() )
+        {
+            std::vector<char> used(P.size(), false);
+            for( const poly& f : nf ) for( const label v : f ) used[v] = true;
+            forAll(ids, selectionI)
+            {
+                labelList selection;
+                mesh.pointsInSubset(ids[selectionI], selection);
+                for( const label v : selection )
+                    if( v < 0 || v >= label(used.size()) || !used[v] ) return false;
+            }
+        }
+        finalSkew = st.maxSkew;
+    }
+    if( !keepBoundaryFaces && nCells == nCells0 && label(nf.size()) == faces.size() )
     {
         // only points moved
         pointFieldPMG& outPoints = polyMeshGenModifier(mesh).pointsAccess();
@@ -286,7 +379,6 @@ bool cutCellMesher::finalRepair
     }
     label nNewPoints = 0, nInternal = 0, nBnd = 0;
     part_.next("final repair: writing the mesh");
-    writeMesh(mesh, P, nf, nfOwn, nfNei, nfBoundary, nfPatch, nCells, patchNames,
-              nNewPoints, nInternal, nBnd);
-    return true;
+    return writeMesh(mesh, P, nf, nfOwn, nfNei, nfBoundary, nfPatch, nCells, patchNames,
+                     nNewPoints, nInternal, nBnd, keepBoundaryFaces);
 }

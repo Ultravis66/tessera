@@ -28,6 +28,7 @@ Description
 #include "polyMeshGenFaces.H"
 #include "faceIOList.H"
 #include "IOPtrList.H"
+#include "polyBoundaryMeshEntries.H"
 #include "IOobjectList.H"
 #include "faceSet.H"
 #include "demandDrivenData.H"
@@ -371,8 +372,8 @@ void polyMeshGenFaces::read()
     if( neighbourPtr_->size() != ownerPtr_->size() )
         neighbourPtr_->setSize(ownerPtr_->size(), -1);
 
-    //- read boundary information
-    IOPtrList<boundaryPatchBase> patches
+    //- Inspect the original patch dictionaries before constructing the patches.
+    polyBoundaryMeshEntries entries
     (
         IOobject
         (
@@ -383,6 +384,17 @@ void polyMeshGenFaces::read()
             IOobject::MUST_READ
         )
     );
+
+    PtrList<boundaryPatchBase> patches(entries.size());
+    hasExtraBoundaryEntries_ = false;
+    forAll(entries, patchI)
+    {
+        const entry& patch = entries[patchI];
+        const dictionary& dict = patch.dict();
+        patches.set(patchI, boundaryPatchBase::New(patch.keyword(), dict));
+        // Each valid patch has type, nFaces and startFace.
+        hasExtraBoundaryEntries_ = hasExtraBoundaryEntries_ || dict.size() > 3;
+    }
 
     label i(0);
     forAll(patches, patchI)
@@ -444,7 +456,7 @@ void polyMeshGenFaces::read()
         const labelList content = fSet.toc();
         const label id = addFaceSubset(setNames[setI]);
 
-        faceSubsets_[id].updateSubset(content);
+        for( const label member : content ) addFaceToSubset(id, member);
     }
 }
 

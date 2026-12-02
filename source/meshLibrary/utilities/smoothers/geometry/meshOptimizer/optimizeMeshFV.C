@@ -192,30 +192,26 @@ void meshOptimizer::untangleMeshFV
                 << abort(FatalError);
 
 
-        forAll(pts, pointI)
-            pts[pointI] = relaxedBestPoints[pointI];
+        // Recovery needs a cold comparison only when the observed best
+        // count cannot be reproduced from its saved coordinates.
+        const pointField rejectedPoints = pts.snapshot();
+        const auto restoreAndRecount = [&](const pointField& snapshot)
+        {
+            forAll(pts, pointI)
+                pts[pointI] = snapshot[pointI];
 
-
-        mesh_.clearAddressingData();
-
-        changedFace = true;
-
-        if( !relaxedCheck )
-            nBadFaces = polyMeshGenChecks::findBadFaces
+            mesh_.clearAddressingData();
+            changedFace = true;
+            return polyMeshGenChecks::findBadFacesRelaxed
             (
                 mesh_,
                 badFaces,
                 false,
                 &changedFace
             );
-        else
-            nBadFaces = polyMeshGenChecks::findBadFacesRelaxed
-            (
-                mesh_,
-                badFaces,
-                false,
-                &changedFace
-            );
+        };
+
+        nBadFaces = restoreAndRecount(relaxedBestPoints);
 
         Info << "CFMITCH V5.1f UNTANGLE EARLY STOP: phase=" << phase
              << " observed=" << observed
@@ -224,12 +220,27 @@ void meshOptimizer::untangleMeshFV
              << endl;
 
         if( nBadFaces != relaxedBestBadFaces )
-            FatalErrorIn("meshOptimizer::untangleMeshFV")
-                << "Best-state restoration mismatch: expected "
-                << relaxedBestBadFaces
-                << " bad faces, found "
-                << nBadFaces
-                << abort(FatalError);
+        {
+            const label restored = nBadFaces;
+            const label rejected = restoreAndRecount(rejectedPoints);
+            nBadFaces = restoreAndRecount(relaxedBestPoints);
+
+            Info<< "Relaxed rollback cold comparison: restored=" << restored
+                << " rejected=" << rejected
+                << " verified=" << nBadFaces << endl;
+
+            if( restored >= rejected || nBadFaces != restored )
+                FatalErrorIn("meshOptimizer::untangleMeshFV")
+                    << "Best-state restoration mismatch: expected "
+                    << relaxedBestBadFaces
+                    << " bad faces, found "
+                    << nBadFaces
+                    << "; cold comparison does not prove an improvement over "
+                    << rejected << " rejected bad faces"
+                    << abort(FatalError);
+
+            relaxedBestBadFaces = restored;
+        }
 
         return true;
     };

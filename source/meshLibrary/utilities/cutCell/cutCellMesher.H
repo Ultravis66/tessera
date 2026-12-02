@@ -121,6 +121,7 @@ public:
                                 // patch at least this tall is a whole
                                 // layer column and is not absorbed (0, or
                                 // an empty list: no limit)
+        bool keepBoundaryFaces = false;  // topology-only rescue of a snapped mesh
         bool convexBoundaryCombines = false;    // boundary faces of merged
                                 // cells are not combined into a face with
                                 // a corner turning back (set where layer
@@ -325,6 +326,21 @@ public:
     (
         polyMeshGen&, const dictionary& settings, const dictionary* layerThickness,
         const labelList& targetedPatches
+    );
+
+    //- Retry a skew-only failure using interior topology changes. Preserve
+    //- boundary face order, coordinates and supported point/face selections. On rejection
+    //- the input mesh remains unchanged.
+    static bool repairSnappedSkew
+    (
+        polyMeshGen&, const dictionary& settings, scalar& finalSkew
+    );
+
+private:
+    static bool finalRepairImpl
+    (
+        polyMeshGen&, const dictionary&, const dictionary*,
+        const labelList&, bool keepBoundaryFaces, scalar& finalSkew
     );
 };
 

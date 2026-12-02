@@ -107,6 +107,13 @@ mesher retain their respective thickness controls.
 
 ## Patch roles: how the mesher knows what a patch is
 
+STL and OBJ surfaces identify regions by name. A region without an OpenFOAM
+boundary type starts as a generic `patch`. Use `renameBoundary` to assign its
+physical type, such as `wall`, `symmetryPlane` or `empty`. Native FMS and FTR
+surfaces can specify the type directly. A deliberate `empty` boundary carries
+OpenFOAM's reduced-dimensional constraints, including on the cut-cell path.
+The 2D mesher sets the front and back faces of an extruded section to `empty`.
+
 The mesher never looks at patch names. Geometry-specific handling is keyed on roles you
 declare inside `boundaryLayers`:
 

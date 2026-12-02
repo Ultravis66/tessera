@@ -424,6 +424,19 @@ void triSurf::readSurface(const fileName& fName)
 
         //- copy patches
         triSurfFacets::patches_ = copySurface.patches();
+
+        // The exchange readers in OpenFOAM 13/14 synthesize "empty" where
+        // the file supplies no OpenFOAM boundary type. Preserve genuine
+        // native types (including compressed FTR) and meshDict overrides.
+        const word format = fName.ext() == "gz" ? fName.lessExt().ext() : fName.ext();
+        const bool geometryOnly =
+            format == "stl" || format == "stlb" || format == "obj"
+         || format == "gts" || format == "off" || format == "tri"
+         || format == "ac" || format == "nas" || format == "vtk";
+        if( geometryOnly )
+            forAll(triSurfFacets::patches_, i)
+                if( triSurfFacets::patches_[i].geometricType() == "empty" )
+                    triSurfFacets::patches_[i].geometricType() = "patch";
     }
 }
 

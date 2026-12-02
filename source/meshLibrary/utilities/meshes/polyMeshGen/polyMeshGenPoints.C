@@ -177,7 +177,7 @@ void polyMeshGenPoints::read()
         const labelList content = pSet.toc();
         const label id = addPointSubset(setNames[setI]);
 
-        pointSubsets_[id].updateSubset(content);
+        for( const label member : content ) addPointToSubset(id, member);
     }
 }
 

@@ -74,6 +74,7 @@ protected:
     // Addressing data
         //- number of internal faces, owner and neighbour
         mutable label nIntFaces_;
+        bool hasExtraBoundaryEntries_ = false;
         mutable labelIOList* ownerPtr_;
         mutable labelIOList* neighbourPtr_;
 
@@ -142,6 +143,12 @@ public:
 
         //- ordinary boundaries
         inline const PtrList<boundaryPatch>& boundaries() const;
+
+        //- True if the input boundary dictionaries contain entries we do not write
+        bool hasExtraBoundaryEntries() const
+        {
+            return hasExtraBoundaryEntries_;
+        }
 
         //- return patch label for the given face label
         label faceIsInPatch(const label faceLabel) const;

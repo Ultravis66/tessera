@@ -1894,6 +1894,7 @@ cartesianMeshGenerator::evaluatePass(const scalar targetSkewness) const
         if( cellIsOpen(cellI) )
             ++open;
     pq.maxSkew = q.maxSkew;
+    pq.maxNonOrtho = q.maxNonOrth;
     pq.errors =
         q.signedNegVolCells + q.pyramidErrors
       + label(q.errorNonOrthFaces.size()) + open;

@@ -468,7 +468,7 @@ void polyMeshGenCells::read()
         const labelList content = cSet.toc();
         const label id = addCellSubset(setNames[setI]);
 
-        cellSubsets_[id].updateSubset(content);
+        for( const label member : content ) addCellToSubset(id, member);
     }
 }
 

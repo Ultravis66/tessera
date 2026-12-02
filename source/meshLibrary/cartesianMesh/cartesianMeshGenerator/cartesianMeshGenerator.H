@@ -381,6 +381,7 @@ public:
             std::vector<skewSite> errorSites;   // inverted pyramids, faces at >= 90
                                                 // degrees, faces of negative cells
             scalar maxSkew = 0;
+            scalar maxNonOrtho = 0;
             label errors = 0;
             label faceTets = 0;
         };

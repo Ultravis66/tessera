@@ -199,6 +199,7 @@ static int generateMesh(Time& runTime)
     autoPtr<cartesianMeshGenerator> generator;
     dictionary refinements;
     scalar bestSkewness = GREAT;
+    scalar bestNonOrtho = 0;
     label bestErrors = labelMax;
     bool bestLayers = false;
     label nonImproving = 0;
@@ -406,6 +407,7 @@ static int generateMesh(Time& runTime)
             bestErrors = errors;
             bestFaceTets = faceTets;
             bestSkewness = skew;
+            bestNonOrtho = pq.maxNonOrtho;
             bestSymmetryPlanes = generator->symmetryPlanes();
             bestPass = pass;
             generator->writeMesh();
@@ -467,29 +469,38 @@ static int generateMesh(Time& runTime)
     // mesh, limited to those failures: it merges an offending cell with a
     // neighbour (a layer cell with the one above it) or moves a free point.
     // It never takes cells away at the wall. A mesh that passes is not read.
+    const bool skewOnly = bestErrors == 0 && bestSkewness > 4;
     if
     (
         settings.active && settings.validityGate && !settings.cutCells
-     && bestPass >= 0 && bestErrors > 0 && bestErrors != labelMax
+     && bestPass >= 0 && (skewOnly || bestErrors > 0) && bestErrors != labelMax
     )
     {
         generator.clear();
 
         dictionary gate;
         gate.add("finalRepair", true);
-        gate.add("repairMaxSkewness", settings.maxAcceptableSkewness);
-        gate.add("repairMaxNonOrtho", scalar(89));
+        gate.add("repairMaxSkewness", skewOnly
+            ? min(settings.maxAcceptableSkewness, scalar(4)) : settings.maxAcceptableSkewness);
+        gate.add("repairMaxNonOrtho", skewOnly ? max(scalar(70), bestNonOrtho) : scalar(89));
         gate.add("absorbFraction", scalar(0));
         gate.add("absorbInvalidFraction", scalar(0));
         gate.add("finalAbsorbFraction", scalar(0));
         gate.add("dropFraction", scalar(0));
 
-        Info<< "Validity gate: the kept mesh has " << bestErrors
-            << " validity errors; repairing them locally" << endl;
+        if( skewOnly )
+            Info<< "Validity gate: kept mesh exceeds skewness 4 ("
+                << bestSkewness << "). Retrying with fixed boundary faces" << endl;
+        else
+            Info<< "Validity gate: the kept mesh has " << bestErrors
+                << " validity errors; repairing them locally" << endl;
 
         polyMeshGen pmg(runTime);
         pmg.read();
-        const bool repaired = cutCellMesher::finalRepair(pmg, gate);
+        scalar finalSkew = 0;
+        const bool repaired = skewOnly
+            ? cutCellMesher::repairSnappedSkew(pmg, gate, finalSkew)
+            : cutCellMesher::finalRepair(pmg, gate);
         // The rescue evaluated the geometry before this check. If it displaced
         // a symmetry point, retain the already evaluated mesh on disk.
         if( repaired && bestSymmetryPlanes.apply(pmg) )
@@ -500,12 +511,16 @@ static int generateMesh(Time& runTime)
             IOstream::defaultPrecision(std::numeric_limits<scalar>::max_digits10);
             pmg.write();
             IOstream::defaultPrecision(prec);
-            runSummary::set("validityGate", "repaired");
+            runSummary::set("validityGate", skewOnly ? "repairedSkewness" : "repaired");
+            if( skewOnly ) runSummary::set("finalMaxSkewness", finalSkew);
             Info<< "Validity gate: repaired mesh written (" << pmg.cells().size()
                 << " cells)" << endl;
         }
         else
-            Info<< "Validity gate: nothing could be repaired" << endl;
+        {
+            if( skewOnly ) runSummary::set("validityGate", "keptPrevious");
+            Info<< "Validity gate: retained the kept mesh" << endl;
+        }
     }
 
     runSummary::set("status", "meshWritten");

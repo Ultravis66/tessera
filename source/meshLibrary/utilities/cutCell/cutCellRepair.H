@@ -647,7 +647,7 @@ void repairCutMesh
             for( const auto& kv : byKey )
             {
                 const std::vector<label>& g = kv.second;
-                if( g.size() < 2 ) continue;
+                if( g.size() < 2 || (rs.keepBoundaryFaces && nfBoundary[F[g[0]].first]) ) continue;
                 // grow regions of edge-connected faces within combineCos of the seed's normal
                 std::unordered_map<unsigned long long, std::vector<label>> edgeFaces;
                 for( const label i : g )
@@ -1136,6 +1136,7 @@ void repairCutMesh
         auto combinable = [&](const label f, const label g) -> bool
         {
             if( g == f || faceDead[g] || faceDead[f] ) return false;
+            if( rs.keepBoundaryFaces && nfBoundary[f] ) return false;
             if( nfBoundary[f] != nfBoundary[g] || nfOwn[f] != nfOwn[g] ) return false;
             // a cell keeps at least four faces. Counted over the faces still
             // alive: the list of a cell's faces is not rebuilt after every
