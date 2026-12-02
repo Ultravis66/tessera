@@ -7,8 +7,8 @@
 Checks: the export succeeds; no excluded path is in the tree and every other tracked file is; {{NAME}} is filled
 in; the tree is a git repository with exactly one commit whose author and committer are the export's identity, with
 no remote; the privacy scan passed (MANIFEST); a second run replaces its own folder and a foreign folder is refused;
-a planted local path, e-mail address and session link (in a copy of this checkout's tracked files) make the export
-fail with nothing committed; the metadata scan finds a machine account and a session link in a commit. No network.
+a template fixture covers placeholder replacement, private path exclusions and rejection of included private
+content; the metadata scan finds a machine account and a session link in a commit. No network.
 Exits 1 on a failure.
 """
 import argparse
@@ -59,16 +59,16 @@ def main():
         tracked = E.tracked_files(REPO)
         excluded = [f for f in tracked if E.excluded_by(f)]
         kept = [f for f in tracked if not E.excluded_by(f) and ((REPO / f).is_file() or (REPO / f).is_symlink())]
-        check(len(excluded) >= 4, 'the exclude list matches files (%d)' % len(excluded))
         check(not any((out / f).exists() for f in excluded), 'no excluded file is in the tree')
         for must in ('CLAUDE.md', 'AGENTS.md', 'docs/reports'):
             check(not (out / must).exists(), '%s is not in the tree' % must)
         check(all((out / f).exists() or (out / f).is_symlink() for f in kept), 'every other tracked file is in the tree')
         listed = [p for p in out.rglob('*') if p.is_file() and '.git' not in p.relative_to(out).parts]
         check(len(listed) == len(kept), 'nothing else is in the tree (%d files, %d expected)' % (len(listed), len(kept)))
-        readme = (out / 'README.md').read_text()
-        check('ExportCheckName' in readme and '{{NAME}}' not in readme, 'the name is filled in in README.md')
-        check('{{VALIDATION_URL}}' not in readme, 'the validation link is filled in')
+        readme = (REPO / 'README.md').read_text()
+        expected_readme = readme.replace('{{NAME}}', 'ExportCheckName').replace(
+            '{{VALIDATION_URL}}', 'https://example.org/validation')
+        check((out / 'README.md').read_text() == expected_readme, 'the export preserves the README and fills any placeholders')
         check(git(out, 'rev-list', '--count', 'HEAD') == '1', 'exactly one commit')
         who = git(out, 'log', '-1', '--format=%an|%ae|%cn|%ce')
         check(who == '%s|%s|%s|%s' % (E.AUTHOR + E.AUTHOR), 'author and committer are the export identity (%s)' % who)
@@ -89,17 +89,29 @@ def main():
         r = export('--out', foreign)
         check(r.returncode != 0 and (foreign / 'keep.txt').exists(), 'a folder it did not write is refused and kept')
 
-        print('planted private content')
+        print('template with private files')
         src = tmp / 'src'
-        for f in tracked:
-            if (REPO / f).is_file():
-                (src / f).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(REPO / f, src / f)
         subprocess.run(['git', 'init', '-q', str(src)], check=True, env=E.git_env())
-        (src / 'tools' / 'planted_note.txt').write_text(
-            'results in ' + '/ro' + 'ot/somewhere/case\n'
-            + 'write to someone' + '@' + 'example.net\n'
-            + 'see https://claude.ai' + '/code/session_0123\n')
+        (src / 'README.md').write_text('# {{NAME}}\n\n[Validation]({{VALIDATION_URL}})\n')
+        private_paths = ('CLAUDE.md', 'AGENTS.md', 'docs/reports/internal.html', 'docs/design/knife_edge_layers.md')
+        private_content = ('results in ' + '/ro' + 'ot/somewhere/case\n'
+                           + 'write to someone' + '@' + 'example.net\n'
+                           + 'see https://claude.ai' + '/code/session_0123\n')
+        for f in private_paths:
+            (src / f).parent.mkdir(parents=True, exist_ok=True)
+            (src / f).write_text(private_content)
+        subprocess.run(['git', 'add', '-A'], cwd=src, check=True, env=E.git_env())
+        fixture = tmp / 'pub_fixture' / 'tree'
+        r = export('--source', src, '--out', fixture, '--name', 'ExportCheckName',
+                   '--validation-url', 'https://example.org/validation')
+        check(r.returncode == 0, 'private files are excluded before scanning')
+        if r.returncode == 0:
+            check(all(not (fixture / f).exists() for f in private_paths), 'each private path is excluded from the tree')
+            check((fixture / 'README.md').read_text() == '# ExportCheckName\n\n[Validation](https://example.org/validation)\n',
+                  'the README placeholders are filled')
+
+        print('planted private content')
+        (src / 'planted_note.txt').write_text(private_content)
         subprocess.run(['git', 'add', '-A'], cwd=src, check=True, env=E.git_env())
         bad = tmp / 'pub_bad' / 'tree'
         r = export('--source', src, '--out', bad)

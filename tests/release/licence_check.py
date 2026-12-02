@@ -13,8 +13,8 @@ A C/H file with the SPDX line must also carry the project's copyright line (COPY
 line is one pattern that can be changed everywhere at once.
 
 The files that are not ours, or are data, are left out by EXCLUDE below (the one place for exclusions,
-each with its reason); a pattern there that matches nothing is reported as a failure, so the list cannot
-go stale. --list prints every checked file with what it carries. Exits 1 on a failure.
+each with its reason); an exclusion that matches nothing is reported as a failure, except for internal
+reports absent from the public tree. --list prints every checked file with what it carries. Exits 1 on a failure.
 """
 import argparse
 import fnmatch
@@ -50,6 +50,8 @@ EXCLUDE = [
     ('docs/reports/', 'dated internal reports (two HTML pages), not published (tools/release/export.py EXCLUDE) '
                       'and kept unchanged as the record'),
 ]
+# The public release omits these internal files.
+OPTIONAL_EXCLUSIONS = {'docs/reports/'}
 
 
 def tracked():
@@ -128,7 +130,7 @@ def main():
         if kind == 'spdx' and f.endswith(C_EXT) and COPYRIGHT not in head(f):
             fail.append('%s: SPDX line without the project copyright line "%s"' % (f, COPYRIGHT))
     for pat, n in skipped.items():
-        if n == 0:
+        if n == 0 and pat not in OPTIONAL_EXCLUSIONS:
             fail.append('exclude pattern %s matches no checked file' % pat)
     print('licence check: %d files checked, %d with an original header, %d with the SPDX line, %d excluded'
           % (sum(counts.values()) + len([x for x in fail if ': neither' in x]), counts['original'], counts['spdx'],
