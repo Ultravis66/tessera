@@ -15,6 +15,36 @@
     Included by cutCellMesher.C at namespace scope.
 \*---------------------------------------------------------------------------*/
 
+// One high-valence cell can have thousands of trial merges at a single
+// bad face. Score disjoint result slots against the frozen mesh, leaving
+// selection and application in the original candidate order. A taskloop
+// joins its tasks before returning and reuses an outer repair team.
+template<class Score>
+void scoreMergeCandidates(size_t first, size_t end, label threads, const Score& score)
+{
+    # ifdef USE_OMP
+    if( threads > 1 && end - first >= 128 )
+    {
+        auto tasks = [&]()
+        {
+            # pragma omp taskloop grainsize(32)
+            for( size_t i = first; i < end; ++i ) score(i);
+        };
+        if( omp_in_parallel() ) tasks();
+        else
+        {
+            # pragma omp parallel num_threads(threads)
+            {
+                # pragma omp single
+                tasks();
+            }
+        }
+        return;
+    }
+    # endif
+    for( size_t i = first; i < end; ++i ) score(i);
+}
+
 struct repairStats
 {
     label merges = 0, groupMerges = 0, chainMerges = 0, mergedCells = 0, moves = 0, dropped = 0, absorbed = 0, isolated = 0, combined = 0, splits = 0;
@@ -329,6 +359,8 @@ void repairCutMesh
     const label nThreads = 1;
     auto threadNo = []() -> label { return 0; };
     # endif
+    const bool batchMerges = rs.maxWallRepairDistance > 0 && nThreads > 1
+        && !getenv("CFMESH_REPAIR_SERIAL");
     std::vector<std::array<scalar, 6>> tKindT(nThreads, std::array<scalar, 6>{{0, 0, 0, 0, 0, 0}});
     std::vector<std::array<label, 6>> nKindT(nThreads, std::array<label, 6>{{0, 0, 0, 0, 0, 0}});
     const bool checkQuiet = getenv("CFMESH_REPAIR_CHECK_QUIET");
@@ -1766,10 +1798,11 @@ void repairCutMesh
                 scalar tk = wall();
                 auto lapKind = [&](const int k) { const scalar now = wall(); tKindT[me][k] += now - tk; tk = now; };
                 lapKind(0);
+                const size_t firstMerge = cands.size();
                 auto addMerge = [&](const std::vector<label>& S, const int kind = 0)
                 {
                     cand c; c.kind = kind; c.cells = S; c.pt = -1; c.to = Zero;
-                    c.after = evalMerge(S, c.before, &c.ops);
+                    if( !batchMerges ) c.after = evalMerge(S, c.before, &c.ops);
                     cands.push_back(c);
                 };
                 if( I.size() == 2 ) addMerge(I);
@@ -1816,6 +1849,12 @@ void repairCutMesh
                             }
                     if( ok && all.size() > star.size() && all.size() <= 12 ) addMerge(all);
                 }
+                if( batchMerges )
+                    scoreMergeCandidates(firstMerge, cands.size(), nThreads, [&](size_t i)
+                    {
+                        cand& c = cands[i];
+                        c.after = evalMerge(c.cells, c.before, &c.ops);
+                    });
                 lapKind(1);
                 if( rs.moves )
                 {
