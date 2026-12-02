@@ -38,6 +38,7 @@ Description
 #include "cutCellMesher.H"
 #include "polyMeshGen.H"
 #include <limits>
+#include <stdexcept>
 #include "OStringStream.H"
 
 #include <map>
@@ -217,6 +218,17 @@ static int generateMesh(Time& runTime)
         runSummary::set("maxAcceptableSkewness", settings.maxAcceptableSkewness);
     }
 
+    const auto requireWalls = [&]()
+    {
+        const word missing = generator->missingRequiredCutWall();
+        if( missing.empty() ) return true;
+        const std::string reason = "Input wall " + std::string(missing)
+            + " has no faces in the cut mesh. Check local resolution or the fluid domain.";
+        if( bestPass < 0 ) throw std::runtime_error(reason);
+        Info<< "Quality loop: " << reason.c_str() << " Keeping the previous complete pass." << endl;
+        return false;
+    };
+
     bool retryWithoutLocalLayers = false;
     for(label pass = 0; ; )
     {
@@ -240,6 +252,7 @@ static int generateMesh(Time& runTime)
 
         if( !settings.active )
         {
+            requireWalls();
             generator->constrainSymmetryPlanes();
             if( generator->recoveredLocalLayers() &&
                 rejectLocalRepair(generator->evaluatePass(settings.targetMaxSkewness)) )
@@ -326,6 +339,8 @@ static int generateMesh(Time& runTime)
         forAll(referencePatchSizes, patchI)
             if( complete && referencePatchSizes[patchI] > 0 && patchSizes[patchI] == 0 )
                 complete = false;
+
+        if( !requireWalls() ) complete = false;
 
         // Ranking, in the order of the acceptance gate: boundary layers kept;
         // regular checkMesh errors (negative cells, inverted pyramids, faces

@@ -569,3 +569,16 @@
   tab: Cut cells
   type: bool
   summary: Smooth the volume of a cut mesh at the end, wall points locked (default on with boundary layers, which need it; off without, where it is slow and changed nothing on Rotor37).
+"/cutCell optionalWallPatches":
+  tier: advanced
+  tab: Cut cells
+  label: Walls allowed to have no faces
+  type: wordList
+  default: "()"
+  summary: Input region names of walls that may legitimately lie outside the retained fluid.
+  help: >
+    A nonempty input region mapped to a wall must have faces on its written destination.
+    List original region names here only when their absence is intentional.
+    Renamed or merged walls use their actual destination. Unused input region declarations
+    and non-wall boundaries are outside this check. A nonempty wall can still lose one of
+    several disconnected bodies: use the boundary audit to assess connected components.

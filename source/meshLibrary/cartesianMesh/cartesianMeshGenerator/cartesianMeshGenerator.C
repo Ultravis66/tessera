@@ -65,10 +65,12 @@ void cartesianMeshGenerator::replaceBoundaries()
     forAll(original, p) original[p] = mesh_.boundaries()[p].patchName();
     labelList oldToNew;
     renameBoundaryPatches rbp(mesh_, meshDict_, &oldToNew);
+    const bool cutting = cutCellMesher::enabled(meshDict_);
     wordList destinations;
     forAll(original, p)
     {
         const auto& patch = mesh_.boundaries()[oldToNew[p]];
+        if( cutting ) cutPatchDestinations_.insert(original[p], patch.patchName());
         if( patch.patchType() != "symmetryPlane" ) continue;
         if( destinations.empty() ) destinations.setSize(surfacePtr_->patches().size());
         forAll(surfacePtr_->patches(), r)
@@ -706,6 +708,51 @@ cartesianMeshGenerator::~cartesianMeshGenerator()
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Mesh quality alone cannot detect a wall that was absent from the first pass.
+word cartesianMeshGenerator::missingRequiredCutWall() const
+{
+    if( !cutCellMesher::enabled(meshDict_) ) return word();
+
+    HashTable<label> written;
+    const auto& patches = mesh_.boundaries();
+    forAll(patches, p) written.insert(patches[p].patchName(), p);
+
+    // The usual case only needs patch metadata. Inspect source triangles
+    // when a wall destination is empty: unused region declarations are legal.
+    const auto& source = surfacePtr_->patches();
+    boolList missing(source.size(), false);
+    bool anyMissing = false;
+    forAll(source, r)
+    {
+        const word& name = source[r].name();
+        const auto mapped = cutPatchDestinations_.find(name);
+        const word& destination = mapped == cutPatchDestinations_.end() ? name : mapped();
+        const auto found = written.find(destination);
+        const bool absent = found == written.end();
+        if( !absent && patches[found()].patchSize() ) continue;
+        if( (absent ? source[r].geometricType() : patches[found()].patchType()) != "wall" ) continue;
+        missing[r] = true;
+        anyMissing = true;
+    }
+    if( !anyMissing ) return word();
+
+    // schema-path: cutCell = /cutCell
+    const dictionary& cutCell = meshDict_.subOrEmptyDict("cutCell");
+    const wordList optional = cutCell.lookupOrDefault<wordList>("optionalWallPatches", wordList());
+    forAll(source, r)
+        if( missing[r] && findIndex(optional, source[r].name()) >= 0 ) missing[r] = false;
+    forAll(*surfacePtr_, t)
+    {
+        const auto& tri = (*surfacePtr_)[t];
+        const label r = tri.region();
+        if( r >= 0 && r < missing.size() && missing[r]
+         && mag(tri.area(surfacePtr_->points())) > VSMALL )
+            return source[r].name();
+    }
+    return word();
+}
+
 
 void cartesianMeshGenerator::writeMesh() const
 {

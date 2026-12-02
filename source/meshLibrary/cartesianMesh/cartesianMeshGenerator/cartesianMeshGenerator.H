@@ -82,6 +82,9 @@ class cartesianMeshGenerator
         //- Physical-height walls in the numbering used by final mesh repair.
         labelList finalHeightPatches_;
 
+        // Source region to written patch after the actual boundary merge.
+        HashTable<word> cutPatchDestinations_;
+
 
         //- pointer to the octree
         meshOctree* octreePtr_;
@@ -432,7 +435,10 @@ public:
         //- Faces above the given skewness, with the local cell size there
         std::vector<skewSite> skewSites(const scalar threshold) const;
 
-        //- write the mesh
+        //- First required input wall whose written destination has no faces
+        word missingRequiredCutWall() const;
+
+        //- Write the mesh
         void writeMesh() const;
 };
 

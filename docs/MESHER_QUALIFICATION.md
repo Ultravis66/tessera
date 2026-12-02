@@ -81,3 +81,34 @@ python3 tools/summary/boundary_audit.py "$CASE" --out "$AUDIT" --require-compone
 ```
 
 Compare both directions of distance in the [boundary audit](BOUNDARY_AUDIT.md), inspect the patch-specific junctions, and use the named tip/shroud gap walk for tip-clearance work. Component counts alone cannot rule out a spike attached to a wall or a mislabeled patch. The extended OpenFOAM checks and solver accuracy have separate acceptance criteria.
+
+## Required cut walls and thin passages
+
+A positive-area input region assigned to an OpenFOAM `wall` must have faces in its
+written destination. A rename or explicit merge uses the actual patch mapping.
+A cut mesh with a missing required wall is refused before it can be selected.
+If a later quality pass loses a required wall, the earlier complete mesh is kept.
+The check also applies when the quality loop is disabled. Untyped STL regions
+start as generic patches. Assign their physical boundary types when preparing a case.
+For a wall intentionally outside the fluid domain, `cutCell/optionalWallPatches`
+accepts exact original region names. Existing meshes on disk can be from an
+earlier run. Use the current runner status to identify a refusal.
+
+One named patch can contain multiple bodies. A wall with faces on one surviving
+body satisfies the presence check. Compare the number of connected shells with
+the input, measure the distance in both directions and inspect functional gaps
+when individual bodies are important.
+
+A test with two parallel fins translated together through nine grid positions
+showed why ambiguous edge intersections alone are insufficient for automatic
+refinement. At three positions one fin remained and the crossing detector did
+not request refinement. An experimental second check compared component counts
+and sampled surface distances, and kept the best ordinary-check-passing mesh
+with the requested topology. It recovered both fins and their gap at all nine
+positions. On a rotated plate the closest mesh by distance gained a detached
+shell. The branch with automatic retries remains an experiment. The working
+mesher retains its existing refinement policy.
+
+Run `python3 tests/regression/check_cut_wall_presence.py build` and repeat with
+`build-of14` to exercise the native refusal, disabled quality loop, renamed and
+merged walls, and an explicitly optional surface.

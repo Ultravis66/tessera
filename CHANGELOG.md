@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Keep the thin-cut edge origin valid when adding the first intersection grows the
+  point array. A cut mesh that loses every face of a declared wall now names the
+  missing input wall and refuses the run, or retains a previous complete pass.
+  Intentional omissions can be listed in `cutCell/optionalWallPatches`.
+
 - Recover excessive skewness on eligible snapped meshes through interior changes while
   preserving the ordered boundary polygons. Face and point selections must survive
   remapping. The reader supports polyhedral cells with more than 255 faces.
