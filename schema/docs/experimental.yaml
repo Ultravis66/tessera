@@ -582,3 +582,51 @@
     Renamed or merged walls use their actual destination. Unused input region declarations
     and non-wall boundaries are outside this check. A nonempty wall can still lose one of
     several disconnected bodies: use the boundary audit to assess connected components.
+"/cutCell recoverClosedWall":
+  tier: advanced
+  tab: Cut cells
+  label: Recover a closed wall
+  type: word
+  default: omitted
+  summary: Name one complete input wall region whose closed bodies must survive cutting.
+  help: >
+    Optional. Use the original surface name, including when feature edges split it
+    into internal patches. Tessera checks the number and topology of its closed
+    shells and their correspondence. A mismatch can trigger up to three local
+    halvings of cell size. Pinched wall vertices are refined locally. Missing
+    shells can require a padded box around each source body. Every other written
+    boundary must retain its type and oriented physical polygons during recovery.
+    Each attempt is limited to 250000 estimated box cells
+    and obeys the mesh-quality minimum and the open-seam refinement floor.
+    An unresolved body stops the run or retains an earlier qualified pass. Requires
+    cut cells, the quality loop and a positive recoveryMaxDistance. Use a complete,
+    isotropic run and a wall destination separate from unrelated source regions.
+"/cutCell recoveryMaxDistance":
+  tier: advanced
+  tab: Cut cells
+  label: Recovered wall distance tolerance
+  type: scalar
+  default: omitted
+  summary: Maximum sampled distance in case length units for accepting a refined wall.
+  help: >
+    Measured from the recovered wall to the input surface and back, at vertices,
+    face centres and halfway between each vertex and its face centre. Applies when
+    automatic closed-wall recovery rebuilt the mesh. A wall whose topology already
+    matches does not trigger distance-based refinement. This setting does not
+    specify a minimum fluid clearance or a target number of cells across a passage.
+"/ workflowControls":
+  tier: advanced
+  type: dict
+  tab: Advanced
+  summary: Stop at a named meshing step or resume a saved workflow.
+"/workflowControls restartFromLatestStep":
+  tier: advanced
+  type: bool
+  tab: Advanced
+  default: false
+  summary: Read the saved workflow state and continue from its latest completed step.
+"/workflowControls stopAfter":
+  tier: advanced
+  type: word
+  tab: Advanced
+  summary: Stop and write workflow state after the named step.

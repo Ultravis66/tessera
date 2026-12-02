@@ -1,7 +1,7 @@
 # meshDict settings reference
 
 Generated from `schema/meshDict.schema.yaml` by `tools/schema/make_reference.py`;
-do not edit by hand. 233 settings. `<name>` stands for a patch or object name.
+do not edit by hand. 238 settings. `<name>` stands for a patch or object name.
 For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 
 ## Geometry
@@ -239,6 +239,14 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/useHardBLBLCapVertexInsertion` | bool |  | False | *(experimental)* Insert vertices in layer/layer cap cells (requires useHardBLBLReducedCells). |
 | `boundaryLayers/useHardBLBLReducedCells` | bool |  | False | *(experimental)* Use reduced-topology cells at layer/layer junctions (needed for vertex insertion). |
 
+## Advanced
+
+| Setting | Type | Units | Default | Meaning |
+|---|---|---|---|---|
+| `workflowControls` | dict |  |  | Stop at a named meshing step or resume a saved workflow. |
+| `workflowControls/restartFromLatestStep` | bool |  | False | Read the saved workflow state and continue from its latest completed step. |
+| `workflowControls/stopAfter` | word |  |  | Stop and write workflow state after the named step. |
+
 ## Cut cells
 
 | Setting | Type | Units | Default | Meaning |
@@ -260,7 +268,9 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `cutCell/minCellVolumeFraction` | scalar |  | 0.2 with cut cells and no boundary layers; else 0 (off) | Merge cut cells smaller than this fraction of the grid cell they were cut from. |
 | `cutCell/optimiseVolume` | bool |  | False | Smooth the volume of a cut mesh at the end, wall points locked (default on with boundary layers, which need it; off without, where it is slow and changed nothing on Rotor37). |
 | `cutCell/optionalWallPatches` | wordList |  | () | Input region names of walls that may legitimately lie outside the retained fluid. |
+| `cutCell/recoverClosedWall` | word |  | omitted | Name one complete input wall region whose closed bodies must survive cutting. |
 | `cutCell/recoverSharpEdges` | bool |  | False | Cut lines follow the surface triangles round sharp edges, inside one patch as well as between patches, and a cell that wraps round a sharp edge is split in two along it. |
+| `cutCell/recoveryMaxDistance` | scalar |  | omitted | Maximum sampled distance in case length units for accepting a refined wall. |
 | `cutCell/repairGroupMerges` | bool |  | True | Allow the repair to merge three or more cells (agglomeration). |
 | `cutCell/repairMaxAspectRatio` | scalar |  | 900 | Repair target - cells above this aspect ratio are merged with a neighbour (checkMesh fails above 1000). |
 | `cutCell/repairMaxNonOrtho` | scalar |  | 80 | Repair target - faces above this non-orthogonality (degrees) are repaired (checkMesh fails at 90). |

@@ -106,8 +106,96 @@ not request refinement. An experimental second check compared component counts
 and sampled surface distances, and kept the best ordinary-check-passing mesh
 with the requested topology. It recovered both fins and their gap at all nine
 positions. On a rotated plate the closest mesh by distance gained a detached
-shell. The branch with automatic retries remains an experiment. The working
-mesher retains its existing refinement policy.
+shell. Distance-only retries remain unsuitable for this case.
+
+### Automatic recovery for a named closed wall
+
+Use this when an entire source region encloses one or more bodies that must be
+present in the fluid mesh. For example, this input uses metres and allows a
+maximum sampled deviation of 5 mm on the recovered blade.
+
+```foam
+cutCell
+{
+    enabled             true;
+    cutThinParts        true;
+    recoverSharpEdges   true;
+    recoverClosedWall   rotor;
+    recoveryMaxDistance 0.005;
+}
+```
+
+`recoverClosedWall` takes the original region name. The checker follows its
+triangles across internal feature-edge splits and boundary renaming. The region
+must form closed manifold shells and have a wall destination separate from
+unrelated regions. A wing split into upper, lower and tip regions does not meet
+the single-region prerequisite. A blade that terminates at an open boundary
+also needs a different check.
+
+The native checker compares connected shells along the polygon edges, checks
+that faces form one fan around each vertex, and compares the Euler
+characteristic of corresponding shells. The last check distinguishes a ring from
+a solid plug. With multiple shells, nearest-surface assignments must agree in
+both directions. The reference is the triangulated surface after any requested
+geometry preprocessing. An intact wall proceeds through the usual quality loop.
+Geometric error alone cannot trigger this recovery.
+
+A topology mismatch can trigger three rebuilds with progressively finer local
+cells. A pinched vertex identifies a small local box. A missing body provides
+only the CAD location, so recovery uses padded source-body boxes. A retry obeys
+the configured minimum size, the open-seam floor and a per-attempt budget of
+250,000 estimated box cells. This estimate covers the requested boxes. The
+entire mesh is regenerated, including any requested layers.
+
+To qualify a recovered wall, the checker measures both directions at vertices,
+face centres and the midpoints between them. The run must retain layers, stay
+within the quality loop's volume and boundary checks, have zero native validity
+errors, and meet the skewness acceptance limit. Every other named boundary
+must retain its type and oriented polygons, including their vertex coordinates.
+Changes to numbering, face order and the starting vertex of a face are allowed.
+A failure keeps a previously qualified pass if available. Otherwise the runner
+reports a refusal. An existing mesh in the case directory may be from an older
+run.
+
+The tolerance is in case length units and applies to a rebuilt wall. The
+sampling does not establish a continuous surface-error bound or a minimum
+number of cells through a passage. For CFD-sensitive gaps, inspect width and
+connected fluid cells on the finished mesh. Multi-node meshing has not been
+qualified.
+
+On OpenFOAM 13 and 14, the recovery preserved the 0.035-wide fluid gap at
+nine grid translations and eight additional compound rotations (7 to 87 degrees
+about the second axis). At every tested rotation, 81 independent lines crossed
+the written gap through connected owner/neighbour cells. Two additional
+inclined ring geometries retained connected fluid through their bores.
+Overlapping refinement boxes on nearby bodies share cells; the budget credits
+at most one intersection per box, at the coarser requested density.
+
+On a roughly 1.17-million-cell propeller, independent polygon checks found a
+pinched vertex on each previous final mesh. Recovery removed the pinch on
+both versions. Inlet, outlet and side polygons matched the previous meshes
+exactly. With the constraint planner on version 14 one wall retry was enough.
+Legacy enhanced on version 13 took three. The worst sampled wall-to-input
+distance remained 3.64 mm on version 14 and improved from 3.64 to 2.81 mm on
+version 13. A thin disk with persistent pinches and a much smaller pair of fins
+were refused on both versions. On a coarser version-14 propeller with
+`cutThinParts` and `recoverSharpEdges` disabled, the original mesh had 48
+wall shells for one input body. Three local retries left non-manifold wall
+vertices, so the run was refused. Both switches were enabled on the qualified
+propeller meshes above. Passing ordinary `checkMesh` alone does not distinguish
+these outcomes.
+
+A 540,635-cell fin case with one recovery rebuild took 35.1, 20.0, 18.2 and
+15.9 seconds at 1, 4, 8 and 16 physical cores on a Ryzen 9 7950X3D. The five
+native mesh files were byte-identical across the sweep. The two template
+generation stages together took 13.1 seconds at one core and 7.5 seconds at
+16. These timings cover one workstation. Use the single-node sweep in
+[Development](DEVELOPMENT.md#scaling-an-openmp-mesh-on-one-workstation-or-hpc-node)
+to measure a larger machine.
+
+Run `python3 tests/regression/check_closed_wall_recovery.py build` and repeat with
+`build-of14` to check restored fins, renaming, unrelated boundaries, invalid
+input and the refinement floor.
 
 Run `python3 tests/regression/check_cut_wall_presence.py build` and repeat with
 `build-of14` to exercise the native refusal, disabled quality loop, renamed and

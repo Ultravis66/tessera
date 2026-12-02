@@ -339,6 +339,17 @@ cartesianMeshGenerator::cartesianMeshGenerator
         mesh_.metaData().add("surfaceMeta", sMetaData.metaData(), true);
     }
 
+    // schema-path: cutCell = /cutCell
+    const dictionary& cutCell = meshDict_.isDict("cutCell")
+        ? meshDict_.subDict("cutCell") : dictionary::null;
+    const word closedWall = cutCell.lookupOrDefault<word>("recoverClosedWall", word());
+    if( !closedWall.empty() )
+    {
+        if( findIndex(surfacePtr_->patchNames(), closedWall) < 0 )
+            throw std::runtime_error("Unknown closed wall region: " + std::string(closedWall));
+        closedWallParts_ = wordList(1, closedWall);
+    }
+
     if( surfacePtr_->featureEdges().size() != 0 )
     {
         //- create surface patches based on the feature edges
@@ -347,6 +358,29 @@ cartesianMeshGenerator::cartesianMeshGenerator
 
         const triSurf* surfaceWithPatches =
             manipulator.surfaceWithPatches(&meshDict_);
+
+        if( !closedWall.empty() )
+        {
+            // Follow the actual triangle-to-region map through the split.
+            // Generated names and user-supplied names can share a prefix.
+            VRWGraph facets;
+            manipulator.detectedSurfaceRegions(facets);
+            const label selected = findIndex(surfacePtr_->patchNames(), closedWall);
+            DynamicList<word> parts;
+            forAll(facets, r)
+            {
+                bool included = false, excluded = false;
+                forAllRow(facets, r, i)
+                {
+                    if( (*surfacePtr_)[facets(r,i)].region() == selected ) included = true;
+                    else excluded = true;
+                }
+                if( included && excluded )
+                    throw std::runtime_error("Feature splitting merged the selected wall with another region.");
+                if( included ) parts.append(surfaceWithPatches->patches()[r].name());
+            }
+            closedWallParts_ = parts;
+        }
 
         //- delete the old surface and assign the new one
         deleteDemandDrivenData(surfacePtr_);

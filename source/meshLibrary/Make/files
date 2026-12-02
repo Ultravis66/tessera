@@ -479,6 +479,7 @@ $(cartesianMeshGenerator)/cartesianMeshGeneratorLegacyLayers.C
 $(cartesianMeshGenerator)/cartesianMeshGeneratorOptimise.C
 $(cartesianMeshGenerator)/cartesianMeshGeneratorFinalise.C
 $(cartesianMeshGenerator)/cartesianMeshGeneratorQuality.C
+$(cartesianMeshGenerator)/cartesianMeshGeneratorClosedWall.C
 utilities/smoothers/geometry/skewnessSmoother/skewnessSmoother.C
 utilities/surfaceTools/sharpEdgeFaceSplitter/sharpEdgeFaceSplitter.C
 utilities/meshes/cellReplacer/cellReplacer.C

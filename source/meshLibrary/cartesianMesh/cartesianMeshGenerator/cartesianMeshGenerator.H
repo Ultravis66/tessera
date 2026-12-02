@@ -85,6 +85,9 @@ class cartesianMeshGenerator
         // Source region to written patch after the actual boundary merge.
         HashTable<word> cutPatchDestinations_;
 
+        // Internal surface names belonging to the selected original wall.
+        wordList closedWallParts_;
+
 
         //- pointer to the octree
         meshOctree* octreePtr_;
@@ -434,6 +437,13 @@ public:
 
         //- Faces above the given skewness, with the local cell size there
         std::vector<skewSite> skewSites(const scalar threshold) const;
+
+        // Check the selected closed bodies and prepare local boxes for a bounded retry.
+        bool assessClosedWall
+        (
+            const word& region, scalar tolerance, label attempt, scalar minimumSize,
+            dictionary& boxes, HashTable<word>& protectedPatches
+        ) const;
 
         //- First required input wall whose written destination has no faces
         word missingRequiredCutWall() const;

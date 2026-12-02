@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add opt-in cut-cell refinement for a named closed wall. It can recover missing
+  bodies and pinched vertices, checks the rebuilt wall against the input in
+  both directions, and preserves the polygons of unrelated boundaries.
+  See the [qualification notes](docs/MESHER_QUALIFICATION.md#automatic-recovery-for-a-named-closed-wall).
+
 - Keep the thin-cut edge origin valid when adding the first intersection grows the
   point array. A cut mesh that loses every face of a declared wall now names the
   missing input wall and refuses the run, or retains a previous complete pass.

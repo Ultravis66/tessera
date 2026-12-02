@@ -64,7 +64,27 @@ namespace
 // Settings of the quality loop: see meshQualitySettings.H (on by default)
 struct qualitySettings : public meshQualitySettings
 {
-    using meshQualitySettings::meshQualitySettings;
+    word closedWall;
+    scalar recoveryTolerance = 0;
+
+    explicit qualitySettings(const dictionary& meshDict) : meshQualitySettings(meshDict)
+    {
+        // Preserve the historical handling of a missing or non-dictionary cutCell entry.
+        if( !meshDict.isDict("cutCell") ) return;
+        // schema-path: cutCell = /cutCell
+        const dictionary& cutCell = meshDict.subDict("cutCell");
+        closedWall = cutCell.lookupOrDefault<word>("recoverClosedWall", word());
+        if( closedWall.empty() ) return;
+        recoveryTolerance = cutCell.lookupOrDefault<scalar>("recoveryMaxDistance", 0);
+        if( !cutCells || !active || !std::isfinite(recoveryTolerance) || recoveryTolerance <= 0 )
+            throw std::runtime_error("recoverClosedWall needs cut cells, meshQuality enabled and a positive recoveryMaxDistance.");
+        const dictionary& workflow = meshDict.isDict("workflowControls") // schema-path: workflow = /workflowControls
+            ? meshDict.subDict("workflowControls") : dictionary::null;
+        if( meshDict.found("anisotropicSources") || workflow.found("stopAfter")
+         || workflow.lookupOrDefault<bool>("restartFromLatestStep", false) )
+            throw std::runtime_error("Closed-wall recovery requires a complete run in the original coordinate system.");
+    }
+
     scalar seamRefinementCellSize = 0;   // floor near open seams of the surface
 };
 
@@ -229,6 +249,8 @@ static int generateMesh(Time& runTime)
         return false;
     };
 
+    label wallAttempt = 0;
+    HashTable<word> protectedPatches;
     bool retryWithoutLocalLayers = false;
     for(label pass = 0; ; )
     {
@@ -329,7 +351,7 @@ static int generateMesh(Time& runTime)
         scalar volume = 0;
         labelList patchSizes;
         generator->domainSummary(volume, patchSizes);
-        if( pass == 0 )
+        if( pass == 0 && wallAttempt == 0 )
         {
             referenceVolume = volume;
             referencePatchSizes = patchSizes;
@@ -339,6 +361,54 @@ static int generateMesh(Time& runTime)
         forAll(referencePatchSizes, patchI)
             if( complete && referencePatchSizes[patchI] > 0 && patchSizes[patchI] == 0 )
                 complete = false;
+
+        if( !settings.closedWall.empty() )
+        {
+            dictionary boxes;
+            const bool represented = generator->assessClosedWall
+            (
+                settings.closedWall, settings.recoveryTolerance, wallAttempt,
+                max(settings.minRefinementCellSize, settings.seamRefinementCellSize), boxes, protectedPatches
+            );
+            const bool acceptable = generator->hasBoundaryLayers() && pq.errors == 0
+                && skew < min(scalar(4), settings.maxAcceptableSkewness);
+            if( !represented || !acceptable || !complete )
+            {
+                // Only an earlier pass that cleared all three gates was eligible to write.
+                if( bestPass >= 0 ) break;
+                if( !complete )
+                    throw std::runtime_error("Closed-wall recovery changed the retained domain.");
+
+                // Carry ordinary quality refinements into the same rebuild as
+                // any wall boxes. A geometrically intact but invalid first pass
+                // can still improve, and must never become the fallback mesh.
+                bool qualityRetry = false;
+                if( !acceptable && pass < settings.maxRefinementPasses )
+                {
+                    auto sitesToRepair = sites;
+                    sitesToRepair.insert(sitesToRepair.end(), pq.errorSites.begin(), pq.errorSites.end());
+                    qualityRetry = addRefinementSpheres(sitesToRepair, settings, *generator, pass, refinements);
+                    if( qualityRetry ) ++pass;
+                }
+                if( !boxes.empty() )
+                {
+                    refinements.merge(boxes);
+                    ++wallAttempt;
+                    runSummary::set("closedWallRecoveryRetries", wallAttempt);
+                    Info<< "Retrying closed wall " << settings.closedWall
+                        << " with local refinement, attempt " << wallAttempt << " of 3" << endl;
+                }
+                else if( !qualityRetry )
+                {
+                    if( represented )
+                        throw std::runtime_error("Closed wall passed geometry but failed layer or mesh quality checks.");
+                    throw std::runtime_error("Closed wall " + std::string(settings.closedWall)
+                        + " is unresolved within the local refinement limits.");
+                }
+                retryWithoutLocalLayers = false;
+                continue;
+            }
+        }
 
         if( !requireWalls() ) complete = false;
 

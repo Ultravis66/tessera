@@ -26,6 +26,26 @@ Building by hand: the OpenFOAM bashrc resets `FOAM_USER_LIBBIN`/`FOAM_USER_APPBI
 export them *after* sourcing it, then `wmake libso meshLibrary` and
 `wmake executables/cartesianMesh` in `source/`.
 
+## Scaling an OpenMP mesh on one workstation or HPC node
+
+From a Linux allocation with the desired cores available, use a clean case
+template and a fresh scratch directory. Each run copies the input, runs the
+ordinary mesher and `checkMesh`, and saves its logs. For example, on a node
+allocated 192 physical cores:
+
+```bash
+python3 tests/tools/scale_mesher.py inputs/propeller build-of14 /scratch/propeller-sweep --threads 1,16,48,96,192 --repeats 3
+```
+
+The runner uses one hardware thread per available physical core and spreads
+the selection across visible NUMA nodes. The scheduler's CPU affinity takes
+precedence. `scaling.json` records the selected CPU IDs, build hashes, elapsed
+mesher times, speedup, parallel efficiency and the hashes of the five native
+mesh files. Check the runner status and mesh equivalence when comparing times.
+Budget disk space for one output per trial. Tessera's cut-cell engine uses one
+OpenMP process. A second socket in the same server can participate. Separate
+MPI ranks cannot distribute one cut mesh over multiple servers.
+
 ## Running
 
 ```bash
