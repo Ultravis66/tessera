@@ -83,6 +83,7 @@ SourceFiles
 
 #include "polyMeshGen.H"
 #include "dictionary.H"
+#include <functional>
 
 namespace Foam
 {
@@ -94,6 +95,8 @@ class meshOctree;
 class cutCellMesher
 {
 public:
+
+    using wallDistanceTest = std::function<bool(const point&, label, scalar)>;
 
     //- repair of faces that would fail checkMesh
     struct repairSettings
@@ -150,6 +153,8 @@ public:
                                 // than 30 degrees (it holds a sharp edge
                                 // of the surface) is not absorbed unless
                                 // it is badly broken
+        scalar maxWallRepairDistance = 0;   // metres, zero disables the geometric veto
+        wallDistanceTest withinWallDistance{};
     };
 
 private:
@@ -271,7 +276,7 @@ private:
     void cutLinePoints(const surfaceData& surface, const gridData& grid, cutMeshData& cutMesh, cutLineData& cutLines);
     void cutCloseCells(const gridData& grid, cutMeshData& cutMesh, cutLineData& cutLines);
     void cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMesh);
-    void cutPlanesAndRepair(const surfaceData& surface, const gridData& grid, cutMeshData& cutMesh);
+    void cutPlanesAndRepair(const surfaceData&, const gridData&, cutMeshData&, bool physicalCoordinates);
     struct layerFanData;
     void cutLayerFans(const surfaceData& surface, cutMeshData& cutMesh, layerFanData& fans);
     void cutLayerColumns(const surfaceData& surface, cutMeshData& cutMesh);
@@ -306,7 +311,7 @@ public:
     void setMinVolumeFraction(const scalar f) { repair_.minVolumeFraction = f; }
 
     //- clip the mesh by the surface (replaces the mesh)
-    void cut();
+    void cut(bool physicalCoordinates = true);
 
     //- every boundary face takes the patch of the nearest surface triangle
     static void assignPatches(polyMeshGen&, const meshOctree&);
@@ -325,7 +330,7 @@ public:
     static bool finalRepair
     (
         polyMeshGen&, const dictionary& settings, const dictionary* layerThickness,
-        const labelList& targetedPatches
+        const labelList& targetedPatches, const wallDistanceTest& = {}
     );
 
     //- Retry a skew-only failure using interior topology changes. Preserve
@@ -340,7 +345,7 @@ private:
     static bool finalRepairImpl
     (
         polyMeshGen&, const dictionary&, const dictionary*,
-        const labelList&, bool keepBoundaryFaces, scalar& finalSkew
+        const labelList&, bool keepBoundaryFaces, scalar& finalSkew, const wallDistanceTest&
     );
 };
 

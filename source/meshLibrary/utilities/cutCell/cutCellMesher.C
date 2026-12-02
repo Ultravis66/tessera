@@ -363,7 +363,7 @@ cutCellMesher::cutCellMesher
 // schema-path: settings = /cutCell
 cutCellMesher::repairSettings cutCellMesher::readRepair(const dictionary& settings)
 {
-    return repairSettings
+    repairSettings rs
     {
         settings.lookupOrDefault<scalar>("repairMaxSkewness", 3.5),
         settings.lookupOrDefault<scalar>("repairMaxNonOrtho", 80),
@@ -378,6 +378,11 @@ cutCellMesher::repairSettings cutCellMesher::readRepair(const dictionary& settin
         settings.lookupOrDefault<scalar>("minCellVolumeFraction", 0.0),
         {}
     };
+    rs.maxWallRepairDistance = settings.lookupOrDefault<scalar>("maxWallRepairDistance", 0);
+    if( !std::isfinite(rs.maxWallRepairDistance) || rs.maxWallRepairDistance < 0 )
+        FatalErrorInFunction << "maxWallRepairDistance must be finite and non-negative"
+            << exit(FatalError);
+    return rs;
 }
 
 
@@ -413,7 +418,7 @@ cutCellMesher::gridData::gridData(polyMeshGen& mesh)
 #include "cutLayerColumns.H"
 
 
-void cutCellMesher::cut()
+void cutCellMesher::cut(const bool physicalCoordinates)
 {
     if( Pstream::parRun() )
         FatalErrorInFunction
@@ -446,7 +451,7 @@ void cutCellMesher::cut()
     cutEdgeCells(cutLines, cutMesh);
 
     cutPart_.next("cut cells: planes and repair");
-    cutPlanesAndRepair(surface, grid, cutMesh);
+    cutPlanesAndRepair(surface, grid, cutMesh, physicalCoordinates);
     cutPart_.next("cut cells: layer columns");
 
     // ---- offset layers: every face on the layers' outer edge is extruded

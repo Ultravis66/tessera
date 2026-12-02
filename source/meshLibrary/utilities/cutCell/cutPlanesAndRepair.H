@@ -15,7 +15,11 @@
     moves, drops) and gives every face its patch (nfPatch, capFace, patchNames).
 \*---------------------------------------------------------------------------*/
 
-void cutCellMesher::cutPlanesAndRepair(const surfaceData& surface, const gridData& grid, cutMeshData& cutMesh)
+void cutCellMesher::cutPlanesAndRepair
+(
+    const surfaceData& surface, const gridData& grid, cutMeshData& cutMesh,
+    const bool physicalCoordinates
+)
 {
     // reads
     const triSurf& surf = surface.surf;
@@ -657,6 +661,19 @@ void cutCellMesher::cutPlanesAndRepair(const surfaceData& surface, const gridDat
         std::vector<char> absorbInto(nSurfPatches + 1, 2);
         for( label r = 0; r < nSurfPatches; ++r ) if( flatRegion[r] ) absorbInto[r] = 0;
         repairSettings rsCut(repair_);
+        if( rsCut.maxWallRepairDistance > 0 )
+        {
+            Info<< "Cut repair: replacement wall distance limit "
+                << rsCut.maxWallRepairDistance << " m"
+                << (physicalCoordinates ? "" : " (transformed coordinates: wall removals disabled)") << endl;
+            rsCut.withinWallDistance = [&](const point& x, label r, scalar tolerance)
+            {
+                // Offset columns start at a constructed envelope. No physical
+                // wall distance can justify removing one of its backing cells.
+                return physicalCoordinates && r >= 0 && r < nSurfPatches && !(offsetLayers && layeredRegion[r])
+                    && octree_.regionWithinDistance(x, r, tolerance);
+            };
+        }
         rsCut.convexBoundaryCombines = offsetLayers;
         rsCut.keepSharpEdges = recoverSharpEdges_ && !offsetLayers;
         repairCutMeshLocal(P, nf, nfOwn, nfNei, nfBoundary, nNewCells, maxMove, rsCut, st, &patchBefore, nullptr, &absorbInto, &refVol);

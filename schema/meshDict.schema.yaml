@@ -107,14 +107,14 @@
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:863
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:866
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:969
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:360
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:363
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:384
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:387
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:408
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:411
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:447
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:450
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:385
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:388
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:409
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:412
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:433
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:436
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:472
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:475
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:113
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:116
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:1931
@@ -1028,8 +1028,8 @@
     reports, without changing the mesh.
   cons: Adds output only. Part of the Rotor37 switch set.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:391
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:400
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:416
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:425
 - key: cfmitchV11CCommitProvenNormalRejected
   path: /boundaryLayers
   type: bool
@@ -1042,8 +1042,8 @@
   pros: Fewer split faces on the periodic patches.
   cons: Part of the Rotor37 switch set; do not change it alone on that case.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:415
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:424
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:440
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:449
 - key: cfmitchV52aFrontCensus
   path: /boundaryLayers
   type: bool
@@ -1129,8 +1129,8 @@
   cons: Part of the Rotor37 switch set; do not change it alone on that case.
   typical: On in the Rotor37 set.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:367
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:376
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:392
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:401
 - key: concaveEdgeAngle
   path: /boundaryLayers
   label: Concave edge angle
@@ -2124,8 +2124,8 @@
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:452
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:455
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:477
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:480
   - source/meshLibrary/utilities/boundaryLayers/BLRepairPlan/PatchRoleMap.H:79
   - source/meshLibrary/utilities/boundaryLayers/BLRepairPlan/PatchRoleMap.H:82
 - key: periodicNeutralTaperFloor
@@ -2823,8 +2823,8 @@
   summary: Periodic patches; layers end at them.
   use: Rotor passages - the two periodic sides. Layers end at them so both sides can match.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:457
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:459
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:482
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:484
   - source/meshLibrary/utilities/boundaryLayers/BLRepairPlan/BLJunctionClassifier.H:136
 - key: shroud
   path: /boundaryLayers/patchRoles
@@ -2904,7 +2904,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:135
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:140
 - key: cutThinParts
   path: /cutCell
   label: Cut thin parts against the triangles
@@ -3053,7 +3053,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:94
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:99
 - key: finalMoveFraction
   path: /cutCell
   type: scalar
@@ -3066,7 +3066,7 @@
     of their longest edge.
   typical: 0.3.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:159
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:164
 - key: finalRepair
   path: /cutCell
   type: bool
@@ -3081,7 +3081,7 @@
   help: Faces that would fail checkMesh are removed by merging cells, moving interior points
     or, as a last resort, absorbing a wall cell. Patches and their types are kept.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:75
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:76
 - key: finalRepairKeepWallClosed
   path: /cutCell
   type: bool
@@ -3094,7 +3094,7 @@
     not.
   typical: Off.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:93
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:98
 - key: keepDisconnectedRegions
   path: /cutCell
   label: Keep separate flow regions
@@ -3125,6 +3125,25 @@
     '
   readAt:
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:348
+- key: maxWallRepairDistance
+  path: /cutCell
+  label: Maximum replacement wall distance
+  type: scalar
+  units: m
+  default: 0
+  range:
+    min: 0
+  tier: advanced
+  tab: Cut cells
+  summary: Maximum sampled distance from a newly exposed repair face to its own input surface.
+    Zero uses the usual quality-based repair.
+  help: Both cut and final repair check the vertices, edge midpoints, face centre and triangle
+    interiors before absorbing or dropping a wall cell. Mixed-patch cells stay in place. A
+    tight cap can leave quality failures. This limit applies to cell removal, not to all wall
+    movements.
+  readAt:
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:108
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:381
 - key: minCellVolumeFraction
   path: /cutCell
   label: Smallest cut cell
@@ -3265,7 +3284,7 @@
     '
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:102
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:134
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:139
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:347
 - key: recoveryMaxDistance
   path: /cutCell
@@ -3501,7 +3520,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:97
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:102
 - key: uniteSmallFaceAngle
   path: /cutCell
   label: United faces - largest angle between the two
@@ -3514,7 +3533,7 @@
   use: Leave at 30.
   typical: 30; range 8 to 45.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:122
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:127
 - key: uniteSmallFaceFraction
   path: /cutCell
   label: United faces - what counts as small
@@ -3527,7 +3546,7 @@
   use: Leave at 0.25.
   typical: 0.25; range 0 to 0.5.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:121
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:126
 - key: uniteSmallFacesOn
   path: /cutCell
   label: Patches whose small faces are united (sliding interfaces)
@@ -3547,8 +3566,8 @@
     gone). Not meant for walls.
   typical: not set.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:118
-  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:120
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:123
+  - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:125
 - key: additionalRefinementLevels
   path: /edgeMeshRefinement/<name>
   type: label

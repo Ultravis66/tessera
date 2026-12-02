@@ -101,10 +101,35 @@ bool cartesianMeshGenerator::cutCellFinalRepair()
     dictionary cutSettings(meshDict_.subOrEmptyDict("cutCell"));
     if( !cutSettings.found("recoverSharpEdges") )
         cutSettings.add("recoverSharpEdges", !cutCellMesher::offsetLayers(meshDict_));
+    // Use the actual rename/merge destinations, including regex rules and
+    // generated subpatches. An unmapped destination cannot authorise a removal.
+    std::vector<std::vector<label>> regions;
+    cutCellMesher::wallDistanceTest withinDistance;
+    if( cutSettings.found("maxWallRepairDistance") && octreePtr_
+     && &octreePtr_->surface() == surfacePtr_ )
+    {
+        regions.resize(mesh_.boundaries().size());
+        const auto& patches = octreePtr_->surface().patches();
+        forAll(patches, r)
+        {
+            const word& name = patches[r].name();
+            const auto dest = cutPatchDestinations_.find(name);
+            const word& target = dest == cutPatchDestinations_.end() ? name : dest();
+            forAll(mesh_.boundaries(), p)
+                if( mesh_.boundaries()[p].patchName() == target ) regions[p].push_back(r);
+        }
+        withinDistance = [&](const point& x, label patch, scalar tolerance)
+        {
+            if( patch < 0 || size_t(patch) >= regions.size() ) return false;
+            for( const label r : regions[patch] )
+                if( octreePtr_->regionWithinDistance(x, r, tolerance) ) return true;
+            return false;
+        };
+    }
     return cutCellMesher::finalRepair
     (
         mesh_, cutSettings,
-        thickness.size() ? &thickness : nullptr, finalHeightPatches_
+        thickness.size() ? &thickness : nullptr, finalHeightPatches_, withinDistance
     );
 }
 

@@ -147,7 +147,7 @@ void cartesianMeshGenerator::generateMesh()
                          && !meshDict_.found("boundaryLayers")
                         ) ? 0.2 : 0.0
                     );
-                ccm.cut();
+                ccm.cut(modSurfacePtr_ == nullptr);
                 // (a mesh without cells passes checkMesh: say what happened)
                 if( mesh_.cells().size() == 0 )
                 {

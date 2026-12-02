@@ -132,10 +132,128 @@ int checkConeRepair()
     return 1;
 }
 
+
+bool checkWallCellRemoval
+(
+    const bool inverted,
+    const point& holeCentre,
+    const scalar limit,
+    const bool remove
+)
+{
+    // Two regular cells and a very thin end cell. Keeping the wall faces
+    // separate makes a merge leave a skewed strip on the larger cell.
+    const label wallPatch = 1;
+    const poly cap{8, 9, 10, 11};
+    std::vector<point> points;
+    for( const scalar x : {0., 1., 2., 2.0005} )
+        points.insert(points.end(), {{x, 0, 0}, {x, 1, 0}, {x, 1, 1}, {x, 0, 1}});
+
+    std::vector<poly> faces;
+    std::vector<label> owner, neighbour, patch;
+    std::vector<char> boundary;
+    auto add = [&](const poly& loop, const label cell, const label next = -1)
+    {
+        faces.push_back(loop);
+        owner.push_back(cell);
+        neighbour.push_back(next);
+        boundary.push_back(next < 0);
+        patch.push_back(next < 0 ? (cell == 2 ? wallPatch : 0) : -1);
+    };
+    add({0, 3, 2, 1}, 0);
+    for( label cell = 0; cell < 3; ++cell )
+    {
+        const label l = 4*cell, r = l + 4;
+        add({l, r, r + 3, l + 3}, cell);
+        add({l + 1, l + 2, r + 2, r + 1}, cell);
+        add({l, l + 1, r + 1, r}, cell);
+        add({l + 3, r + 3, r + 2, l + 2}, cell);
+        if( cell == 2 && inverted ) add({r, r + 3, r + 2, r + 1}, cell);
+        else add({r, r + 1, r + 2, r + 3}, cell, cell == 2 ? -1 : cell + 1);
+    }
+
+    cutCellMesher::repairSettings settings{};
+    settings.maxSkew = 1;
+    settings.maxNonOrtho = 85;
+    settings.maxAspect = 1000;
+    settings.rounds = 1;
+    settings.keepManifold = true;
+    settings.keepBoundaryFaces = true;
+    // The inverted cap exercises the last-resort drop instead of absorption.
+    settings.absorbFraction = inverted ? 0 : .01;
+    settings.absorbInvalidFraction = settings.absorbFraction;
+    settings.dropFraction = inverted ? .01 : 0;
+    settings.maxWallRepairDistance = limit;
+
+    // Model a patch that is in range on the replacement face except near a
+    // small hole. Its four vertices pass even with the tight distance limit.
+    const auto withinDistance = [&](const point& p, const scalar tolerance)
+    {
+        return mag(p - holeCentre) + tolerance >= .125;
+    };
+    const bool verticesPass = std::all_of(cap.begin(), cap.end(), [&](const label v)
+    {
+        return withinDistance(points[v], limit);
+    });
+    label samples = 0;
+    bool correctRequest = true, rejectedSample = false;
+    settings.withinWallDistance = [&](const point& p, const label id, const scalar tolerance)
+    {
+        ++samples;
+        correctRequest &= id == wallPatch && tolerance == limit;
+        const bool close = withinDistance(p, tolerance);
+        rejectedSample |= !close;
+        return close;
+    };
+
+    label nCells = 3;
+    repairStats stats;
+    const std::vector<scalar> maxMove(points.size(), 0);
+    repairCutMesh(points, faces, owner, neighbour, boundary, nCells, maxMove, settings, stats, &patch);
+
+    const auto capFace = std::find(faces.begin(), faces.end(), cap);
+    const bool capMatches = [&]
+    {
+        if( capFace == faces.end() ) return false;
+        const size_t f = capFace - faces.begin();
+        return owner[f] == 1 && (remove ? boundary[f] && patch[f] == wallPatch && neighbour[f] == -1
+                                      : !boundary[f] && patch[f] == -1 && neighbour[f] == 2);
+    }();
+    if( verticesPass && correctRequest && (samples > 0) == (limit > 0)
+     && rejectedSample == !remove && (stats.failCheckMesh == 0) == remove
+     && nCells == (remove ? 2 : 3) && capMatches
+     && stats.absorbed == (remove && !inverted) && stats.dropped == (remove && inverted) )
+        return true;
+
+    std::cerr << "Wall cell " << (inverted ? "drop" : "absorption") << ", distance limit " << limit
+              << ", expected removal " << remove << ": " << nCells << " cells, " << stats.absorbed
+              << " absorbed, " << stats.dropped << " dropped, " << samples << " samples, rejected "
+              << rejectedSample << ", correct request " << correctRequest << ", matching cap "
+              << capMatches << ", " << stats.failCheckMesh << " checkMesh failures\n";
+    return false;
+}
+
+int checkWallRepair()
+{
+    const point edgeMidpoint(2, .5, 0);
+    const point faceInterior(2, .5, 1./6);
+    for( const bool inverted : {false, true} )
+    {
+        if( !checkWallCellRemoval(inverted, faceInterior, 0, true)
+         || !checkWallCellRemoval(inverted, faceInterior, .25, true)
+         || !checkWallCellRemoval(inverted, edgeMidpoint, .0625, false)
+         || !checkWallCellRemoval(inverted, faceInterior, .0625, false) )
+            return 1;
+    }
+    std::cout << "Wall absorption and inverted-cell drops check the original patch beyond face vertices\n";
+    return 0;
+}
+
 } // namespace
 } // namespace Foam
 
 int main()
 {
-    return Foam::checkConeRepair();
+    if( Foam::checkConeRepair() ) return 1;
+    return Foam::checkWallRepair();
 }

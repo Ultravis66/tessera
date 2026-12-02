@@ -1,7 +1,7 @@
 # meshDict settings reference
 
 Generated from `schema/meshDict.schema.yaml` by `tools/schema/make_reference.py`;
-do not edit by hand. 238 settings. `<name>` stands for a patch or object name.
+do not edit by hand. 239 settings. `<name>` stands for a patch or object name.
 For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 
 ## Geometry
@@ -265,6 +265,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `cutCell/finalRepair` | bool |  | True | Run the same local repair on the finished mesh (after the boundary layers and quality loop). |
 | `cutCell/finalRepairKeepWallClosed` | bool |  | False | Keep the wall a closed surface when the final repair absorbs cells (checkMesh does not require it). |
 | `cutCell/keepDisconnectedRegions` | bool |  | False | Keep cells that no face joins to the main flow region. By default only the largest connected flow region is meshed. |
+| `cutCell/maxWallRepairDistance` | scalar | m | 0 | Maximum sampled distance from a newly exposed repair face to its own input surface. Zero uses the usual quality-based repair. |
 | `cutCell/minCellVolumeFraction` | scalar |  | 0.2 with cut cells and no boundary layers; else 0 (off) | Merge cut cells smaller than this fraction of the grid cell they were cut from. |
 | `cutCell/optimiseVolume` | bool |  | False | Smooth the volume of a cut mesh at the end, wall points locked (default on with boundary layers, which need it; off without, where it is slow and changed nothing on Rotor37). |
 | `cutCell/optionalWallPatches` | wordList |  | () | Input region names of walls that may legitimately lie outside the retained fluid. |

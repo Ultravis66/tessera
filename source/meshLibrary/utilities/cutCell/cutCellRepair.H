@@ -530,10 +530,10 @@ void repairCutMesh
         // patch for the faces a removed cell leaves behind: that of its
         // largest wall face
         std::vector<label> cellPatch(nfPatch ? nCells : 0, -1);
-        auto removeCell = [&](const label c)
+        auto replacementPatch = [&](const label c) -> label
         {
-            dropCell[c] = 1;
-            if( !nfPatch ) return;
+            label patch = -1;
+            if( !nfPatch ) return patch;
             scalar best = -1; int bestRank = 0;
             for( const auto& y : cf[c] )
             {
@@ -541,8 +541,45 @@ void repairCutMesh
                 const int rank = absorbRank(y.first);
                 const scalar a = mag(fA[y.first]);
                 if( rank > bestRank || (rank == bestRank && rank > 0 && a > best) )
-                { best = a; bestRank = rank; cellPatch[c] = (*nfPatch)[y.first]; }
+                { best = a; bestRank = rank; patch = (*nfPatch)[y.first]; }
             }
+            return patch;
+        };
+        auto removeCell = [&](const label c)
+        {
+            dropCell[c] = 1;
+            if( nfPatch ) cellPatch[c] = replacementPatch(c);
+        };
+        auto replacementWithinDistance = [&](const label c)
+        {
+            if( rs.maxWallRepairDistance == 0 ) return true;
+            const label patch = replacementPatch(c);
+            if( patch < 0 || !rs.withinWallDistance ) return false;
+            const auto nearWall = [&](const point& x)
+            {
+                return rs.withinWallDistance(x, patch, rs.maxWallRepairDistance);
+            };
+            for( const auto& incident : cf[c] )
+            {
+                const label f = incident.first;
+                if( nfBoundary[f] )
+                {
+                    // A removal assigns just one patch to all exposed faces.
+                    if( !absorbable(f) || (*nfPatch)[f] != patch ) return false;
+                    continue;
+                }
+                const poly& face = nf[f];
+                const point& centre = fC[f];
+                if( !nearWall(centre) ) return false;
+                for( size_t i = 0; i < face.size(); ++i )
+                {
+                    const point& a = P[face[i]];
+                    const point& b = P[face[(i + 1) % face.size()]];
+                    if( !nearWall(a) || !nearWall((a + b)/2)
+                     || !nearWall((a + b + centre)/3) ) return false;
+                }
+            }
+            return true;
         };
         // removing cell x keeps every wall edge at two wall faces
         auto wallStaysClosed = [&](const label x) -> bool
@@ -947,7 +984,7 @@ void repairCutMesh
                 // the face becomes wall of o, pointing out of o
                 r.add(boundaryScore(f, nfOwn[f] == o ? fA[f] : vector(-fA[f]), CC[o]), INVALID);
             }
-            return r;
+            return replacementWithinDistance(x) ? r : NOTALLOWED;
         };
         // point p moved to x (scored beside the mesh: nothing is changed)
         // What is the same for every position tried for one point: its cells
@@ -2288,7 +2325,7 @@ void repairCutMesh
                     {
                         bool onWall = false;
                         for( const auto& y : cf[c] ) if( nfBoundary[y.first] && absorbable(y.first) ) onWall = true;
-                        if( !onWall || !wallStaysClosed(c) ) continue;
+                        if( !onWall || !wallStaysClosed(c) || !replacementWithinDistance(c) ) continue;
                         markChanged({c});
                         removeCell(c); noteRemoved(c); touch(c); ++st.dropped; ++changes;
                         droppedOne = true;

@@ -23,11 +23,11 @@ bool cutCellMesher::finalRepair(polyMeshGen& mesh, const dictionary& settings, c
 bool cutCellMesher::finalRepair
 (
     polyMeshGen& mesh, const dictionary& settings, const dictionary* layerThickness,
-    const labelList& targetedPatches
+    const labelList& targetedPatches, const wallDistanceTest& withinDistance
 )
 {
     scalar unusedSkew = 0;
-    return finalRepairImpl(mesh, settings, layerThickness, targetedPatches, false, unusedSkew);
+    return finalRepairImpl(mesh, settings, layerThickness, targetedPatches, false, unusedSkew, withinDistance);
 }
 
 
@@ -62,14 +62,15 @@ bool cutCellMesher::repairSnappedSkew
         Info<< "Skewness rescue: retaining mesh with topology selections" << endl;
         return false;
     }
-    return finalRepairImpl(mesh, settings, nullptr, labelList(), true, finalSkew);
+    return finalRepairImpl(mesh, settings, nullptr, labelList(), true, finalSkew, {});
 }
 
 
 bool cutCellMesher::finalRepairImpl
 (
     polyMeshGen& mesh, const dictionary& settings, const dictionary* layerThickness,
-    const labelList& targetedPatches, const bool keepBoundaryFaces, scalar& finalSkew
+    const labelList& targetedPatches, const bool keepBoundaryFaces, scalar& finalSkew,
+    const wallDistanceTest& withinDistance
 )
 {
     if( !settings.lookupOrDefault<bool>("finalRepair", true) ) return false;
@@ -81,6 +82,10 @@ bool cutCellMesher::finalRepairImpl
         FatalErrorInFunction
             << "the cut-cell repair runs in serial (OpenMP) only" << exit(FatalError);
     repairSettings rs = readRepair(settings);
+    rs.withinWallDistance = withinDistance;
+    if( rs.maxWallRepairDistance > 0 )
+        Info<< "Final repair: replacement wall distance limit " << rs.maxWallRepairDistance
+            << " m" << (withinDistance ? "" : " (no source mapping: wall removals disabled)") << endl;
     rs.keepBoundaryFaces = keepBoundaryFaces;
     if( keepBoundaryFaces )
     {
