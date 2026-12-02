@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 
 RUNNER = Path(__file__).resolve().with_name("run_mesher.sh")
@@ -65,6 +66,16 @@ def main():
         assert interrupted["status"] == "FAIL(checkMesh-exit-1)"
         assert interrupted["checkMesh"]["regular"]["exitCode"] == 1
         assert not interrupted["checkMesh"]["regular"]["ok"]
+
+        (case / "log.cartesianMesh").write_text(
+            'Cut repair: replacement wall distance limit 0.0005 m\n'
+            'Cut cells: after repair: 2 cells inverted; 2 would fail checkMesh; max skewness 3.4\n')
+        (case / "STATUS").write_text('TIMEOUT after 4 minutes\n')
+        report = RUNNER.parents[2] / 'tools/summary/add_checkmesh.py'
+        for _ in range(2):
+            subprocess.run([sys.executable, report, case], check=True)
+            warnings = json.loads((case / 'run_summary.json').read_text())['warnings']
+            assert len(warnings) == 1 and '2 predicted' in warnings[0]['text'], warnings
     print("Passed repeated-case reporting, boundary acceptance, and checkMesh exit checks")
 
 

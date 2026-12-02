@@ -193,7 +193,9 @@ physical wall reference for the operation and keeps the cell. A standalone
 `meshRepair` with a positive cap also keeps cells when it has no reference
 geometry. A tight tolerance can leave skewed or inverted cells and can cost
 another quality pass. Select the tolerance for the dimensions of the case and
-check the finished mesh.
+check the finished mesh. After a timed-out or failed run, the Quality tab
+reports whether a capped cut pass already had predicted failures before the
+layer stage.
 
 ## Require boundary checks on a managed run
 

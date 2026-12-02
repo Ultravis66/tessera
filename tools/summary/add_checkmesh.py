@@ -87,6 +87,7 @@ def main():
     if cm:
         summary['checkMesh'] = cm
     log = case / 'log.cartesianMesh'
+    text = ''
     if log.exists():
         text = log.read_text(errors='replace')
         summary['warnings'] = warnings(text)
@@ -110,6 +111,18 @@ def main():
         line = status.read_text().strip()
         summary['watchdog'] = line
         summary['status'] = line.split()[0] if line else summary.get('status')
+        if (line.startswith(('FAIL(', 'TIMEOUT', 'STALLED')) and
+                not line.startswith('FAIL(boundary-acceptance)')):
+            cap = re.search(r'^Cut repair: replacement wall distance limit ([\d.eE+-]+) m', text, re.M)
+            unresolved = re.findall(r'^Cut cells: after repair: .*?; (\d+) would fail checkMesh;', text, re.M)
+            worst = max(map(int, unresolved), default=0)
+            if cap and worst:
+                summary['warnings'].insert(0, {
+                    'stage': 'Cut-cell wall repair',
+                    'text': f'With the {cap.group(1)} m replacement limit, a cut pass left {worst} '
+                            'predicted mesh-check failures before layering. Compare a looser limit '
+                            'or refine locally before repeating the repair.'
+                })
     tmp = summary_path.with_suffix('.json.tmp')
     tmp.write_text(json.dumps(summary, indent=1) + '\n')
     tmp.replace(summary_path)
