@@ -56,6 +56,7 @@ open("run_summary.json","w").write(json.dumps(s, indent=1))' 2>/dev/null || true
 # Every derived report belongs to one invocation, including early refusals on
 # a reused case. Keep the existing mesh until the mesher writes its successor.
 rm -f STATUS STOP .checking .layerReport.json run_summary.json \
+    boundary_acceptance.json boundary_acceptance.json.tmp log.boundaryAcceptance \
     log.checkMesh log.checkMesh.all log.gapFill log.layerReport || exit 2
 mem_total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
 start=$(date +%s)
@@ -177,6 +178,11 @@ if [ -n "$side" ]; then
     done
 elif [ "${EXTENDED:-0}" = 1 ]; then
     run_check_mesh -constant -allGeometry -allTopology -writeSets -writeSurfaces -surfaceFormat vtk > log.checkMesh.all 2>&1
+fi
+if [ -e system/boundaryAcceptance.json ] || [ -L system/boundaryAcceptance.json ]; then
+    if ! python3 "$HERE/../../tools/summary/boundary_acceptance.py" . > log.boundaryAcceptance 2>&1; then
+        if [ "$result" = PASS ]; then result="FAIL(boundary-acceptance)"; fi
+    fi
 fi
 echo "$result cells=$cells maxSkew=$skew skewFaces=${nskew:-0} maxNonOrtho=$north severe70=${severe:-0} qualityPasses=$passes time=$elapsed memKB=$memory" > STATUS
 [ "$result" = PASS ] && finish 0 || finish 1  # PASS-NO-LAYERS / -LAYERS-UNSPLIT count as failures

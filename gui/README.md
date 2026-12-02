@@ -301,6 +301,13 @@ The **Results** tab draws the saved solution as layers, each coloured by any qua
 | Runs | all cases with status, filter, compare two runs (settings and metrics) |
 | Assistant (right) | chat using the same tools as the MCP server; ⚙ to set up, each time the GUI is started. **No key:** your Claude subscription (through Claude Code) or ChatGPT plan (through Codex CLI), logged in on this machine. **With a key:** Claude API, or any OpenAI-compatible endpoint (OpenAI, Azure, local models such as Ollama `http://localhost:11434/v1`). It can look at the loaded geometry (sizes, gaps, junctions, computed locally) and point at things in the 3D view, read and (at write access, after you agree) change a case's solver setup, write its files and start, follow and stop the flow run, and prepare geometry with the Pre-processor's operations (results go where the tab's export puts them; it can start a new case from a geometry file). When it changes the solver setup of the open case, the Solve tab reloads |
 
+In **Quality**, **Boundary connectivity on the next run** saves a check for the
+open case. Choose **Whole boundary** to catch extra shells. Choose **Whole
+boundary and each patch** to require each named patch to keep its component
+count as well. The next managed run reports any mismatch beside the regular
+mesh checks. Named clearance checks use the same case policy.
+See [boundary acceptance](../docs/BOUNDARY_AUDIT.md#require-boundary-checks-on-a-managed-run).
+
 Viewer: left drag rotate, right drag pan, wheel zoom, right click a patch for options
 (isolate, hide, transparency, grid lines, centre view, ask the assistant). Flow patches
 (inlet, outlet, farfield) start see-through when the mesh has walls. Dark theme (black

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add an optional physical distance limit on cut-cell wall removal and a
+  case-level acceptance policy for boundary connectivity and tip clearances.
+  The Quality tab shows the measured reason when a boundary check fails.
+  See [boundary fidelity and acceptance](docs/BOUNDARY_AUDIT.md#limit-wall-displacement-during-cut-cell-repair).
+
 - At a change in octree resolution, cut-cell repair now considers a wall
   cell's parent cube as well as its neighbours before sacrificing the wall
   face. This prevents a fine cell from leaving a cell-sized protrusion when

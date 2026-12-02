@@ -100,6 +100,11 @@ def main():
                 summary['warnings'] = (layer_end_warnings(case) + summary['warnings'])[:12]
             except Exception as e:  # noqa: BLE001
                 print('2D checks not made: %s' % e, file=sys.stderr)
+    acceptance = case / 'boundary_acceptance.json'
+    if acceptance.exists():
+        summary['boundaryAcceptance'] = json.loads(acceptance.read_text())
+    else:
+        summary.pop('boundaryAcceptance', None)
     status = case / 'STATUS'
     if status.exists():
         line = status.read_text().strip()

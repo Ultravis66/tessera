@@ -1001,12 +1001,73 @@ def api_roots_post(body):
     return out
 
 
+_boundary_policy_lock = threading.Lock()
+
+
+def boundary_policy(path):
+    data = json.loads(path.read_text()) if path.exists() else {}
+    if not isinstance(data, dict) or any(type(data.get(k, False)) is not bool
+                                          for k in ('connectivity', 'includePatchConnectivity')):
+        raise ValueError('Invalid connectivity settings in system/boundaryAcceptance.json')
+    return data
+
+
+def policy_mode(data):
+    if not data.get('connectivity'):
+        return 'off'
+    return 'patches' if data.get('includePatchConnectivity', True) else 'whole'
+
+
+def boundary_policy_info(case):
+    path = case / 'system/boundaryAcceptance.json'
+    try:
+        return {'mode': policy_mode(boundary_policy(path)), 'readOnly': path.is_symlink()}
+    except (OSError, ValueError) as error:
+        return {'error': str(error), 'readOnly': True}
+
+
+def save_boundary_mode(body):
+    case = mcp.case_dir(body['case'])
+    mode = body['mode']
+    if mode not in ('off', 'whole', 'patches'):
+        raise mcp.ToolError('Unknown boundary connectivity check')
+    path = case / 'system/boundaryAcceptance.json'
+    with _boundary_policy_lock:
+        if path.is_symlink() or mcp.is_running(case) or mesher_alive_in(case):
+            raise mcp.ToolError('Edit a local policy while the case is idle')
+        data = boundary_policy(path)
+        if policy_mode(data) != body.get('previous'):
+            raise mcp.ToolError('The boundary policy changed. Reopen the case to refresh it.')
+        for key in ('connectivity', 'includePatchConnectivity'):
+            data.pop(key, None)
+        if mode != 'off':
+            data['connectivity'] = True
+            if mode == 'whole':
+                data['includePatchConnectivity'] = False
+        if not data or data == {'gaps': []}:
+            path.unlink(missing_ok=True)
+        else:
+            with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as tmp:
+                temp = Path(tmp.name)
+                try:
+                    json.dump(data, tmp, indent=2, allow_nan=False)
+                    tmp.write('\n')
+                    tmp.flush()
+                    if path.exists():
+                        shutil.copymode(path, temp)
+                    temp.replace(path)
+                finally:
+                    temp.unlink(missing_ok=True)
+    return {'mode': mode}
+
+
 def api_case(case):
     summary = mcp.read_summary(case)
     status = (case / 'STATUS').read_text().strip() if (case / 'STATUS').exists() else None
     change = case / 'CHANGE.json'
     return {
         'case': str(case), 'status': status, 'summary': summary,
+        'boundaryPolicy': boundary_policy_info(case),
         'problems': api_problems(case),
         'hasMesh': (case / 'constant' / 'polyMesh' / 'owner').exists(),
         'running': mcp.is_running(case) or mesher_alive_in(case),
@@ -1453,6 +1514,8 @@ class Handler(BaseHTTPRequestHandler):
                         SELFTEST_REPORTS.clear()
                     SELFTEST_REPORTS[run] = {k: body.get(k) for k in ('name', 'log', 'errors', 'done', 'toast', 'title', 'asked')}
                 return self.send_json({'ok': bool(run)})
+            if url.path == '/api/boundary-mode':
+                return self.send_json(save_boundary_mode(body))
             if url.path == '/api/savesettings':
                 return self.send_json(api_save_settings(body))
             if url.path == '/api/roots':

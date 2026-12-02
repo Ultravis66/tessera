@@ -72,18 +72,23 @@ def weighted_quantiles(values, area):
     return {f'p{round(q*100)}': float(values[order[index]]) for q, index in zip(qs, positions)}
 
 
-def measure(case, source_patch, opposing_patch, reach=4., mesh_source=None, mesh_opposing=None, cells=False):
+def measure(case, source_patch, opposing_patch, reach=4., mesh_source=None, mesh_opposing=None, cells=False,
+            min_width_ratio=0., reference=None):
     case = Path(case)
     if reach <= 0 or not np.isfinite(reach):
         raise ValueError('Search reach must be positive and finite')
     mapped_names = (mesh_source or source_patch, mesh_opposing or opposing_patch)
     if source_patch == opposing_patch or mapped_names[0] == mapped_names[1]:
         raise ValueError('Select two distinct patches on each surface')
-    settings = load(case / 'system/meshDict')
-    names, vertices, triangles = read_any(case / settings['surfaceFile'])
-    vertices, triangles = np.asarray(vertices, dtype=float), np.asarray(triangles, dtype=np.int64)
-    source, opposing = [triangles[triangles[:, 3] == names.index(name), :3]
-                        for name in (source_patch, opposing_patch)]
+    if reference is None:
+        settings = load(case / 'system/meshDict')
+        names, vertices, triangles = read_any(case / settings['surfaceFile'])
+        triangles = np.asarray(triangles, dtype=np.int64)
+        faces, regions = triangles[:, :3], triangles[:, 3]
+    else:
+        names, vertices, faces, regions = reference
+    vertices = np.asarray(vertices, dtype=float)
+    source, opposing = [faces[regions == names.index(name)] for name in (source_patch, opposing_patch)]
     if not len(source) or not len(opposing):
         raise ValueError('Both input patches must have triangles')
     exact = locator(vertices, np.arange(len(opposing)+1)*3, opposing.ravel())
@@ -124,7 +129,7 @@ def measure(case, source_patch, opposing_patch, reach=4., mesh_source=None, mesh
             continue
         actual = width+b-a
         ratio = actual/width
-        if cells and actual > 0:
+        if cells and actual > 0 and ratio >= min_width_ratio:
             starts.append(point + a*direction)
             ends.append(np.asarray(other) + b*direction)
             open_areas.append(area)

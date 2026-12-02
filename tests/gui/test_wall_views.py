@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -196,6 +197,36 @@ class PatchViewTests(unittest.TestCase):
         result = wall_views.layers(self.root, 'base', gui.polydata_payload)
         self.assertEqual(result['summary']['status'], 'unsupported-patch')
         self.assertTrue(np.all(scalars(result, 'layerCount') == -1))
+
+
+class BoundaryPolicyTests(unittest.TestCase):
+    def test_connectivity_edits_preserve_gaps_and_reject_stale_modes(self):
+        with tempfile.TemporaryDirectory() as work:
+            case = Path(work)
+            (case / 'system').mkdir()
+            policy = case / 'system/boundaryAcceptance.json'
+            gap = {'gaps': [{'source': 'tip', 'opposing': 'shroud'}]}
+            policy.write_text(json.dumps(gap))
+            with patch.object(gui.mcp, 'case_dir', return_value=case), \
+                 patch.object(gui.mcp, 'is_running', return_value=False), \
+                 patch.object(gui, 'mesher_alive_in', return_value=False):
+                def save(previous, mode):
+                    return gui.save_boundary_mode({'case': str(case), 'previous': previous, 'mode': mode})
+                save('off', 'whole')
+                self.assertEqual(gui.boundary_policy_info(case)['mode'], 'whole')
+                with self.assertRaises(gui.mcp.ToolError):
+                    save('off', 'patches')
+                save('whole', 'off')
+                self.assertEqual(json.loads(policy.read_text()), gap)
+                policy.unlink()
+                save('off', 'patches')
+                save('patches', 'off')
+                self.assertFalse(policy.exists())
+                policy.write_text('{')
+                self.assertTrue(gui.boundary_policy_info(case)['readOnly'])
+                with self.assertRaises(ValueError):
+                    save('off', 'whole')
+                self.assertEqual(policy.read_text(), '{')
 
 
 if __name__ == '__main__':

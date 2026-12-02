@@ -746,6 +746,7 @@ const STATUS_HELP = [
 function statusHelp(st) {
   if (!st) return '';
   const word = st.split(' ')[0];
+  if (word === 'FAIL(boundary-acceptance)') return 'The mesh failed the requested boundary checks. ' + st;
   const notes = STATUS_HELP.filter((x) => word.includes(x[0])).map((x) => x[1]);
   return (notes.length ? notes.join('; ') + '. ' : '') + st;
 }
@@ -779,7 +780,14 @@ function renderQuality() {
   const s = info.summary || {}; const cm = s.checkMesh || {}; const reg = cm.regular || {}; const ext = cm.extended;
   const kept = (s.passes || []).find((p) => p.kept);
   const count = (v) => v == null ? '–' : esc(v.toLocaleString());
-  let h = `<h3>Run</h3>`;
+  const policy = info.boundaryPolicy || {};
+  let h = '<label>Boundary connectivity on the next run <select id="boundaryMode"' +
+    (info.running || policy.readOnly ? ' disabled' : '') + '>' +
+    [['off', 'Off'], ['whole', 'Whole boundary'], ['patches', 'Whole boundary and each patch']]
+      .map(([value, label]) => `<option value="${value}" ${value === policy.mode ? 'selected' : ''}>${label}</option>`).join('') +
+    '</select></label>';
+  if (policy.error) h += `<p class="bad small">${esc(policy.error)}</p>`;
+  h += '<h3>Run</h3>';
   if (!info.hasMesh && !info.running) h += `<p class="muted small">Not meshed yet: <b>Run mesher</b> is in the middle of the top bar.</p>`;
   if (info.change) h += `<p class="muted small">Made from <span class="clickable" data-open="${esc(info.change.from)}">${esc(rel(info.change.from))}</span>: ${esc(JSON.stringify(info.change.edits))}</p>`;
   if (!s.passes && !info.status) { b.innerHTML = h + '<p class="muted small">No run summary yet.</p>'; bindQuality(); return; }
@@ -797,6 +805,7 @@ function renderQuality() {
     let say = '';
     if (info.running) say = 'The mesher is running; the result appears here when it ends.';
     else if (stWord === 'PASS') say = 'Regular checkMesh passed.' + (ext?.failedChecks ? ' Extended checkMesh reported ' + ext.failedChecks + ' failed checks. See the details below.' : '') + lay;
+    else if (stWord === 'FAIL(boundary-acceptance)') say = 'Regular checkMesh passed. The requested boundary checks failed.';
     else if (/^FAIL/.test(stWord)) say = 'The mesh was made but failed ' + (reg.failedChecks || 'some') + ' of checkMesh\'s checks. The Problems tab finds the cells; or change the Setup and run again.';
     else if (/^(CRASH|ERROR|STOPPED|TIMEOUT|STALL|MEMORY)/.test(stWord)) say = 'The run did not finish (' + stWord.replace(/:$/, '') + '): there is no usable mesh from it. The log (Log, above the view) has the mesher\'s last words.';
     else if (cls === 'ok') say = 'The mesh passed.';
@@ -809,6 +818,12 @@ function renderQuality() {
   }
   // what the mesher itself warned about (a part missing from the mesh, layers that do not close, ...): a mesh
   // with such a warning passes checkMesh like any other
+  if (s.boundaryAcceptance) {
+    const check = s.boundaryAcceptance;
+    h += '<h3>Boundary acceptance</h3>' + (check.passed
+      ? '<p class="good small">Passed the requested boundary checks.</p>'
+      : (check.failures || []).map((reason) => '<p class="bad small">' + esc(reason) + '</p>').join(''));
+  }
   if (s.warnings && s.warnings.length) {
     h += `<div id="runWarnings"><h3 class="warnc">The mesher warns (${s.warnings.length})</h3>` + s.warnings.map((w) =>
       `<p class="small"><b class="warnc">${esc(w.stage)}:</b> ${esc(w.text)}</p>`).join('') + '</div>';
@@ -875,6 +890,21 @@ function renderQuality() {
 }
 function bindQuality() {
   const b = $('#qualityBody');
+  const mode = $('#boundaryMode', b);
+  if (mode) mode.onchange = async () => {
+    const selectedCase = S.case;
+    const info = S.caseInfo;
+    mode.disabled = true;
+    try {
+      const saved = await post('boundary-mode', {case: selectedCase, previous: info.boundaryPolicy.mode, mode: mode.value});
+      if (S.case === selectedCase) S.caseInfo.boundaryPolicy = saved;
+    } catch (error) {
+      mode.value = info.boundaryPolicy.mode;
+      toast(error.message);
+    } finally {
+      if (S.case === selectedCase) mode.disabled = !!S.caseInfo.running;
+    }
+  };
   $$('[data-fly]', b).forEach((el) => el.onclick = () => { const p = el.dataset.fly.split(',').map(Number); setMarker([{ at: p }]); flyTo(p); });
   $$('[data-open]', b).forEach((el) => el.onclick = () => openCase(el.dataset.open));
   $$('[data-problem]', b).forEach((el) => el.onchange = () => toggleProblem(el.dataset.problem, el.checked));

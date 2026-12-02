@@ -40,16 +40,32 @@ def main():
 
         first = run(0, 0, 1, 0)
         assert first["checkMesh"]["extended"]["ok"]
+        acceptance = case / "boundary_acceptance.json"
+        assert "boundaryAcceptance" not in first and not acceptance.exists()
         second = run(0, 0, 0, 0)
         assert set(second["checkMesh"]) == {"regular"}
+
+        policy = case / "system/boundaryAcceptance.json"
+        policy.write_text('{"connectivity":')
+        rejected = run(0, 0, 0, 1)
+        assert rejected["checkMesh"]["regular"]["ok"]
+        assert rejected["status"] == "FAIL(boundary-acceptance)"
+        report = json.loads(acceptance.read_text())
+        assert rejected["boundaryAcceptance"] == report
+        assert not report["passed"] and report["failures"]
+        assert report["error"] == "JSONDecodeError"
+
         failed = run(1, 0, 0, 2)
         assert failed["status"] == "ERROR" and "checkMesh" not in failed
+        assert "boundaryAcceptance" not in failed and not acceptance.exists()
+        assert not (case / "log.boundaryAcceptance").exists()
         assert not (case / "log.gapFill").exists()
+        policy.unlink()
         interrupted = run(0, 1, 0, 1)
         assert interrupted["status"] == "FAIL(checkMesh-exit-1)"
         assert interrupted["checkMesh"]["regular"]["exitCode"] == 1
         assert not interrupted["checkMesh"]["regular"]["ok"]
-    print("Passed repeated-case reporting and checkMesh exit checks")
+    print("Passed repeated-case reporting, boundary acceptance, and checkMesh exit checks")
 
 
 if __name__ == "__main__":
