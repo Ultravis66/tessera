@@ -653,6 +653,10 @@ label cartesianMeshGenerator::splitFoldedColumns
         return false;
     };
 
+    // Column discovery only reads this mesh. Constructing the smoother scans
+    // every boundary face, so share it across the entire column walk.
+    const skewnessSmoother geometry(mesh_);
+
     // A thin cell has two large opposite faces (no shared point)
     auto bigFaces = [&](const label cellI, label& fA, label& fB) -> bool
     {
@@ -668,7 +672,7 @@ label cartesianMeshGenerator::splitFoldedColumns
         if( fA < 0 || fB < 0 || aB < 0.5*aA || sharesPoint(fA, fB) )
             return false;
         point cc; scalar v;
-        skewnessSmoother(mesh_).cellCentreAndVolume(cellI, cc, v);
+        geometry.cellCentreAndVolume(cellI, cc, v);
         return v > 0 && v/aA < 0.25*Foam::sqrt(aA);
     };
     auto across = [&](const label faceI, const label cellI)
@@ -687,7 +691,6 @@ label cartesianMeshGenerator::splitFoldedColumns
     };
     std::map<label, column> columns;      // by wall face
     labelHashSet inColumn, coreCells;
-    const skewnessSmoother geometry(mesh_);
 
     auto buildColumn = [&](const label startCell)
     {

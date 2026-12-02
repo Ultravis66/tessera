@@ -1365,7 +1365,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                 // touches the wall along the edge only.
                 label m = 1;
                 bool found = false;
-                cellShape q;
+                cellShape q{0, point::zero, -1, -1};
                 for( ; m <= nLay; ++m )
                 {
                     groupCell(r, 0, m, cellFaces, wallSide);

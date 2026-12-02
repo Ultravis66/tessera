@@ -1759,24 +1759,24 @@ inline qualityMeshFingerprint fingerprintForQuality(const polyMeshGen& mesh)
     {
         const face& fc = faces[fI];
         const unsigned long long base = (1ULL << 44) + 64ULL*fI;
-        QUALITY_FP_ADD(base + 63, (unsigned long long)fc.size())
+        QUALITY_FP_ADD(base + 63, static_cast<unsigned long long>(fc.size()))
         forAll(fc, k)
-            QUALITY_FP_ADD(base + (k % 63), (unsigned long long)(fc[k]) + 1 + 131ULL*(k/63))
+            QUALITY_FP_ADD(base + (k % 63), static_cast<unsigned long long>(fc[k]) + 1 + 131ULL*(k/63))
     }
     const label nOwn = own.size(), nNei = nei.size();
     # ifdef USE_OMP
     # pragma omp parallel for num_threads(nT) schedule(static) reduction(+:s1,s2)
     # endif
     for(label fI=0; fI<nOwn; ++fI)
-        QUALITY_FP_ADD((2ULL << 44) + fI, (unsigned long long)(own[fI]) + 1)
+        QUALITY_FP_ADD((2ULL << 44) + fI, static_cast<unsigned long long>(own[fI]) + 1)
     # ifdef USE_OMP
     # pragma omp parallel for num_threads(nT) schedule(static) reduction(+:s1,s2)
     # endif
     for(label fI=0; fI<nNei; ++fI)
-        QUALITY_FP_ADD((3ULL << 44) + fI, (unsigned long long)(nei[fI]) + 2)
+        QUALITY_FP_ADD((3ULL << 44) + fI, static_cast<unsigned long long>(nei[fI]) + 2)
     # undef QUALITY_FP_ADD
     f.s1 = s1;
-    f.s2 = s2 ^ ((unsigned long long)nOwn << 32) ^ (unsigned long long)nNei;
+    f.s2 = s2 ^ (static_cast<unsigned long long>(nOwn) << 32) ^ static_cast<unsigned long long>(nNei);
     return f;
 }
 

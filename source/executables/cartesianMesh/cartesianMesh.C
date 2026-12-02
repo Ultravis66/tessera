@@ -448,9 +448,6 @@ static int generateMesh(Time& runTime)
         retryWithoutLocalLayers = false;
     }
 
-    Info<< "ExecutionTime = " << runTime.elapsedCpuTime() << " s\n"
-        << "ClockTime = " << runTime.elapsedClockTime() << " s" << endl;
-
     if( !settings.active )
     {
         generator->writeMesh();
@@ -524,8 +521,12 @@ static int generateMesh(Time& runTime)
     }
 
     runSummary::set("status", "meshWritten");
-    runSummary::set("executionTime_s", runTime.elapsedCpuTime());
-    runSummary::set("clockTime_s", runTime.elapsedClockTime());
+    const scalar cpuSeconds = runTime.elapsedCpuTime();
+    const auto wallSeconds = runTime.elapsedClockTime();
+    Info<< "ExecutionTime = " << cpuSeconds << " s\n"
+        << "ClockTime = " << wallSeconds << " s" << endl;
+    runSummary::set("executionTime_s", cpuSeconds);
+    runSummary::set("clockTime_s", wallSeconds);
     runSummary::write(casePath);
 
     Info<< "End\n" << endl;

@@ -46,8 +46,11 @@ def completed_log(path, executable):
 def mesh_quality(case):
     path = case / "log.checkMesh"
     log, args = completed_log(path, "checkMesh")
-    require(not {"-allGeometry", "-allTopology", "-meshQuality"}.intersection(args),
-            f"{path}: expected ordinary checkMesh")
+    require(not {"-allGeometry", "-allTopology", "-meshQuality", "-noTopology"}.intersection(args)
+            and re.findall(r"^Time = (.+)$", log, re.M) == ["constant"]
+            and "Checking topology..." in log.splitlines()
+            and "Checking geometry..." in log.splitlines(),
+            f"{path}: expected ordinary checkMesh on the constant mesh")
     quality = parse(log)
     angle = re.search(r"non-orthogonality Max:\s*([0-9.eE+-]+)\s+average:\s*([0-9.eE+-]+)", log)
     version = re.search(r"Version:\s*(\S+)", log)

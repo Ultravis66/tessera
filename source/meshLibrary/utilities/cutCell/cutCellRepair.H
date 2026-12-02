@@ -1540,12 +1540,12 @@ void repairCutMesh
                         }
                     if( !nOther ) ++whyAlone; else if( bestCos < uniteCos ) ++whyAngle; else ++whyFew;
                 }
-                bool sawLoop = false, sawWorse = false, done = false;
+                bool sawWorse = false, done = false;
                 for( const auto& cg : cands )
                 {
                     const label g = cg.second;
                     poly loop;
-                    if( !mergedLoop(g, f, loop) ) { sawLoop = true; continue; }
+                    if( !mergedLoop(g, f, loop) ) continue;
                     rscore before;
                     const rscore after = evalCombine(g, f, loop, before);
                     if( better(before, after) ) { sawWorse = true; continue; }

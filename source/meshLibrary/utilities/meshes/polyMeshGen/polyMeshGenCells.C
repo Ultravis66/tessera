@@ -430,7 +430,8 @@ void polyMeshGenCells::read()
             nCells = nei[faceI] + 1;
     }
 
-    List<direction> nFacesInCell(nCells, direction(0));
+    // A polyhedral cell can have more faces than an 8-bit direction can count.
+    labelList nFacesInCell(nCells, 0);
     forAll(own, faceI)
         ++nFacesInCell[own[faceI]];
 

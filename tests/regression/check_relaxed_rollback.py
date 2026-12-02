@@ -9,6 +9,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -38,7 +39,11 @@ def check_case(case):
 
     mesh_check = (case / 'log.checkMesh').read_text(errors='replace')
     invocation = re.search(r'^Exec\s*:\s*((?:\S*/)?checkMesh\b.*)$', mesh_check, re.M)
-    if (not invocation or {'-allGeometry', '-allTopology', '-meshQuality'}.intersection(invocation[1].split())
+    check_args = shlex.split(invocation[1]) if invocation else []
+    if (not check_args or {'-allGeometry', '-allTopology', '-meshQuality', '-noTopology'}.intersection(check_args)
+            or re.findall(r'^Time = (.+)$', mesh_check, re.M) != ['constant']
+            or 'Checking topology...' not in mesh_check.splitlines()
+            or 'Checking geometry...' not in mesh_check.splitlines()
             or not mesh_check.rstrip().endswith('\nEnd')
             or 'FOAM FATAL' in mesh_check
             or not re.search(r'^Mesh OK\.$', mesh_check, re.M)):

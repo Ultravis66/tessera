@@ -88,7 +88,9 @@ void cutCellMesher::cutPlanesAndRepair(const surfaceData& surface, const gridDat
             const scalar box = weld*hMax;
             auto key = [&](const point& x, const label dx, const label dy, const label dz) -> unsigned long long
             {
-                const long long i = (long long)std::floor(x.x()/box) + dx, j = (long long)std::floor(x.y()/box) + dy, k = (long long)std::floor(x.z()/box) + dz;
+                const long long i = static_cast<long long>(std::floor(x.x()/box)) + dx;
+                const long long j = static_cast<long long>(std::floor(x.y()/box)) + dy;
+                const long long k = static_cast<long long>(std::floor(x.z()/box)) + dz;
                 return (static_cast<unsigned long long>(i & 0x1fffff) << 42) | (static_cast<unsigned long long>(j & 0x1fffff) << 21)
                      | static_cast<unsigned long long>(k & 0x1fffff);
             };

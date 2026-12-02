@@ -126,7 +126,7 @@ public:
                                 // cells are not combined into a face with
                                 // a corner turning back (set where layer
                                 // columns will stand on them)
-        std::vector<char> uniteSmallOn;     // by mesh patch: on these patches a
+        std::vector<char> uniteSmallOn{};     // by mesh patch: on these patches a
                                 // cell's small boundary faces are united
                                 // with a larger one beside them first (a
                                 // curved surface given by flat facets cuts a

@@ -367,7 +367,6 @@ bool cutCellMesher::finalRepairImpl
                     if( v < 0 || v >= label(used.size()) || !used[v] ) return false;
             }
         }
-        finalSkew = st.maxSkew;
     }
     if( !keepBoundaryFaces && nCells == nCells0 && label(nf.size()) == faces.size() )
     {
@@ -379,6 +378,10 @@ bool cutCellMesher::finalRepairImpl
     }
     label nNewPoints = 0, nInternal = 0, nBnd = 0;
     part_.next("final repair: writing the mesh");
-    return writeMesh(mesh, P, nf, nfOwn, nfNei, nfBoundary, nfPatch, nCells, patchNames,
-                     nNewPoints, nInternal, nBnd, keepBoundaryFaces);
+    if( !writeMesh(mesh, P, nf, nfOwn, nfNei, nfBoundary, nfPatch, nCells, patchNames,
+                   nNewPoints, nInternal, nBnd, keepBoundaryFaces) )
+        return false;
+
+    if( keepBoundaryFaces ) finalSkew = st.maxSkew;
+    return true;
 }
