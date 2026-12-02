@@ -258,7 +258,8 @@ void cutCellMesher::cutClipCells(const surfaceData& surface, const gridData& gri
         for( label e = 0; e < nCand; ++e )
         {
             if( span[e].first < 0 ) continue;
-            const point& A = P[cand[e].first];
+            // Appending the first crossing can reallocate P before the second.
+            const point A = P[cand[e].first];
             const vector d = P[cand[e].second] - A;
             const label p0 = P.size();
             P.push_back(A + span[e].first*d);
