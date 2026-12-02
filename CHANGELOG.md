@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- Add an optional physical distance limit on cut-cell wall removal and a
-  case-level acceptance policy for boundary connectivity and tip clearances.
-  The Quality tab shows the measured reason when a boundary check fails.
+- Set `cutCell/maxWallRepairDistance` in metres to limit how far wall faces
+  exposed by cut-cell repair may sit from the source wall. Zero keeps the
+  existing behaviour. Large merge searches under this limit share the OpenMP
+  team. A case can also require boundary connectivity and tip-clearance
+  checks. The Quality tab shows the measurements behind a rejection.
   See [boundary fidelity and acceptance](docs/BOUNDARY_AUDIT.md#limit-wall-displacement-during-cut-cell-repair).
 
 - At a change in octree resolution, cut-cell repair now considers a wall

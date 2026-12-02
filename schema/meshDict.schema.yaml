@@ -3139,8 +3139,8 @@
     Zero uses the usual quality-based repair.
   help: Both cut and final repair check the vertices, edge midpoints, face centre and triangle
     interiors before absorbing or dropping a wall cell. Mixed-patch cells stay in place. A
-    tight cap can leave quality failures. This limit applies to cell removal, not to all wall
-    movements.
+    tight cap can leave quality failures. Snapping and layer construction can still move the
+    finished wall.
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:108
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:381

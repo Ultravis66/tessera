@@ -166,7 +166,7 @@ extrema describe the sampled lines.
 ## Limit wall displacement during cut-cell repair
 
 In the GUI, open **Mesher → All settings → Cut cells → Maximum replacement
-wall distance**. The same setting in `system/meshDict` is:
+wall distance**. In `system/meshDict`, set the distance inside `cutCell`.
 
 ```foam
 cutCell
@@ -205,7 +205,7 @@ choice for the open case. To check a particular clearance, add its patch names
 and limits in `system/boundaryAcceptance.json`. Changing connectivity in the
 GUI preserves these gap settings. The GUI's
 **Run mesher** command and `tests/tools/run_mesher.sh` apply it after regular
-`checkMesh`. For example, this checks the complete boundary and a named tip gap:
+`checkMesh`. This example checks the complete boundary and a named tip gap.
 
 ```json
 {

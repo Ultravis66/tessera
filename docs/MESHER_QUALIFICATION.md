@@ -262,3 +262,89 @@ faces and patch definitions. A separately generated wing reproduced four
 leading-edge polygon centres more than 1 mm from the input geometry on the
 previous release and zero with the repair. Eight such samples farther aft,
 with a peak of 1.215 mm, stayed at the same coordinates and distances.
+
+## Replacement wall distance and boundary acceptance
+
+Qualification used copies of the 14-layer NACA wing in a sphere, the layered
+Rotor 37 passage, and the four-layer propeller. Native geometry runs used
+16 OpenMP workers, one mesher at a time. The optional distance is an upper
+limit on sampled faces newly exposed by cell removal. A finished wall can
+exceed it through other stages. Regular and extended OpenFOAM checks, wall
+distances and shell counts were recorded separately.
+
+| OpenFOAM 14 case | Measured outcome |
+| --- | --- |
+| 14-layer NACA, 0.1 mm | Regular check passed. The worst lower-wall triangle-centroid distance on the first 35 mm of chord fell from 0.154 to 0.058 mm. The median stayed at 14 layers on all three wall patches. The largest sampled centroid errors on the full lower and upper walls stayed at 0.281 and 0.370 mm. |
+| Rotor 37, 0.1 and 0.5 mm | Both written first attempts failed four regular checks. After the mesher started another refinement attempt, testing stopped those runs and independently checked the saved meshes. |
+| Standard-cut propeller, 0.5 mm | The area sampled more than 1 mm off the rotor fell from 74.84 to 43.77 mm². One incorrectly oriented face pyramid failed the regular check, and the 47 extra wall shells remained. Mesher time rose from about 2½ minutes on the published baseline to 5¼ minutes. |
+
+The final OpenFOAM 13 and 14 builds reproduced the 0.058 mm NACA result.
+Both capped runs passed regular `checkMesh` in one quality pass, retained
+3,102,989 cells and reported five failing categories in the extended checks.
+For the 10 mm requested stack, the layer report measured median depths of
+9.84 mm on the lower wall, 6.93 mm on the upper wall and 5.68 mm on the tip.
+The mesh has the expected two closed shells for the wing and farfield.
+The `tip` label has five edge-connected pieces on the written mesh and two
+on the input. The standard-cut propeller has 48 rotor wall components against
+one on the input.
+With thin-part plus sharp-edge recovery, the four-layer propeller passed both
+the regular mesh checks and the whole-boundary and per-patch checks on
+OpenFOAM 14. The retained mesh had one closed rotor wall, while its peak
+sampled centroid error increased from 2.48 to 3.29 mm.
+
+On the same propeller, combining `cutThinParts true` and
+`recoverSharpEdges true` with a 0.5 mm cap also passed regular `checkMesh`,
+whole-boundary and per-patch checks on OpenFOAM 14. It retained one closed
+rotor, with a median of four layers and 99.97% of rotor area covered by
+layers. Compared with the same two switches and no distance cap, the peak
+centroid error fell from 3.29 to 2.36 mm, while the sampled area more than
+1 mm off the rotor rose from 90.63 to 97.47 mm². Mesher time was 2:37 with
+the cap and 2:49 without it. Both reported five extended-check failures.
+
+On the published Rotor 37 mesh, 141 of 144 input tip-triangle probes matched
+the shroud across 4–9 connected fluid cells with at least half the reference
+width. These lines represent 99.9805% of tip area. The other three probes
+missed the meshed tip. Requiring 100% rejects that mesh even though ordinary
+`checkMesh` passed. The result distinguishes missing measurements from
+observed gap closure.
+
+In a smaller Legacy Enhanced airfoil fixture, a 0.5 mm cap left two predicted
+mesh-check failures at the cut stage. The full OpenFOAM 14 run reached its
+four-minute test budget in final repair. Three stack samples during that
+repair showed workers scoring candidate cell merges. The box, cylinder,
+snapped cube and blunt offset-layer airfoil passed the managed runner's
+regular and whole-boundary checks on both OpenFOAM versions. A negative
+distance was rejected by both native builds.
+
+For the smaller fixture, the cut-stage checkpoint contained 52,974 cells
+entering repair. With the cap active, the repair scored hundreds of thousands
+of possible merges within a small group of difficult cells. Large candidate
+lists now share the OpenMP team. Each task writes one candidate's score, and
+the original ordering decides which repair is applied.
+
+| OpenMP workers | Capped cut-stage checkpoint, original scoring | Batched scoring |
+| ---: | ---: | ---: |
+| 1 | 19.40 s | 19.65 s |
+| 4 | 19.07 s | 16.82 s |
+| 8 | 17.25 s | 4.39 s |
+| 16 | 16.50 s | 4.67 s |
+
+Each OpenFOAM 14 pair reproduced points, faces, owner, neighbour and boundary
+byte for byte. The timings cover cut-stage generation and checkpoint writing
+on one workstation with the outer quality loop disabled.
+
+The OpenFOAM 13 checkpoint at 16 workers fell from 17.55 to 3.67 seconds with
+all five files identical. Both versions of the scoring code reached the
+four-minute limit in the full stressed OpenFOAM 14 Legacy Enhanced case.
+The faster cut stage still leaves the layered mesh with expensive final
+repairs under that tolerance. The distance limit therefore ships disabled.
+
+With the distance limit omitted, Rotor 37, the four-layer propeller, the
+cylinder rim, offset flat plate, sharp-edged box and knife-edge wedge all
+passed regular `checkMesh` and reproduced the five published mesh files byte
+for byte on both OpenFOAM 13 and 14. The 16-worker NACA runs reproduced the
+baseline wall measurements. Some internal repair choices varied across
+repetitions of the same build. The three primary cases still reported
+failures in the extended checks. An anisotropically stretched box with a
+positive cap passed on both versions with removals disabled in transformed
+cutting coordinates.
