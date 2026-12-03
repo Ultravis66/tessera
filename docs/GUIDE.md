@@ -551,7 +551,7 @@ NASA Rotor 37 is a transonic axial compressor rotor (36 blades, 17188.7 rpm, des
 case `tests/validation/cases/rotor37.py` runs a 20 degree sector (two blades, tip clearance
 0.356 mm) through a speed line at design speed and compares it with the measured speed line of the
 isolated rotor (NASA's data file, from Suder, NASA TM-107310). Sources and checksums of every number
-and file: `tests/validation/data/rotor37/SOURCES.txt`. No flow result of this case exists yet.
+and file: `tests/validation/data/rotor37/SOURCES.txt`. The tip-layer run met the choking-flow, near-choke pressure-ratio and efficiency criteria. [Design-speed results and flow fields](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera/tree/main/tessera).
 
 **The patch names of the surface are the other way round from the flow.** The gas enters through
 the patch named `outlet` (z = -0.08 m) and leaves through `inlet` (z = +0.13 m). The case gives
@@ -602,8 +602,7 @@ What the case does, and why:
   misses. Each point's numbers, and its pressure ratio and efficiency against the measured line at
   the same share of choking flow, are in result.json.
 
-Run it with `tools/validation/runner.py rotor37 <variant> --cores 16 --jobs 1` (the variants:
-`cut_coarse`, `cut`, `layers_coarse`, `layers`). It needs the add-ons (`MESHER_OF_MODELS`).
+Reproduce the design-speed comparison with `python3 tools/validation/runner.py rotor37 layers_edges --cores 16 --jobs 1`. Use `layers_edges_choke` for the shorter tip-layer viewing case. Both use the OpenFOAM 14 solver add-ons.
 
 ## Movies
 
@@ -760,7 +759,7 @@ Not passing, or not yet shown:
 | Viscous Mach 2 ramp | offset layers | pressure ratio -7 % against inviscid theory *(2026-11-20/21)*; a variant with the upwind face flux (AUSM+-up) is prepared for when the present run of this case is in |
 | Backward-facing step, Re_H 36 000 (case `backward_step`, NASA TMR, Driver and Seegmiller) | 2D mesher, k-omega SST with wall functions (37 000 and 106 000 cells) and resolved to the wall (16 layers, first cell 7e-4 H; 150 000 and 237 000 cells); Spalart-Allmaras resolved | against CFL3D on the TMR (tolerances 0.35 H, RMS Cf 2.5e-4, RMS Cp 0.02): reattachment passes on all five (SST 6.41 to 6.67 H against 6.54; SA 6.40 against 6.07; measured 6.26); Cf passes on the two SST wall-resolved meshes (2.1e-4, 2.3e-4), misses with wall functions (2.7e-4, 3.0e-4) and SA (3.2e-4); Cp misses on all (0.027 to 0.029): Cf ahead of the step 7 to 18 % above CFL3D's and a stronger suction under the shear layer (Cp -0.25 to -0.27 at 1 to 2 H against -0.20). Steady, converged (residuals 1e-6, wf_coarse to the steady stop), 3 to 24 min on 2 cores (2026-11-27). Must start from potential flow: from the uniform stream the wall-resolved mesh fell into a spurious circulation |
 | Marine propeller | snapped, 1 layer | thrust -5 %, torque +2 % against the owner's own runs, but y+ about 900; with y+ about 100 (5 layers) thrust is -17 %. The answer moves more with the rotating zone than with the mesh - see the case report |
-| Rotor 37 | any | meshed, never compared with flow data; the case `tests/validation/cases/rotor37.py` (speed line against the measured one) is ready but not run (see "Rotor 37: the compressor validation case") |
+| Rotor 37 | 1.297M cells, offset tip layers | Design-speed choking flow −0.04%, pressure ratio −1.01% and efficiency −2.97 percentage points at 98% of choke. [Results and limits](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera/tree/main/tessera). |
 
 ## Motion: prescribed, or by the flow
 

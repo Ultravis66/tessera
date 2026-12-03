@@ -10,6 +10,24 @@ installed into OpenFOAM, and no root rights are needed.
 Private development build for Tessera 2.0.0. Changes are recorded in the [changelog](CHANGELOG.md).
 Licence GPL-3.0 ([COPYING](COPYING)); origins and credits below and in [NOTICE](NOTICE).
 
+[![Rotor 37 relative Mach number at three blade spans, at 110 kPa back pressure](docs/images/rotor37-relative-mach.png)](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera)
+
+**NASA Rotor 37** · Three cuts through the computed passage shock on the 1.165-million-cell mesh. A separate tip-layer mesh predicted choking flow within 0.04% of the NASA measurement. [Explore the Rotor 37 project](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera) · [Download the mesh and solved flow](https://github.com/Ultravis66/tessera-validation/releases/download/rotor37-tip-layers-v1/rotor37-tip-layers-4693.zip)
+
+## From geometry to flow
+
+Click a screenshot to read the controls at full size.
+
+| Pre-processor | Mesher |
+| --- | --- |
+| [![Patch editing and feature preview on a solid](docs/images/preprocessor.png)](docs/images/preprocessor.png) | [![Elbow mesh and its setup controls](docs/images/mesher.png)](docs/images/mesher.png) |
+| Form a rounded blend and inspect the new surface patch. | Set wall layers and mesh sizes, then inspect the generated cells. |
+
+| Simulation | Results |
+| --- | --- |
+| [![Solver setup with residuals, continuity and wall forces](docs/images/solver.png)](docs/images/solver.png) | [![Elbow solution in the results viewer](docs/images/results.png)](docs/images/results.png) |
+| Follow equation residuals, mass balance and wall forces during a solve. | Choose a saved time and inspect a field on the mesh. |
+
 ## Quick start
 
 Requirements: Ubuntu (tested on 22.04) with OpenFOAM Foundation 14 or 13 installed from the
@@ -121,15 +139,15 @@ case to the provider you choose: for controlled data use a provider cleared for 
 
 ## Validation
 
-The [Tessera validation repository](https://github.com/Ultravis66/tessera-validation)
-contains CFD cases and results. The [NACA 0012 validation page](https://github.com/Ultravis66/tessera-validation/tree/main/naca0012)
-compares predicted section lift and drag with wind-tunnel measurements at a
-chord Reynolds number of six million.
+![Mesh layers across the 0.356 mm Rotor 37 blade-tip gap](docs/images/rotor37-tip-mesh.png)
 
-Additional cases in `tests/validation/cases` cover pipe flow, a subsonic venturi,
-a nozzle with a shock, the Sajben transonic diffuser, spheres and cylinders,
-a laminar flat plate, a Mach 2 ramp, dam break and a marine propeller.
-The [guide](docs/GUIDE.md) records which comparisons pass.
+| Case | What was checked |
+| --- | --- |
+| [NASA Rotor 37 compressor](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera/tree/main/tessera) | Choking flow 20.922 vs 20.93 kg/s. At 98% choke, total pressure ratio was 1.01% low and adiabatic efficiency 2.97 percentage points low. Five points settled on the design-speed line. |
+| [NACA 0012](https://github.com/Ultravis66/tessera-validation/tree/main/naca0012) | Section lift and drag against wind-tunnel data. The 8° rectangular case passed both quantities. The widely separated stall case remained unsettled. |
+| [Inviscid normal-shock nozzle](https://github.com/Ultravis66/tessera-validation/tree/main/nozzle_shock) | Mass flow, shock location and exit pressure against a quasi-one-dimensional reference. |
+
+The [validation case library](https://github.com/Ultravis66/tessera-validation/tree/main/benchmarks) includes the passing configurations, measured quantities, case inputs and reproduction commands. The [validation overview](https://github.com/Ultravis66/tessera-validation) also lists the benchmarks that missed their criteria.
 
 ## Documentation
 
@@ -183,9 +201,7 @@ From the guide, which has the measurements behind each.
   not add them. A stretched mesh gives out at about 55 degrees of turning unless it is made anew
   along the way. Bodies moved by the flow are transient and incompressible; the flow carries no
   weight and gives no buoyancy.
-* **Not yet shown against flow data:** Rotor 37 is meshed but never compared with flow data; the
-  marine propeller misses its reference on several setups. The guide lists every case that does
-  not pass.
+* **Validation limits.** The marine propeller missed the combined thrust and torque criteria. The Rotor 37 design-speed comparison covers choke and the near-choke operating region. Stall margin remains open. [Recorded results](https://github.com/Ultravis66/tessera-validation).
 
 ## Origins and credits
 
