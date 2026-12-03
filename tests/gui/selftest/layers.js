@@ -84,6 +84,23 @@ export async function run(ctx) {
     t.check(rows().every((r) => !!r.querySelector('.p-none')), 'Offset layers without a first layer height: every patch says no layers will be made');
     t.check(t.one('#layerPlan').scrollWidth <= t.one('#layerPlan').clientWidth + 1, 'the preview fits the sidebar (no sideways overflow)');
 
+    // offset layers with a total thickness: without a first layer height the growth ratio gives it,
+    // with one the growth ratio is worked out
+    await t.until(() => !!targetInput(), 'the total thickness input with Offset layers');
+    t.change(targetInput(), String(physicalHeight));
+    await t.until(() => S.layerPlan?.patches[wall]?.offsetTarget, 'the offset-layers preview with a total thickness');
+    let off = S.layerPlan.patches[wall];
+    t.check(!off.none && Math.abs(off.stack - physicalHeight) < 1e-6 * physicalHeight && Math.abs(off.ratio - 1.4) < 1e-9,
+      'Offset layers with a total thickness and no first layer height: the stack is the total, the ratio the one given (' + off.stack + ', ' + off.ratio + ')');
+    t.change(t.one('.setup input[data-layer=maxFirstLayerThickness]'), String(physicalHeight / 12));
+    await t.until(() => S.layerPlan?.patches[wall]?.offsetTarget && S.layerPlan.patches[wall].capped && !!t.one('#layerTargetRatio') && Number(t.one('#layerTargetRatio').textContent) > 1,
+      'the growth ratio worked out from the first layer height');
+    off = S.layerPlan.patches[wall];
+    t.check(Math.abs(off.stack - physicalHeight) < 1e-6 * physicalHeight && off.first <= physicalHeight / 12 * (1 + 1e-9),
+      'Offset layers with a total thickness and a first layer height: the stack is the total and the first layer no thicker than asked (' + off.first + ', ratio ' + off.ratio + ')');
+    t.change(targetInput(), '0');
+    await t.until(() => S.layerPlan?.patches[wall] && !S.layerPlan.patches[wall].offsetTarget, 'Offset layers after the total thickness is cleared');
+
     // advanced settings come in named sub-groups; labels replace bare keys
     const subs = t.all('details.subgroup > summary', bl).map((x) => x.textContent.trim());
     t.check(subs.some((x) => x.startsWith('Patch roles (turbomachinery)')), 'patch roles are a named sub-group (' + subs.map((x) => x.slice(0, 28)).join(' | ') + ')');

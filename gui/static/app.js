@@ -1542,21 +1542,31 @@ function setupSection() {
     return inp;
   };
   wrap.appendChild(row('Number of layers', layerInput('nLayers', { integer: true })));
-  const usesSheet = supportsLayerTarget();
+  const usesSheet = usesSheetLayers();
+  const offsetNow = selectedMesher() === 'cartesianMesh' && layerMethodNow() === 'offsetLayers';
+  const offsetTarget = offsetNow && num.targetLayerThickness > 0;
   const firstHint = usesSheet
     ? 'First-cell height limit used by the splitter, in metres. The finished height can vary near a repair. Leave empty to use the growth ratio.'
-    : (layerMethodNow() === 'offsetLayers' ? 'Nominal first-cell height in metres.' : 'Maximum first-cell height in metres. Leave empty to use the growth ratio.');
-  wrap.appendChild(row('First layer thickness', layerInput('maxFirstLayerThickness', { optional: true, placeholder: 'from the wall cell' }), firstHint));
+    : (layerMethodNow() === 'offsetLayers'
+      ? (offsetTarget ? 'First-cell height in metres. With a total thickness it is the upper limit: the growth ratio is worked out from it. Leave empty to use the growth ratio instead.' : 'Nominal first-cell height in metres.')
+      : 'Maximum first-cell height in metres. Leave empty to use the growth ratio.');
+  wrap.appendChild(row('First layer thickness', layerInput('maxFirstLayerThickness', { optional: true, placeholder: offsetTarget ? 'from the total and the growth ratio' : 'from the wall cell' }), firstHint));
   if (usesSheet) {
     wrap.appendChild(row('Target total thickness', layerInput('targetLayerThickness', { optional: true, zero: true, placeholder: 'from the wall mesh' }),
       'Normal distance in metres for stacks of two or more layers. Empty or zero uses the mesh-based depth. A patch can set its own target below.'));
+  } else if (offsetNow) {
+    // Offset layers builds the stack to this thickness: the same number means the same in every layer method
+    wrap.appendChild(row('Target total thickness', layerInput('targetLayerThickness', { optional: true, zero: true, placeholder: 'first layer × growth ratio' }),
+      'Thickness of the whole stack in metres. With a first layer thickness the growth ratio is worked out from it; without one the growth ratio gives the first layer. Empty or zero: the stack is what the first layer, the ratio and the number of layers add up to. A patch can set its own target below.'));
   }
-  const physicalTarget = usesSheet && num.targetLayerThickness > 0 && num.nLayers >= 2;
+  const physicalTarget = (usesSheet && num.targetLayerThickness > 0 && num.nLayers >= 2) || (offsetTarget && num.nLayers >= 1);
   if (physicalTarget && num.maxFirstLayerThickness > 0) {
     const output = document.createElement('output');
     output.id = 'layerTargetRatio';
     output.textContent = 'No wall currently uses a derived ratio.';
-    wrap.appendChild(row('Nominal growth ratio', output, 'Calculated from the target depth, first-cell cap and number of layers on each wall.'));
+    wrap.appendChild(row(offsetNow ? 'Growth ratio used' : 'Nominal growth ratio', output, offsetNow
+      ? 'Calculated from the total thickness, the first layer thickness and the number of layers. Offset layers uses one ratio on all layered walls: the largest any of them needs.'
+      : 'Calculated from the target depth, first-cell cap and number of layers on each wall.'));
   }
   const growthInput = row('Growth ratio', layerInput('thicknessRatio'), usesSheet ? 'Applies on walls without a total target and on targeted walls without a first-cell cap.' : 'Nominal thickness of each layer relative to the one below.');
   growthInput.id = 'layerGrowthRow';
@@ -1936,8 +1946,13 @@ function scheduleLayerPlan(ms = 500) {
 function planWarnings(plan) {
   return (plan.warnings || []).map((w) => (w.patch ? w.patch + ': ' : '') + w.message);
 }
-function supportsLayerTarget() {
+// the two methods that split one sheet of cells (cell rows, a normal target the sheet is moved to)
+function usesSheetLayers() {
   return selectedMesher() === 'cartesianMesh' && ['legacyEnhanced', 'constraintPlanner'].includes(layerMethodNow());
+}
+// a total thickness can be asked for: the sheet methods, and Offset layers (which builds the stack to it)
+function supportsLayerTarget() {
+  return usesSheetLayers() || (selectedMesher() === 'cartesianMesh' && layerMethodNow() === 'offsetLayers');
 }
 function selectedMesher() {
   return $('#runMesher')?.value || S.caseInfo?.mesher || 'cartesianMesh';
@@ -1955,7 +1970,7 @@ async function refreshLayerPlan() {
   const ratioOutput = $('#layerTargetRatio');
   if (ratioOutput) {
     const patchPlans = Object.entries(plan.patches || {});
-    const patchRatios = patchPlans.filter(([, q]) => q.nominalTarget && q.capped);
+    const patchRatios = patchPlans.filter(([, q]) => (q.nominalTarget || q.offsetTarget) && q.capped);
     const growthRow = $('#layerGrowthRow');
     if (growthRow) growthRow.hidden = patchPlans.length > 0 && patchRatios.length === patchPlans.length;
     if (patchRatios.length) {
@@ -1973,7 +1988,9 @@ async function refreshLayerPlan() {
     h += '<div class="planlist">';
     for (const n of names) {
       const q = plan.patches[n]; const m = plan.measured && plan.measured[n];
-      const asked = q.nominalTarget ? `${q.nLayers} layers, normal target ${fmt(q.targetLayerThickness, 4)} m` : `${q.nLayers} layers × ${fmt(q.thicknessRatio, 3)}${q.maxFirstLayerThickness ? ', first ≤ ' + fmt(q.maxFirstLayerThickness, 3) : ''}${q.source === 'global' ? ' (global)' : ''}`;
+      const asked = q.nominalTarget ? `${q.nLayers} layers, normal target ${fmt(q.targetLayerThickness, 4)} m`
+        : q.offsetTarget ? `${q.nLayers} layers, total ${fmt(q.targetLayerThickness, 4)} m${q.maxFirstLayerThickness ? ', first ≤ ' + fmt(q.maxFirstLayerThickness, 3) : ''}`
+        : `${q.nLayers} layers × ${fmt(q.thicknessRatio, 3)}${q.maxFirstLayerThickness ? ', first ≤ ' + fmt(q.maxFirstLayerThickness, 3) : ''}${q.source === 'global' ? ' (global)' : ''}`;
       const head = `<div class="ph"><b>${esc(n)}</b>${q.type && q.type !== 'wall' ? ` <span class="warnc" title="This patch is not a wall">${esc(q.type)}</span>` : ''} <span class="muted">asked ${asked}</span></div>`;
       if (q.none) { h += `<div class="planrow" data-patch="${esc(n)}">${head}<div class="bad p-none">no layers will be made</div></div>`; continue; }
       const ap = q.nominalTarget ? 'nominal ' : (q.exact ? '' : '≈ ');

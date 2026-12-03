@@ -13,7 +13,9 @@ setting will not do what it seems to ask for. The numbers follow the layer metho
       thicknessRatio; maxFirstLayerThickness is an upper limit on the first layer only.
   offsetLayers
       first layer = maxFirstLayerThickness exactly, then thicknessRatio; the stack is
-      whatever that adds up to.
+      whatever that adds up to. With targetLayerThickness the stack is that thick: the
+      ratio follows from the first layer height (or, without one, the first layer from
+      thicknessRatio), one ratio for all layered patches (offset_common_ratio).
 """
 import math
 import re
@@ -137,10 +139,32 @@ def request_for(name, glob, per, excluded, mesher='cartesianMesh'):
 def normal_target(requested, mesher):
     """Physical stack depth for a patch the selected native mesher can split."""
     target = requested.get('targetLayerThickness') or 0.0
-    if (target > 0 and requested['nLayers'] >= 2 and mesher == 'cartesianMesh'
-            and requested['method'] in ('legacyEnhanced', 'constraintPlanner')):
+    if target <= 0 or mesher != 'cartesianMesh':
+        return None
+    if requested['nLayers'] >= 2 and requested['method'] in ('legacyEnhanced', 'constraintPlanner'):
+        return target
+    # Offset layers builds the stack to the asked thickness (one layer included)
+    if requested['nLayers'] >= 1 and requested['method'] == 'offsetLayers':
         return target
     return None
+
+
+def offset_common_ratio(requests, mesher='cartesianMesh'):
+    """Offset layers with a total thickness asked: the growth ratio all layered patches share.
+
+    The columns of two patches meet layer by layer, so the ratio is one number. With a first
+    cell height the ratio that reaches the thickness from it is found per patch and the largest
+    is used (every first cell is then at or below its limit); without one thicknessRatio stays.
+    None when no patch asks for a total thickness (cutCellMesher::readLayers does the same).
+    """
+    ratio = 0.0
+    for q in requests:
+        target = normal_target(q, mesher)
+        if q['method'] != 'offsetLayers' or not target:
+            continue
+        cap = q.get('maxFirstLayerThickness')
+        ratio = max(ratio, ratio_to_fill(cap, target, q['nLayers']) if cap and cap > 0 else max(q['thicknessRatio'], 1.0))
+    return ratio or None
 
 
 def plan_patch(req, size, mesher='cartesianMesh'):
@@ -148,7 +172,29 @@ def plan_patch(req, size, mesher='cartesianMesh'):
     n, r, cap, method = req['nLayers'], req['thicknessRatio'], req['maxFirstLayerThickness'], req['method']
     out = {'nLayers': n, 'thicknessRatio': r, 'maxFirstLayerThickness': cap, 'method': method, 'wallCell': size, 'notes': [], 'warnings': []}
     target = normal_target(req, mesher)
-    if target:
+    common = req.get('offsetRatio') if method == 'offsetLayers' else None
+    if method == 'offsetLayers' and common:
+        # a total thickness is asked on this patch or on another layered one
+        r = common
+        if target:
+            first = first_for_stack(target, r, n)
+            out.update(targetLayerThickness=target, offsetTarget=True)
+            if cap and cap > 0 and first < cap * 0.999:
+                out['notes'].append('The first layer (%.3g) is below the height given (%.3g): all layered patches share one growth ratio, set by the patch that needs the largest.' % (first, cap))
+        elif cap:
+            first = cap
+            out['notes'].append('No total thickness is asked on this patch: it keeps its first layer height and takes the growth ratio shared by the layered patches (%.4g).' % r)
+        else:
+            out['warnings'].append('Offset layers needs a first layer height (maxFirstLayerThickness) or a total thickness on this patch: without one no layers are made here.')
+            out['none'] = True
+            return out
+        hs = geometric(first, r, n)
+        out.update(exact=True, capped=bool(cap and cap > 0), ratio=r)
+        stack = sum(hs)
+        if size > 1.5 * stack:
+            out['warnings'].append('The wall cells here (%.3g) are larger than the whole layer stack (%.3g). Offset layers needs wall cells no larger than '
+                                   'about the stack: give this patch a cell size of %.3g or less, or ask for a thicker stack.' % (size, stack, stack))
+    elif target and method != 'offsetLayers':
         if cap and cap > 0:
             r = ratio_to_fill(cap, target, n)
         first = first_for_stack(target, r, n)
@@ -231,10 +277,13 @@ def plan(md, patches, bounds=None, mesher='cartesianMesh'):
     glob, per, excluded = request(md)
     res = {'method': glob['method'], 'patches': {}, 'warnings': [], 'notes': []}
     not_walls = []
+    requests = {name: request_for(name, glob, per, excluded, mesher) for name in patches}
+    common = offset_common_ratio([q for q in requests.values() if q['nLayers'] > 0], mesher)
     for name, p in patches.items():
-        req = request_for(name, glob, per, excluded, mesher)
+        req = requests[name]
         if req['nLayers'] <= 0:
             continue
+        req['offsetRatio'] = common
         one = plan_patch(req, p['size'], mesher)
         one['source'] = req['source']
         one['type'] = p.get('type')
@@ -246,6 +295,31 @@ def plan(md, patches, bounds=None, mesher='cartesianMesh'):
             'nLayers is set for every patch, so layers will also be made on %s, which %s not a wall. Layers there usually spoil the mesh. '
             'Set the layers per patch (the Patches table, or patchBoundaryLayers), or list these under excludedPatches.'
             % (', '.join(not_walls), 'is' if len(not_walls) == 1 else 'are')})
+    if glob['method'] == 'offsetLayers' and mesher == 'cartesianMesh':
+        # the columns of two layered patches meet layer by layer: one count and one ratio for all
+        # (cutCellMesher::readLayers stops the run otherwise)
+        def groups(key):
+            by = {}
+            for name, one in res['patches'].items():
+                by.setdefault(one[key], []).append(name)
+            return sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+
+        def say(by, unit):
+            return '; '.join('%s on %s' % (unit % value, ', '.join(names)) for value, names in by)
+
+        counts = groups('nLayers')
+        if len(counts) > 1:
+            res['warnings'].append({'patch': None, 'message':
+                'Offset layers needs the same number of layers on every layered patch, and the mesher stops at once without it. '
+                'Asked now: %s. Give them all the same number (a patch pattern such as "blade_.*" also sets patches that are not listed by name).'
+                % say(counts, '%d layers')})
+        elif not common:
+            ratios = groups('thicknessRatio')
+            if len(ratios) > 1:
+                res['warnings'].append({'patch': None, 'message':
+                    'Offset layers needs the same growth ratio on every layered patch, and the mesher stops at once without it. '
+                    'Asked now: %s. Give them all the same ratio, or set a total thickness: the mesher then finds one ratio for all.'
+                    % say(ratios, 'ratio %.4g')})
     for name, one in res['patches'].items():
         for w in one['warnings']:
             res['warnings'].append({'patch': name, 'message': w})

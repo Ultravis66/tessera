@@ -704,6 +704,31 @@ def _(r, R):
     return ('works' if msg and none else 'BROKEN'), 'no layers are made and the log says why: %s' % (msg[0][:140] if msg else 'NO MESSAGE')
 
 
+@test('B_offset_target', 'Boundary layers', 'offsetLayers + targetLayerThickness with a first layer height (the ratio is found)',
+      change=lambda md, d: bl(md, boundaryLayerArchitecture='offsetLayers',
+                              **sphere_layers(5, 1.3, maxFirstLayerThickness=0.01, targetLayerThickness=0.08)))
+def _(r, R):
+    if not r.ok:
+        return 'BROKEN', r.status[:90]
+    v = r.layers('sphere', 5)
+    want = 1.2391                                    # 0.01 (r^5 - 1)/(r - 1) = 0.08
+    ok = (r.passed and v['layersMedian'] == 5 and near(v['firstLayer'], 0.01, 0.05)
+          and near(v['ratio'], want, 0.03) and near(v['stack'], 0.08, 0.05))
+    return ('works' if ok else 'BROKEN'), 'asked 5 layers, 0.08 thick, first 0.01 (ratio %.4g): %s%s' % (want, rep(v), '' if r.passed else ' | ' + r.status[:60])
+
+
+@test('B_offset_target_noH1', 'Boundary layers', 'offsetLayers + targetLayerThickness without a first layer height (thicknessRatio stays)',
+      change=lambda md, d: bl(md, boundaryLayerArchitecture='offsetLayers', **sphere_layers(5, 1.3, targetLayerThickness=0.08)))
+def _(r, R):
+    if not r.ok:
+        return 'BROKEN', r.status[:90]
+    v = r.layers('sphere', 5)
+    first = 0.08 * 0.3 / (1.3 ** 5 - 1)
+    ok = (r.passed and v['layersMedian'] == 5 and near(v['firstLayer'], first, 0.05)
+          and near(v['ratio'], 1.3, 0.03) and near(v['stack'], 0.08, 0.05))
+    return ('works' if ok else 'BROKEN'), 'asked 5 layers, 0.08 thick, ratio 1.3 (first %.3g): %s%s' % (first, rep(v), '' if r.passed else ' | ' + r.status[:60])
+
+
 # the pipe: a layered wall that meets an inlet and an outlet
 @test('B_pipe_ref', 'Boundary layers', '(reference: pipe, 4 layers on the wall)', base='P', change=lambda md, d: bl(md, **wall_layers()))
 def _(r, R):

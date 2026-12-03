@@ -137,7 +137,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/postBLSnap` | bool |  |  | Re-project drifted wall points onto the surface before the layers are split. |
 | `boundaryLayers/postBLSnapTolerance` | scalar | m | 1e-06 | Distance from the surface above which a point is re-projected. |
 | `boundaryLayers/tallLayerColumn` | scalar |  | 3 | Offset layers only - a column of a stack at least this many grid cells thick keeps its layers where a shorter one would be made as one cell (0 - never). |
-| `boundaryLayers/targetLayerThickness` | scalar | m | 0 | Requested wall-normal distance from the wall to the outer face of the entire layer stack in 3D Legacy enhanced and Constraint planner. |
+| `boundaryLayers/targetLayerThickness` | scalar | m | 0 | Requested wall-normal distance from the wall to the outer face of the entire layer stack in 3D Legacy enhanced, Constraint planner and Offset layers. |
 | `boundaryLayers/terminationPatches` | wordList |  |  | Patches where layers on neighbouring walls must end. |
 | `boundaryLayers/thicknessRatio` | scalar |  |  | Growth ratio between neighbouring layers. |
 | `boundaryLayers/untangleLayers` | bool |  |  | Allow the final untangling to move layer points. |

@@ -462,9 +462,9 @@
   tier: basic
   tab: Boundary layers
   label: Target total layer thickness
-  summary: Requested wall-normal distance from the wall to the outer face of the entire layer stack in 3D Legacy enhanced and Constraint planner.
+  summary: Requested wall-normal distance from the wall to the outer face of the entire layer stack in 3D Legacy enhanced, Constraint planner and Offset layers.
   help: >
-    Zero uses the existing layer method. A positive value adjusts the sheet before splitting
+    Zero uses the existing layer method. In Legacy enhanced and Constraint planner a positive value adjusts the sheet before splitting
     on patches with two or more requested layers. The sheet can shrink or grow. Expansion can
     use up to half the specified layerCellRows, estimated locally from the background mesh. When layerCellRows is absent, the supporting mesh depth is chosen locally for the requested height. The ceiling ranges from 24 rows on gently turning walls to 12 rows where the normal turns strongly over the requested depth.
     Tapers, intersections and local cell quality can reduce the achieved thickness.
@@ -472,8 +472,11 @@
     and layer count. If equal layers already fit the cap, it uses equal layers. Without
     a cap, thicknessRatio determines the distribution. Set a per-patch target to override
     this value, including zero to disable it. An excluded patch gets a target only when
-    its patch settings explicitly request two or more layers. Offset layers, Legacy and 2D
-    use their own sizing.
+    its patch settings explicitly request two or more layers. Offset layers builds the stack
+    at the requested thickness directly. With a first cell height it finds the growth ratio
+    that reaches the target in the requested count, and all layered patches share the largest
+    such ratio, so each first cell stays at or below its height. Without a first cell height,
+    thicknessRatio sets the first cell. Original Legacy and 2D use their own sizing.
 "/boundaryLayers thicknessRatio":
   range: {min: 1}
   summary: Growth ratio between neighbouring layers.
@@ -485,6 +488,8 @@
     With targetLayerThickness and an explicit first-cell cap, the mesher derives the nominal
     ratio from the physical target, layer count and cap. Without a cap it uses thicknessRatio.
     Offset layers uses this ratio, the first height and the count to define its nominal stack.
+    With targetLayerThickness it uses one ratio on all layered patches, found from the target,
+    count and first height.
 "/boundaryLayers maxFirstLayerThickness":
   units: m
   range: {min: 0, exclusiveMin: true}
@@ -497,7 +502,8 @@
     absence of a physical target. With a positive targetLayerThickness, the nominal profile uses the cap and
     the requested count. If equal layers already fit the cap, it uses equal layers.
     Taper, edge geometry and later repairs can change the measured first height.
-    Offset layers requires a positive nominal first height on every layered patch.
+    Offset layers requires a positive nominal first height on every layered patch that has no
+    targetLayerThickness. With a target, the height is an upper limit on the first cell.
 "/boundaryLayers cappedFirstLayerGrowth":
   type: enum
   default: remainder

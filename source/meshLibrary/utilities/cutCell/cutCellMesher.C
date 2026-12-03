@@ -44,6 +44,7 @@ License
 #include "polyMeshGenAddressing.H"
 #include "threadBudget.H"
 #include "scopeTimer.H"
+#include "layerCellRows.H"
 #include <chrono>
 #include <array>
 # ifdef USE_OMP
@@ -157,6 +158,7 @@ std::vector<cutCellMesher::layerSpec> cutCellMesher::readLayers
     global.n = bl.lookupOrDefault<label>("nLayers", 0);
     global.ratio = bl.lookupOrDefault<scalar>("thicknessRatio", 1.2);
     global.first = bl.lookupOrDefault<scalar>("maxFirstLayerThickness", 0);
+    global.target = bl.lookupOrDefault<scalar>("targetLayerThickness", 0);
 
     wordHashSet noLayers;
     for( const word& key : {word("excludedPatches"), word("terminationPatches")} )
@@ -166,7 +168,6 @@ std::vector<cutCellMesher::layerSpec> cutCellMesher::readLayers
             forAll(names, i) noLayers.insert(names[i]);
         }
 
-    label nSame = -1; scalar ratioSame = 0;
     forAll(surf.patches(), pI)
     {
         const word name = surf.patches()[pI].name();
@@ -180,9 +181,73 @@ std::vector<cutCellMesher::layerSpec> cutCellMesher::readLayers
                 spec.n = d.lookupOrDefault<label>("nLayers", spec.n);
                 spec.ratio = d.lookupOrDefault<scalar>("thicknessRatio", spec.ratio);
                 spec.first = d.lookupOrDefault<scalar>("maxFirstLayerThickness", spec.first);
+                spec.target = d.lookupOrDefault<scalar>("targetLayerThickness", spec.target);
             }
         }
         if( noLayers.found(name) ) spec.n = 0;
+        if( !std::isfinite(spec.target) || spec.target < 0 )
+            FatalErrorInFunction
+                << "targetLayerThickness must be finite and nonnegative on patch " << name
+                << exit(FatalError);
+        if( spec.n <= 0 ) spec.target = 0;
+        layers[pI] = spec;
+    }
+
+    // ---- a total thickness asked for (targetLayerThickness, as in the sheet
+    // methods): the stack of n layers is that thick. The columns of two
+    // patches meet layer by layer, so the growth ratio is one number for all
+    // layered patches; the first cell follows from it, patch by patch:
+    //   - with a first cell height given (maxFirstLayerThickness) the ratio
+    //     that reaches the thickness from that first cell in n layers is
+    //     found per patch, and the largest of them is used: every first cell
+    //     is then at or below the height given for its patch;
+    //   - without one, thicknessRatio stays and gives the first cell.
+    // Layered patches without a target keep their first cell and take the
+    // common ratio.
+    {
+        bool anyTarget = false;
+        scalar ratio = 0;
+        for( const layerSpec& spec : layers )
+        {
+            if( spec.n <= 0 || spec.target <= 0 ) continue;
+            anyTarget = true;
+            scalar r = max(spec.ratio, scalar(1));
+            if( spec.first > 0 )
+                r = layerCellRows::patchSizing::growthRatio(spec.target, spec.n, spec.first);
+            ratio = max(ratio, r);
+        }
+        if( anyTarget )
+        {
+            forAll(surf.patches(), pI)
+            {
+                layerSpec& spec = layers[pI];
+                if( spec.n <= 0 ) continue;
+                const scalar asked = spec.ratio;
+                spec.ratio = ratio;
+                if( spec.target > 0 )
+                {
+                    spec.first = mag(ratio - 1) < 1e-9
+                        ? spec.target/spec.n
+                        : spec.target*(ratio - 1)/(std::pow(ratio, spec.n) - 1);
+                    if( report )
+                        Info<< "Offset layers: patch " << surf.patches()[pI].name()
+                            << ": total thickness " << spec.target << " asked: " << spec.n
+                            << " layers at ratio " << ratio << " from a first cell of "
+                            << spec.first << endl;
+                }
+                else if( report && mag(asked - ratio) > 1e-9 )
+                    Info<< "Offset layers: patch " << surf.patches()[pI].name()
+                        << " has no total thickness asked: it keeps its first cell " << spec.first
+                        << " and takes the common ratio " << ratio << " (asked: " << asked << ")" << endl;
+            }
+        }
+    }
+
+    label nSame = -1; scalar ratioSame = 0;
+    forAll(surf.patches(), pI)
+    {
+        const word name = surf.patches()[pI].name();
+        layerSpec spec = layers[pI];
         if( spec.n > 0 && spec.first <= 0 )
         {
             if( report ) WarningInFunction

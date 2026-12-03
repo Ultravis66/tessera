@@ -178,6 +178,8 @@ private:
         label n = 0;            // number of layers (0: none)
         scalar ratio = 1.2;     // growth ratio
         scalar first = 0;       // first cell height
+        scalar target = 0;      // asked total thickness (0: none); readLayers
+                                // turns it into first and ratio
         scalar total() const;   // thickness of the whole stack
     };
     std::vector<layerSpec> layers_;     // empty: no offset layers

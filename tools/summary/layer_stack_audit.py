@@ -10,7 +10,7 @@ import re
 import numpy as np
 
 from layer_report import Mesh, foamdict, read_labels
-from layer_plan import first_for_stack, geometric, mesher_scope, request, request_for
+from layer_plan import first_for_stack, geometric, mesher_scope, offset_common_ratio, request, request_for
 from layer_refinement_status import classify_refinement
 
 
@@ -40,8 +40,11 @@ def positive(value):
     return number
 
 
-def patch_targets(name, layers, global_settings, patches, totals, firsts, is_3d):
-    """Resolve the chosen normal target and distinguish it from an audit-only comparison."""
+def patch_targets(name, layers, global_settings, patches, totals, firsts, is_3d, offset_ratio=None):
+    """Resolve the chosen normal target and distinguish it from an audit-only comparison.
+
+    offset_ratio: the growth ratio the layered patches share when Offset layers is asked for a
+    total thickness on any of them (layer_plan.offset_common_ratio), else None."""
     physical = global_settings.get('targetLayerThickness')
     for pattern, settings in patches.items():
         try:
@@ -59,6 +62,15 @@ def patch_targets(name, layers, global_settings, patches, totals, firsts, is_3d)
         height = positive(physical)
         first = min(cap,height/n) if has_cap else first_for_stack(height,ratio,n)
         source = 'physical dictionary normal-height target'
+    elif layers['method'] == 'offsetLayers' and offset_ratio and is_3d:
+        if physical is not None and float(physical) > 0:
+            height = positive(physical)
+            first = first_for_stack(height, offset_ratio, n)
+            source = 'offset stack at the requested total thickness'
+        elif has_cap:
+            first = cap
+            height = sum(geometric(cap, offset_ratio, n))
+            source = 'nominal offset stack'
     elif layers['method'] == 'offsetLayers' and has_cap:
         first = cap
         height = sum(geometric(cap, ratio, n))
@@ -343,6 +355,8 @@ def audit(case, patches=(), totals=None, firsts=None, cell_set=None, log=None, v
     selected = set(patches)
     records = []
     is_3d = scope['mesher'] == 'cartesianMesh'
+    offset_ratio = offset_common_ratio([request_for(q['name'], glob, per, excluded, scope['mesher'])
+                                        for q in mesh.patches], scope['mesher'])
     for p in mesh.patches:
         name = p['name']
         settings = request_for(name, glob, per, excluded, scope['mesher'])
@@ -352,7 +366,8 @@ def audit(case, patches=(), totals=None, firsts=None, cell_set=None, log=None, v
             continue
         if settings['nLayers'] <= 0:
             continue
-        target = patch_targets(name, settings, md.get('boundaryLayers') or {}, per, totals or {}, firsts or {}, is_3d)
+        target = patch_targets(name, settings, md.get('boundaryLayers') or {}, per, totals or {}, firsts or {}, is_3d,
+                               offset_ratio)
         report, faces, entries, usable_states = measure_patch(mesh, p, settings['nLayers'], target, tags,
                                                                outcome['state'])
         output['patches'][name] = report

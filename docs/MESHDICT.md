@@ -153,7 +153,7 @@ All live in the `boundaryLayers` dictionary. Defaults in brackets.
 | `boundaryLayerArchitecture` [legacyEnhanced] | the layer method: `legacy` (the layer code of original cfMesh, unchanged: fast, no guards, simple geometry only), `legacyEnhanced` ("Legacy enhanced" in the GUI), `constraintPlanner` (plans heights and counts before the cells are created) or `offsetLayers` (below) |
 | `constraintPlanner { maxLayerStep neutralProjectionFloor heightPlanner {...} }` | planner settings |
 | `layerCellRows` [1] | local background rows available to the 3D Legacy enhanced or Constraint planner stack |
-| `targetLayerThickness` [0] | requested total wall-normal depth in metres for those methods. May be set globally or per patch. |
+| `targetLayerThickness` [0] | requested total wall-normal depth in metres for those methods and for `offsetLayers` (below). May be set globally or per patch. |
 | `terminationPatches` | patches where layers end (no layers grown, neighbours tapered) |
 | `excludedPatches` | skip splitting on these patches unless a matching patch entry explicitly requests two or more layers. A single sheet can remain. |
 | `optimiseLayer`, `optimisationParameters {...}` | smooth layer thickness and normals after generation |
@@ -190,6 +190,14 @@ What it gives:
 * A physical target stack built from `maxFirstLayerThickness`, the growth ratio and
   `nLayers`. Edge thinning, available clearance and quality repairs can reduce the
   first cell and the total height locally.
+* Or the total thickness itself: with `targetLayerThickness` (in `boundaryLayers` or on a
+  patch) the stack is that thick. Given a first cell height, the mesher finds the growth
+  ratio that reaches the thickness in `nLayers`; all layered patches then share the largest
+  such ratio, so every first cell is at or below its height. Without a first cell height,
+  `thicknessRatio` is kept and sets the first cell. A layered patch without a target keeps
+  its first cell and takes the shared ratio. The log states the ratio and first cell used.
+  Example: `nLayers 14; maxFirstLayerThickness 5e-5; targetLayerThickness 0.001;` gives
+  ratio 1.053.
 * Wall-normal extrusion on smooth walls. Columns can lean near curved surfaces and junctions.
 * Layers on nearly the whole wall: 97% of the full-size propeller carries all 15 layers
   (the other methods: 36 to 56% on the same geometry, coarser).

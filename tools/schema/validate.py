@@ -178,23 +178,44 @@ def validate(d, schema):
         if not on('meshQuality', 'enabled', default=True):
             add('warning', '/boundaryLayers', 'boundaryLayerArchitecture',
                 'offsetLayers is built on cut cells, which need the quality loop (meshQuality enabled true)')
-        specs = set()
-        glob = (bl.get('nLayers', 0), bl.get('thicknessRatio', 1.2), bl.get('maxFirstLayerThickness', 0))
+        # a total thickness (targetLayerThickness) on any layered patch makes the mesher find one
+        # ratio for all of them, and gives a patch with a target its first cell when none is set
+        specs = []
+        glob = (bl.get('nLayers', 0), bl.get('thicknessRatio', 1.2), bl.get('maxFirstLayerThickness', 0),
+                bl.get('targetLayerThickness', 0))
+
+        def positive(x):
+            try:
+                return float(x) > 0
+            except (TypeError, ValueError):
+                return False
+
+        any_target = False
         for name, v in (bl.get('patchBoundaryLayers') or {}).items():
             if not isinstance(v, dict):
                 continue
             n = v.get('nLayers', glob[0])
             if isinstance(n, int) and n > 0:
-                specs.add((n, v.get('thicknessRatio', glob[1])))
-                if not v.get('maxFirstLayerThickness', glob[2]):
+                target = positive(v.get('targetLayerThickness', glob[3]))
+                any_target = any_target or target
+                specs.append((n, v.get('thicknessRatio', glob[1])))
+                if not target and not v.get('maxFirstLayerThickness', glob[2]):
                     add('error', '/boundaryLayers/patchBoundaryLayers/' + name, 'maxFirstLayerThickness',
-                        'offsetLayers needs the first cell height of every layered patch')
+                        'offsetLayers needs the first cell height of every layered patch '
+                        '(or a total thickness, targetLayerThickness)')
         if isinstance(glob[0], int) and glob[0] > 0:
-            specs.add((glob[0], glob[1]))
-            if not glob[2]:
+            target = positive(glob[3])
+            any_target = any_target or target
+            specs.append((glob[0], glob[1]))
+            if not target and not glob[2]:
                 add('error', '/boundaryLayers', 'maxFirstLayerThickness',
-                    'offsetLayers needs the first cell height (maxFirstLayerThickness)')
-        if len(specs) > 1:
+                    'offsetLayers needs the first cell height (maxFirstLayerThickness) '
+                    'or a total thickness (targetLayerThickness)')
+        if any_target:
+            if len({n for n, _ in specs}) > 1:
+                add('error', '/boundaryLayers', 'nLayers',
+                    'offsetLayers needs the same nLayers on every layered patch')
+        elif len(set(specs)) > 1:
             add('error', '/boundaryLayers', 'nLayers',
                 'offsetLayers needs the same nLayers and thicknessRatio on every layered patch')
 

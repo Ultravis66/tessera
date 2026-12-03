@@ -57,6 +57,59 @@ class TargetPlan(unittest.TestCase):
         md = self.settings(targetLayerThickness=.004, nLayers=1)
         self.assertNotIn('nominalTarget', self.wall(md))
 
+    def test_offset_layers_total_thickness(self):
+        offset = dict(boundaryLayerArchitecture='offsetLayers', nLayers=14)
+        # a first cell height and a total: the ratio is found, the first cell is the one given
+        q = self.wall(self.settings(targetLayerThickness=.001, maxFirstLayerThickness=5e-5, **offset))
+        self.assertTrue(q['offsetTarget'] and q['exact'])
+        self.assertAlmostEqual(q['first'], 5e-5)
+        self.assertAlmostEqual(sum(q['heights']), .001)
+        self.assertAlmostEqual(q['ratio'], 1.0529165, places=6)
+        # no first cell height: thicknessRatio stays and gives the first cell
+        q = self.wall(self.settings(targetLayerThickness=.001, **offset))
+        self.assertEqual(q['ratio'], 1.25)
+        self.assertAlmostEqual(sum(q['heights']), .001)
+        # equal layers already fit under the first cell height
+        q = self.wall(self.settings(targetLayerThickness=.001, maxFirstLayerThickness=.001, **offset))
+        self.assertEqual(q['ratio'], 1)
+        self.assertAlmostEqual(q['first'], .001 / 14)
+        # the 2D mesher has no offset layers; zero turns the target off
+        self.assertNotIn('offsetTarget', self.wall(self.settings(targetLayerThickness=0, maxFirstLayerThickness=5e-5, **offset)))
+
+    def test_offset_layers_share_the_largest_ratio(self):
+        md = self.settings(boundaryLayerArchitecture='offsetLayers', nLayers=14, maxFirstLayerThickness=5e-5,
+                           patchBoundaryLayers={'blade': {'targetLayerThickness': .001},
+                                                'hub': {'targetLayerThickness': .002}})
+        walls = {name: {'size': .0005, 'type': 'wall'} for name in ('blade', 'hub', 'shroud')}
+        patches = plan(md, walls)['patches']
+        ratios = {round(patches[name]['ratio'], 9) for name in walls}
+        self.assertEqual(len(ratios), 1)
+        self.assertAlmostEqual(sum(patches['hub']['heights']), .002)
+        self.assertAlmostEqual(patches['hub']['first'], 5e-5)
+        self.assertAlmostEqual(sum(patches['blade']['heights']), .001)
+        self.assertLess(patches['blade']['first'], 5e-5)
+        # no target on the shroud: it keeps its first cell and takes the shared ratio
+        self.assertNotIn('offsetTarget', patches['shroud'])
+        self.assertAlmostEqual(patches['shroud']['first'], 5e-5)
+
+    def test_offset_layers_warn_about_unequal_counts_and_ratios(self):
+        # the mesher stops when layered patches differ in count (or in ratio, without a total thickness)
+        walls = {name: {'size': .0005, 'type': 'wall'} for name in ('blade_1', 'blade_tip', 'hub')}
+        md = self.settings(boundaryLayerArchitecture='offsetLayers', nLayers=0, maxFirstLayerThickness=5e-5,
+                           patchBoundaryLayers={'blade_.*': {'nLayers': 5}, 'hub': {'nLayers': 14}, 'blade_1': {'nLayers': 14}})
+        general = [w['message'] for w in plan(md, walls)['warnings'] if w['patch'] is None]
+        self.assertTrue(any('same number of layers' in m and '5 layers on blade_tip' in m for m in general), general)
+        md = self.settings(boundaryLayerArchitecture='offsetLayers', nLayers=5, maxFirstLayerThickness=5e-5,
+                           patchBoundaryLayers={'hub': {'thicknessRatio': 1.1}})
+        general = [w['message'] for w in plan(md, walls)['warnings'] if w['patch'] is None]
+        self.assertTrue(any('same growth ratio' in m and 'ratio 1.1 on hub' in m for m in general), general)
+        md['boundaryLayers']['targetLayerThickness'] = .001          # one ratio is found for all
+        general = [w['message'] for w in plan(md, walls)['warnings'] if w['patch'] is None]
+        self.assertFalse(any('same' in m for m in general), general)
+        md['boundaryLayers']['boundaryLayerArchitecture'] = 'constraintPlanner'
+        md['boundaryLayers']['patchBoundaryLayers'] = {'hub': {'nLayers': 3}}
+        self.assertFalse(any('same' in w['message'] for w in plan(md, walls)['warnings']))
+
 
 if __name__ == '__main__':
     unittest.main()
