@@ -101,6 +101,53 @@ export async function run(ctx) {
     t.change(targetInput(), '0');
     await t.until(() => S.layerPlan?.patches[wall] && !S.layerPlan.patches[wall].offsetTarget, 'Offset layers after the total thickness is cleared');
 
+    // an entry whose name is a pattern ("blade_.*") gives layers to every patch it matches: such a patch shows
+    // as ticked, follows the number of layers, and is taken out with a number of its own
+    {
+      const picks = () => t.all('.setup .laypick input[type=checkbox]');
+      const box = (n) => picks().find((c) => c.dataset.patch === n);
+      const layersInput = () => t.one('.setup input[data-layer=nLayers]');
+      const wallsOnly = t.all('.setup .laypick .snote button').find((b) => b.textContent === 'Walls only');
+      if (t.check(!!wallsOnly, 'a case with layers on every boundary offers "Walls only"')) {
+        t.click(wallsOnly);
+        await t.sleep(300);
+        const walls = picks().filter((c) => c.checked).map((c) => c.dataset.patch);
+        t.check(walls.includes(wall), 'Walls only keeps the layers on the walls (' + walls.join(', ') + ')');
+        for (const n of walls) { t.click(box(n)); await t.sleep(200); }
+        t.check(!picks().some((c) => c.checked), 'unticked, no patch carries layers');
+        const key = '"' + wall.slice(0, 3) + '.*"', path = 'boundaryLayers/patchBoundaryLayers/' + key + '/nLayers';
+        S.edits[path] = 4;
+        t.change(t.one('.setup input[data-layer=thicknessRatio]'), '1.25');      // any edit draws the step again
+        await t.sleep(300);
+        t.check(box(wall) && box(wall).checked && !!box(wall).parentElement.querySelector('[data-via]'),
+          'a patch covered by the pattern entry ' + key + ' is ticked and names the entry');
+        t.check(+layersInput().value === 4, 'the number of layers shown is the pattern entry\'s (' + layersInput().value + ')');
+        t.change(layersInput(), '6');
+        await t.sleep(300);
+        t.check(S.edits[path] === 6 && !Object.keys(S.edits).some((k) => k.startsWith('boundaryLayers/patchBoundaryLayers/' + wall + '/')),
+          'a new number of layers goes into the pattern entry, not into an entry per patch');
+        t.click(box(wall));
+        await t.sleep(300);
+        t.check(S.edits['boundaryLayers/patchBoundaryLayers/' + wall + '/nLayers'] === 0 && !box(wall).checked,
+          'unticking a patch under a pattern gives it zero layers of its own');
+        t.click(box(wall));
+        await t.sleep(300);
+        t.check(!Object.keys(S.edits).some((k) => k.startsWith('boundaryLayers/patchBoundaryLayers/' + wall + '/')) && box(wall).checked && +layersInput().value === 6,
+          'ticking it again removes that number: the pattern entry gives it its layers back');
+        // a patch with another number than the rest is named, with a button that gives all the number shown
+        S.edits['boundaryLayers/patchBoundaryLayers/' + wall + '/nLayers'] = 3;
+        t.change(t.one('.setup input[data-layer=thicknessRatio]'), '1.3');
+        await t.sleep(300);
+        const differ = () => t.one('#layerCountsDiffer');
+        if (t.check(!!differ() && /: (3|6)\./.test(differ().textContent), 'ticked patches with another number of layers are named (' + (differ() ? differ().textContent.trim().slice(0, 70) : '') + ')')) {
+          t.click(differ().querySelector('button'));
+          await t.sleep(300);
+          const left = picks().filter((c) => c.checked).map((c) => c.dataset.patch);
+          t.check(!differ() && left.length > 0, 'its button gives every ticked patch the number shown');
+        }
+      }
+    }
+
     // advanced settings come in named sub-groups; labels replace bare keys
     const subs = t.all('details.subgroup > summary', bl).map((x) => x.textContent.trim());
     t.check(subs.some((x) => x.startsWith('Patch roles (turbomachinery)')), 'patch roles are a named sub-group (' + subs.map((x) => x.slice(0, 28)).join(' | ') + ')');

@@ -1352,11 +1352,44 @@ function setVal(parts, val) {
   else S.edits[k] = val ?? null;
 }
 const LAYER_BLOCK = ['boundaryLayers', 'patchBoundaryLayers'];
-function layerBlockOn(n) {
+function layerOwnEntry(n) {
   const key = editKey(LAYER_BLOCK.concat([n]));
   if (S.edits[key] === null) return false;
   if (getAt(S.meshDict, LAYER_BLOCK.concat([n])) !== undefined) return true;
   return Object.keys(S.edits).some((k) => k.startsWith(key + '/') && S.edits[k] !== null);
+}
+// The entries of patchBoundaryLayers in the order the mesher reads them: those of the file, then new ones. An
+// entry's name may be a pattern ("blade_.*"), which gives its numbers to every patch it matches; where several
+// entries match a patch, the last one that has a setting gives it.
+function layerEntryKeys() {
+  const keys = Object.keys(getAt(S.meshDict, LAYER_BLOCK) || {}).filter((k) => S.edits[editKey(LAYER_BLOCK.concat([k]))] !== null);
+  const prefix = editKey(LAYER_BLOCK) + '/';
+  for (const k of Object.keys(S.edits)) {
+    if (!k.startsWith(prefix) || S.edits[k] === null) continue;
+    const name = k.slice(prefix.length).split('/')[0];
+    if (!keys.includes(name)) keys.push(name);
+  }
+  return keys;
+}
+function layerEntryMatches(key, n) {
+  const pattern = String(key).replace(/^"|"$/g, '');
+  if (pattern === n) return true;
+  try { return new RegExp('^(?:' + pattern + ')$').test(n); } catch (e) { return false; }
+}
+// the entry that gives patch n the setting k, and the value: { key, value }, or undefined when no entry has it
+function layerResolved(n, k, except) {
+  let hit;
+  for (const key of layerEntryKeys()) {
+    if (key === except || !layerEntryMatches(key, n)) continue;
+    const v = currentValue(LAYER_BLOCK.concat([key, k]));
+    if (v !== undefined && v !== null) hit = { key, value: v };
+  }
+  return hit;
+}
+// layers grow on a patch that an entry gives a number of layers above zero, be it an entry of its own or a pattern
+function layerBlockOn(n) {
+  const r = layerResolved(n, 'nLayers');
+  return r ? +r.value > 0 : layerOwnEntry(n);
 }
 function setupPatchNames() {
   const names = S.sizes ? Object.keys(S.sizes) : [];
@@ -1381,7 +1414,7 @@ const LAYER_METHOD = ['boundaryLayers', 'boundaryLayerArchitecture'];
 function setupLayerNumbers() {
   const on = setupPatchNames().filter(layerBlockOn);
   const some = (v) => v !== undefined && v !== null;
-  const fromPatch = (k) => { for (const n of on) { const v = currentValue(LAYER_BLOCK.concat([n, k])); if (some(v)) return v; } return undefined; };
+  const fromPatch = (k) => { for (const n of on) { const r = layerResolved(n, k); if (r) return r.value; } return undefined; };
   const g = (k) => currentValue(['boundaryLayers', k]);
   const pick = (k, d) => (some(g(k)) ? g(k) : (some(fromPatch(k)) ? fromPatch(k) : d));
   return { on, nLayers: some(fromPatch('nLayers')) ? fromPatch('nLayers') : (some(g('nLayers')) ? g('nLayers') : 5),
@@ -1402,12 +1435,17 @@ function setupLayersOn(n, on, numbers) {
   if (!on) {
     for (const k of Object.keys(S.edits)) if (k === key || k.startsWith(key + '/')) delete S.edits[k];
     if (getAt(S.meshDict, LAYER_BLOCK.concat([n])) !== undefined) S.edits[key] = null;
+    // a pattern entry still gives this patch layers: only a number of its own takes them off
+    const r = layerResolved(n, 'nLayers');
+    if (r && +r.value > 0) { delete S.edits[key]; setVal(LAYER_BLOCK.concat([n, 'nLayers']), 0); }
     return;
   }
   // the first layers of a case: the method shown (the constraint planner) is written with them
   if (getAt(S.meshDict, LAYER_METHOD) === undefined && !(editKey(LAYER_METHOD) in S.edits)) setVal(LAYER_METHOD, layerMethodNow());
   if (S.edits[key] === null) delete S.edits[key];
-  setVal(LAYER_BLOCK.concat([n, 'nLayers']), numbers.nLayers);
+  // a patch under a pattern entry needs no number of its own: without one it has the pattern's layers again
+  const others = layerResolved(n, 'nLayers', n);
+  setVal(LAYER_BLOCK.concat([n, 'nLayers']), others && +others.value > 0 ? null : numbers.nLayers);
   for (const k of ['thicknessRatio', 'maxFirstLayerThickness']) {
     const cur = currentValue(['boundaryLayers', k]);
     if ((cur === undefined || cur === null) && numbers[k] !== null && numbers[k] !== undefined) setVal(['boundaryLayers', k], numbers[k]);
@@ -1501,7 +1539,9 @@ function setupSection() {
     for (const n of names) {
       const type = setupPatchType(n);
       const lab = document.createElement('label'); lab.className = 'small pickrow';
-      lab.innerHTML = `<input type="checkbox" data-patch="${esc(n)}"> ${esc(n)} <span class="muted">${esc(type)}</span>`;
+      // a patch that takes its layers from a pattern entry says so: its tick and numbers are that entry's
+      const from = g ? null : layerResolved(n, 'nLayers'); const via = from && from.key !== n ? from.key : '';
+      lab.innerHTML = `<input type="checkbox" data-patch="${esc(n)}"> ${esc(n)} <span class="muted">${esc(type)}</span>` + (via ? ` <span class="muted" data-via="${esc(via)}" title="The entry ${esc(via)} under patchBoundaryLayers covers this patch">· ${esc(via)}</span>` : '');
       const cb = lab.firstElementChild; cb.checked = g ? true : layerBlockOn(n);
       cb.onchange = () => {
         if (setupGlobalLayers()) setupLayersOn(n, cb.checked, setupLayersPerPatch(n));
@@ -1529,12 +1569,16 @@ function setupSection() {
           if (!walls.length) { toast('Tick the patches the layers grow on first'); inp.value = num[key]; return; }
           for (const n of walls) setupLayersOn(n, true, Object.assign({}, cur, { nLayers: val }));
         }
-        for (const n of cur.on) setVal(LAYER_BLOCK.concat([n, key]), val);
+        // written where each ticked patch has its number: its own entry, or the pattern entry that covers it
+        for (const n of setupLayerNumbers().on) { const r = layerResolved(n, key); setVal(LAYER_BLOCK.concat([r ? r.key : n, key]), val); }
       } else {
         // Keep explicit per-wall height targets, including a zero that opts out.
         setVal(['boundaryLayers', key], val);
         if (key !== 'targetLayerThickness') {
-          for (const n of cur.on) setVal(LAYER_BLOCK.concat([n, key]), null);
+          for (const n of cur.on) {
+            setVal(LAYER_BLOCK.concat([n, key]), null);
+            for (let r = layerResolved(n, key), i = 0; r && i < 50; r = layerResolved(n, key), i++) setVal(LAYER_BLOCK.concat([r.key, key]), null);
+          }
         }
       }
       after();
@@ -1542,6 +1586,22 @@ function setupSection() {
     return inp;
   };
   wrap.appendChild(row('Number of layers', layerInput('nLayers', { integer: true })));
+  {
+    // ticked patches that differ in their number of layers (a pattern entry set one of them, as a rule): the box
+    // above shows one number only, so say which patches have another, and offer the number shown for all
+    const counts = new Map();
+    for (const n of (setupGlobalLayers() ? [] : num.on)) { const r = layerResolved(n, 'nLayers'); const v = r ? +r.value : +num.nLayers; counts.set(v, (counts.get(v) || []).concat([n])); }
+    if (counts.size > 1) {
+      const others = [...counts].filter(([v]) => v !== +num.nLayers).map(([v, names]) => names.join(', ') + ': ' + v).join('; ');
+      const note = document.createElement('div'); note.className = 'snote'; note.id = 'layerCountsDiffer';
+      note.innerHTML = `<span class="${layerMethodNow() === 'offsetLayers' ? 'warnc' : 'muted'} small">Other numbers of layers: ${esc(others)}.</span> <button class="btn small">${esc(num.nLayers)} on all</button>`;
+      note.lastElementChild.onclick = () => {
+        for (const n of setupLayerNumbers().on) { const r = layerResolved(n, 'nLayers'); setVal(LAYER_BLOCK.concat([r ? r.key : n, 'nLayers']), +num.nLayers); }
+        after();
+      };
+      wrap.appendChild(note);
+    }
+  }
   const usesSheet = usesSheetLayers();
   const offsetNow = selectedMesher() === 'cartesianMesh' && layerMethodNow() === 'offsetLayers';
   const offsetTarget = offsetNow && num.targetLayerThickness > 0;
