@@ -277,6 +277,14 @@ such a seam: there it goes by the winding number of the whole surface, which a n
 seam does not disturb. The log gives the count ("... grid points have their nearest
 surface point on an open seam ..."). The surface needs no stitching for this.
 
+A flat patch with the whole surface on one side of its plane (an inlet, a periodic side,
+a symmetry plane, a floor) is cut exactly by that plane. Where such a boundary gets sheet
+layers and a sharp edge of a wall ends on it (the corners of a blade standing on a
+floor), the edge is recovered down to the plane, so that the wall's faces at its foot
+are flat and the floor's outline turns the corner where the wall does. The log gives the
+count ("... wall faces divided along a sharp edge of the wall down to where it ends on an
+exactly cut flat boundary ...").
+
 Run cut cells with the quality loop on (the default): two kinds of cell are not cured
 by the repair alone and need the loop's local refinement. Serial and OpenMP only (no
 MPI). See the [quality loop and repair stages](ARCHITECTURE.md#quality-loop-meshquality-in-meshdict).

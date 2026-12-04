@@ -18,6 +18,7 @@
 void cutCellMesher::cutPlanesAndRepair
 (
     const surfaceData& surface, const gridData& grid, cutMeshData& cutMesh,
+    const cutLineData& cutLines,
     const bool physicalCoordinates
 )
 {
@@ -350,6 +351,230 @@ void cutCellMesher::cutPlanesAndRepair
             if( nRim )
                 Info<< "Cut cells: " << nRim << " points where a wall meets an exactly cut flat boundary put onto the wall's edge"
                     << " (they lay on chords of the wall, up to " << maxRim << " inside it)" << endl;
+        }
+
+        // ---- the foot of a sharp edge. A wall that meets an exactly cut flat
+        // boundary ends in its plane, and so do the wall's sharp edges (the
+        // corners of a blade standing on a floor). In the cell where such an
+        // edge ends, the cut
+        // face has the edge's point on the grid face above, but none below:
+        // the surface stops inside the cell, so the face was not divided
+        // along the edge, and the clip then ended it on one straight line in
+        // the plane, across the corner. That left one wall face folded round
+        // the edge, overhanging the flat boundary at its foot (a blade of 4 mm
+        // on a floor, layers on both: the sheet of layers stood on that face
+        // and 28 of its cells came out inside out; 4 mesh checks failed).
+        // Here the edge is followed along the surface from its point on the
+        // face down to the plane; the point where it arrives is put into the
+        // face's edge in the plane, and the face is divided along the sharp
+        // edge, from the one point to the other. The face in the plane gets
+        // the same point: its outline turns the corner where the wall does.
+        // Only where the flat boundary itself gets a sheet of layers: that
+        // sheet and the wall's meet along the wall's foot, and it is there
+        // that the folded face cannot carry them. Under a flat boundary
+        // without layers the fold is left as it was. (On NASA Rotor 37 the
+        // blades cross the periodic sides; with their edges recovered there,
+        // one cell was left wrapped round an edge and inside out, and the
+        // quality loop needed passes it had not needed. Such a cell would
+        // have to be divided along the edge as cutEdgeCells.H does before
+        // the clip.)
+        bool anySheetPlane = false;
+        for( size_t k = 0; k < planeR.size(); ++k )
+            if( planeR[k] < label(sheetLayered_.size()) && sheetLayered_[planeR[k]] ) anySheetPlane = true;
+        if( anySheetPlane && cutLines.sharpEdges && !cutLines.sharpEdgeOfPoint.empty() )
+        {
+            const auto& sharpEdgeOfPoint = cutLines.sharpEdgeOfPoint;
+            const auto& sharpAt = cutLines.sharpAt;
+            onClipPlanes.resize(P.size(), 0u);
+            // where the sharp edge that mesh point s lies on reaches plane k,
+            // no farther than reach from s (the edges of the surface are
+            // followed while they run on as one line: two sharp edges at a point)
+            auto footOf = [&](const label s, const label k, const scalar reach, point& X) -> bool
+            {
+                const auto it = sharpEdgeOfPoint.find(s);
+                if( it == sharpEdgeOfPoint.end() ) return false;
+                label a = label(it->second >> 32), b = label(it->second & 0xffffffffULL);
+                const point& p0 = flatPoint[planeR[k]];
+                const vector& n = planeN[k];
+                const scalar tolP = 100*clipTol;
+                for( label step = 0; step < 8; ++step )
+                {
+                    scalar da = (sp[a] - p0) & n, db = (sp[b] - p0) & n;
+                    if( da > db ) { std::swap(a, b); std::swap(da, db); }    // a: the end nearer the plane, or past it
+                    if( da <= tolP )
+                    {
+                        if( db <= tolP ) return false;                      // an edge that lies in the plane
+                        // (an end in the plane as closely as the surface's points
+                        // are: its place in the plane; the plane itself is exact)
+                        X = da >= -tolP ? point(sp[a] - da*n) : point(sp[a] + (da/(da - db))*(sp[b] - sp[a]));
+                        return mag(X - P[s]) <= reach;
+                    }
+                    if( mag(sp[a] - P[s]) > reach ) return false;
+                    const auto sa = sharpAt.find(a);
+                    if( sa == sharpAt.end() || sa->second.size() != 2 ) return false;
+                    const label next = sa->second[0] == b ? sa->second[1] : sa->second[0];
+                    b = a;
+                    a = next;
+                }
+                return false;
+            };
+            label nFootSplits = 0, nFootKept = 0;
+            for( label round = 0; round < 3; ++round )
+            {
+                const label nFacesNow = nf.size();
+                // the faces at every edge that lies in a plane, and the faces of every cell
+                std::unordered_map<unsigned long long, std::vector<label>> facesOfEdge;
+                std::vector<std::vector<label>> facesOfCell(nNewCells);
+                for( label f = 0; f < nFacesNow; ++f )
+                {
+                    const poly& pf = nf[f];
+                    facesOfCell[nfOwn[f]].push_back(f);
+                    if( !nfBoundary[f] ) facesOfCell[nfNei[f]].push_back(f);
+                    for( size_t i = 0; i < pf.size(); ++i )
+                    {
+                        const label a = pf[i], b = pf[(i + 1) % pf.size()];
+                        if( onClipPlanes[a] & onClipPlanes[b] ) facesOfEdge[edgeKey(a, b)].push_back(f);
+                    }
+                }
+                // (a face or a cell changed in this round waits for the next:
+                // the lists above are those of the round's start)
+                std::vector<char> touched(nFacesNow, 0), cellTouched(nNewCells, 0);
+                label nNow = 0;
+                for( label f = 0; f < nFacesNow; ++f )
+                {
+                    if( !nfBoundary[f] || touched[f] ) continue;
+                    const poly pf = nf[f];
+                    const label n = pf.size();
+                    // a face of the wall (not one in a plane) with a point on a sharp edge
+                    unsigned common = ~0u;
+                    scalar hf = 0;
+                    std::vector<label> sharpIdx;
+                    for( label i = 0; i < n; ++i )
+                    {
+                        common &= onClipPlanes[pf[i]];
+                        hf = max(hf, mag(P[pf[(i + 1) % n]] - P[pf[i]]));
+                        if( !onClipPlanes[pf[i]] && sharpEdgeOfPoint.count(pf[i]) ) sharpIdx.push_back(i);
+                    }
+                    if( common || sharpIdx.empty() ) continue;
+                    const label c = nfOwn[f];
+                    if( cellTouched[c] ) continue;
+                    bool split = false;
+                    for( label i = 0; i < n && !split; ++i )
+                    {
+                        // its edge in one plane
+                        const label u = pf[i], v = pf[(i + 1) % n];
+                        const unsigned m = onClipPlanes[u] & onClipPlanes[v];
+                        if( !m || (m & (m - 1)) ) continue;
+                        label k = 0;
+                        while( !((m >> k) & 1u) ) ++k;
+                        if( !(planeR[k] < label(sheetLayered_.size()) && sheetLayered_[planeR[k]]) ) continue;
+                        const vector uv = P[v] - P[u];
+                        const scalar L2 = magSqr(uv);
+                        if( L2 < VSMALL ) continue;
+                        for( const label j : sharpIdx )
+                        {
+                            point X;
+                            if( !footOf(pf[j], k, 3*hf, X) ) continue;
+                            // between the two ends of that edge, and no point the face has already
+                            const scalar t = ((X - P[u]) & uv)/L2;
+                            if( t < 1e-3 || t > 1 - 1e-3 || mag(X - (P[u] + t*uv)) > std::sqrt(L2) ) continue;
+                            bool there = false;
+                            for( const label q : pf ) if( mag(P[q] - X) < 1e-6*hf ) { there = true; break; }
+                            if( there ) continue;
+                            // the other face at the edge: the one in the plane, of the same cell
+                            const auto fe = facesOfEdge.find(edgeKey(u, v));
+                            if( fe == facesOfEdge.end() || fe->second.size() != 2 ) { ++nFootKept; continue; }
+                            const label g = fe->second[0] == f ? fe->second[1] : fe->second[0];
+                            if( g == f || touched[g] || !nfBoundary[g] || nfOwn[g] != c ) { ++nFootKept; continue; }
+                            const label x = P.size();
+                            P.push_back(X);
+                            // the wall face as two: from the foot round to the edge's point, and on round to the foot
+                            poly A(1, x), B, G;
+                            for( label q = (i + 1) % n; ; q = (q + 1) % n ) { A.push_back(pf[q]); if( q == j ) break; }
+                            for( label q = j; ; q = (q + 1) % n ) { B.push_back(pf[q]); if( q == i ) break; }
+                            B.push_back(x);
+                            const poly& pg = nf[g];
+                            for( size_t q = 0; q < pg.size(); ++q )
+                            {
+                                G.push_back(pg[q]);
+                                const label w = pg[(q + 1) % pg.size()];
+                                if( (pg[q] == v && w == u) || (pg[q] == u && w == v) ) G.push_back(x);
+                            }
+                            // The cell must stay a cell. It is closed as it was (the new point
+                            // is in both faces at the edge, the wall face is divided along a
+                            // chord); the face in the plane must keep its sense and cross itself
+                            // nowhere, the two wall faces must have area, and the cell must keep
+                            // a volume. (Not: every face seen from the middle of the cell. A cell
+                            // that turns the wall's edge does not see all its faces from there.)
+                            bool ok = A.size() >= 3 && B.size() >= 3 && G.size() == pg.size() + 1;
+                            if( ok )
+                            {
+                                vector aG0, aG1, a; point ctr;
+                                polyGeometry(pg, P, aG0, ctr);
+                                polyGeometry(G, P, aG1, ctr);
+                                if( (aG1 & aG0) <= 0 ) ok = false;
+                                for( const poly* q : {&A, &B} )
+                                {
+                                    polyGeometry(*q, P, a, ctr);
+                                    if( mag(a) < 1e-8*hf*hf ) ok = false;
+                                }
+                                // the cell's volume before and after
+                                const point& o = P[u];
+                                scalar V0 = 0, V1 = 0;
+                                for( const label fc : facesOfCell[c] )
+                                {
+                                    polyGeometry(nf[fc], P, a, ctr);
+                                    const scalar w = (nfOwn[fc] == c ? 1.0 : -1.0)*((ctr - o) & a);
+                                    V0 += w;
+                                    if( fc != f && fc != g ) V1 += w;
+                                }
+                                for( const poly* q : {&A, &B, &G} )
+                                {
+                                    polyGeometry(*q, P, a, ctr);
+                                    V1 += (ctr - o) & a;
+                                }
+                                if( !(V0 > 0 && V1 > 0.1*V0 && V1 < 2*V0) ) ok = false;
+                                // (the two new edges of the outline against every edge that is not next to them)
+                                const vector& nk = planeN[k];
+                                auto cross = [&](const point& p1, const point& p2, const point& q1, const point& q2) -> bool
+                                {
+                                    const scalar d1 = ((p2 - p1) ^ (q1 - p1)) & nk, d2 = ((p2 - p1) ^ (q2 - p1)) & nk;
+                                    const scalar d3 = ((q2 - q1) ^ (p1 - q1)) & nk, d4 = ((q2 - q1) ^ (p2 - q1)) & nk;
+                                    return d1*d2 < 0 && d3*d4 < 0;
+                                };
+                                const label ng = G.size();
+                                for( label q = 0; q < ng && ok; ++q )
+                                {
+                                    const label w0 = G[q], w1 = G[(q + 1) % ng];
+                                    if( w0 == x || w1 == x ) continue;
+                                    if( w0 != u && w1 != u && cross(P[u], X, P[w0], P[w1]) ) ok = false;
+                                    if( w0 != v && w1 != v && cross(P[v], X, P[w0], P[w1]) ) ok = false;
+                                }
+                            }
+                            if( !ok )
+                            {
+                                P.pop_back();
+                                ++nFootKept;
+                                continue;
+                            }
+                            onClipPlanes.push_back(m);
+                            nf[f] = A;
+                            nf[g] = G;
+                            nf.push_back(B); nfOwn.push_back(c); nfNei.push_back(nfNei[f]); nfBoundary.push_back(1);
+                            touched[f] = touched[g] = 1;
+                            cellTouched[c] = 1;
+                            ++nFootSplits;
+                            ++nNow;
+                            split = true;
+                            break;
+                        }
+                    }
+                }
+                if( !nNow ) break;
+            }
+            if( nFootSplits || nFootKept )
+                Info<< "Cut cells: " << nFootSplits << " wall faces divided along a sharp edge of the wall down to where it"
+                    << " ends on an exactly cut flat boundary (" << nFootKept << " left whole)" << endl;
         }
     }
 

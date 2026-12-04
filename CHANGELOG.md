@@ -12,6 +12,17 @@
   (5 minutes; before: failed after two, 13 minutes), with Legacy enhanced in two.
   See [Cut cells](docs/MESHDICT.md#cut-cells-experimental).
 
+- Cut cells with sheet layers on a flat boundary: a sharp edge of a wall that ends on
+  that boundary (the corners of a blade standing on a floor) is recovered down to
+  the boundary. The flat boundary is cut exactly by its plane; in the cell where the
+  edge ends, the wall face had the edge's point above and none in the plane, and came
+  out as one face folded round the edge, overhanging the floor. With sheet layers
+  (Legacy enhanced, Constraint planner) on both wall and floor the layer sheet stood
+  on that face: 28 cells stayed inside out and the mesh failed 4 checks. The edge's
+  foot is now put into the wall face and the floor's face, and the wall face is
+  divided along the edge; that case passes in one pass. Flat boundaries without
+  layers (periodic sides, symmetry planes, inlets) are cut as before.
+
 - Quality loop: a last resort before it gives up. When no face above the target can be
   refined at its own size, a face that checkMesh rejects (a validity error, or
   skewness above 4) and that is much smaller than the cells around it (a piece of a

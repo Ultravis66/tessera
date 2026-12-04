@@ -358,6 +358,35 @@ scalar cutCellMesher::offsetLayerGapShare(const dictionary& meshDict)
 }
 
 
+// schema-path: bl = /boundaryLayers
+void cutCellMesher::setSheetLayers(const dictionary& meshDict)
+{
+    const triSurf& surf = octree_.surface();
+    sheetLayered_.assign(surf.patches().size(), 0);
+    if( !meshDict.isDict("boundaryLayers") ) return;
+    const dictionary& bl = meshDict.subDict("boundaryLayers");
+    const label nGlobal = bl.lookupOrDefault<label>("nLayers", 0);
+    wordHashSet noLayers;
+    for( const word& key : {word("excludedPatches"), word("terminationPatches")} )
+        if( bl.found(key) )
+        {
+            const wordList names(bl.lookup(key));
+            forAll(names, i) noLayers.insert(names[i]);
+        }
+    forAll(surf.patches(), pI)
+    {
+        const word name = surf.patches()[pI].name();
+        label n = nGlobal;
+        if( bl.isDict("patchBoundaryLayers") )
+        {
+            const dictionary& pbl = bl.subDict("patchBoundaryLayers");
+            if( pbl.isDict(name) ) n = pbl.subDict(name).lookupOrDefault<label>("nLayers", n);
+        }
+        sheetLayered_[pI] = n > 0 && !noLayers.found(name);
+    }
+}
+
+
 void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
 {
     // Offset layers cut the outside of the stack. Preserve their existing
@@ -516,7 +545,7 @@ void cutCellMesher::cut(const bool physicalCoordinates)
     cutEdgeCells(cutLines, cutMesh);
 
     cutPart_.next("cut cells: planes and repair");
-    cutPlanesAndRepair(surface, grid, cutMesh, physicalCoordinates);
+    cutPlanesAndRepair(surface, grid, cutMesh, cutLines, physicalCoordinates);
     cutPart_.next("cut cells: layer columns");
 
     // ---- offset layers: every face on the layers' outer edge is extruded

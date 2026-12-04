@@ -123,6 +123,7 @@ void cartesianMeshGenerator::generateMesh()
                 const dictionary& cutDict = meshDict_.subOrEmptyDict("cutCell");
                 cutCellMesher ccm(mesh_, *octreePtr_, cutDict);
                 if( layersFromCut ) ccm.setOffsetLayers(meshDict_);
+                else ccm.setSheetLayers(meshDict_);
                 // Tiny cut cells are merged with a neighbour (none under a
                 // fifth of its grid cell) where the walls are cut and carry
                 // no boundary layers: they stall a density-based solver

@@ -184,6 +184,10 @@ private:
     };
     std::vector<layerSpec> layers_;     // empty: no offset layers
 
+    //- per surface patch: layers of a sheet method are asked for on it
+    //- (setSheetLayers; empty: none)
+    std::vector<char> sheetLayered_;
+
     //- offset layers in a gap: the share of the room between a layered wall
     //- and a wall facing it that the layers may take (0: no limit)
     scalar layerGapShare_;
@@ -278,7 +282,7 @@ private:
     void cutLinePoints(const surfaceData& surface, const gridData& grid, cutMeshData& cutMesh, cutLineData& cutLines);
     void cutCloseCells(const gridData& grid, cutMeshData& cutMesh, cutLineData& cutLines);
     void cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMesh);
-    void cutPlanesAndRepair(const surfaceData&, const gridData&, cutMeshData&, bool physicalCoordinates);
+    void cutPlanesAndRepair(const surfaceData&, const gridData&, cutMeshData&, const cutLineData&, bool physicalCoordinates);
     struct layerFanData;
     void cutLayerFans(const surfaceData& surface, cutMeshData& cutMesh, layerFanData& fans);
     void cutLayerColumns(const surfaceData& surface, cutMeshData& cutMesh);
@@ -307,6 +311,11 @@ public:
     //- face is extruded back to the wall and split (settings: boundaryLayers
     //- nLayers, thicknessRatio, maxFirstLayerThickness, patchBoundaryLayers)
     void setOffsetLayers(const dictionary& meshDict);
+
+    //- the patches that get layers of a sheet method (legacyEnhanced,
+    //- constraintPlanner) after the cut: boundaryLayers nLayers and
+    //- patchBoundaryLayers, less excludedPatches and terminationPatches
+    void setSheetLayers(const dictionary& meshDict);
 
     //- the smallest cut cell kept, as a fraction of its grid cell (see
     //- repairSettings::minVolumeFraction)
