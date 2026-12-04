@@ -101,6 +101,18 @@ export function init(ctx) {
     const unit = f.unit ? '<span class="unit muted small">' + esc(f.unit) + '</span>' : '';
     const label = '<label' + help + (f.help ? ' class="hashelp"' : '') + '>' + esc(f.label) + '</label>';
     const path = f.path ? ' data-path="' + esc(f.path) + '"' : '';
+    if (f.type === 'add') {
+      // a list that grows: choose what to add
+      return '<div class="row sfield"><select class="grow" data-add="monitor"' + help + '><option value="">' + esc(f.label) + '…</option>'
+        + f.options.map((o) => '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>').join('') + '</select></div>';
+    }
+    if (f.type === 'text') {
+      return '<div class="row sfield">' + label + '<input class="grow" type="text" spellcheck="false"' + path + ' value="' + esc(f.value) + '"' + help + '></div>';
+    }
+    if (f.type === 'info' && f.heading) {
+      return '<div class="row sfield mon-item-head"><b class="grow">' + esc(f.label) + '</b>'
+        + (f.action ? '<button class="btn ghost" data-action="' + esc(f.action) + '">' + esc(f.actionLabel || f.action) + '</button>' : '') + '</div>';
+    }
     if (f.type === 'info') {
       return '<div class="row sfield">' + label + '<span class="small muted grow">' + esc(f.value) + '</span>'
         + (f.action ? '<button class="btn ghost" data-action="' + esc(f.action) + '">' + esc(f.actionLabel || f.action) + '</button>' : '') + '</div>';
@@ -237,6 +249,9 @@ export function init(ctx) {
       refresh();
     }; });
     if ($('#solveAddSolid')) $('#solveAddSolid').onclick = solidDialog;
+    // the list of monitors: add one of a kind, remove one
+    $$('select[data-add="monitor"]', panel).forEach((sel) => { sel.onchange = () => { if (sel.value) send('solve/monitor', { action: 'add', kind: sel.value }); }; });
+    $$('button[data-action^="monitor-remove:"]', panel).forEach((b) => { b.onclick = () => send('solve/monitor', { action: 'remove', id: b.dataset.action.slice('monitor-remove:'.length) }); });
     $$('button[data-action^="scene-remove:"]', panel).forEach((b) => { b.onclick = async () => {
       const name = b.dataset.action.slice('scene-remove:'.length);
       try { await post('results/scene_remove', { case: S.case, name }); toast('Recorded view ' + name + ' taken out of the setup'); } catch (e) { toast('Error: ' + e.message, 8000); }
@@ -466,11 +481,39 @@ export function init(ctx) {
   }
   bar.innerHTML = '<button class="btn ghost on" data-view="boundaries">Boundaries</button><button class="btn ghost" data-view="monitor">Monitor</button>';
   $$('button', bar).forEach((b) => b.onclick = () => setView(b.dataset.view));
-  monitor.innerHTML = '<div class="mon-head"><b>Run monitor</b> <span id="monState" class="small muted"></span><span class="spacer"></span><label id="monForceWindowLabel" class="small" hidden>Force history <select id="monForceWindow"><option value="0">All samples</option><option value="100">Last 100 samples</option></select></label> <span id="monStats" class="small muted"></span></div>'
-    + '<div class="mon-grid"><div class="chart" id="monRes"></div><div class="chart" id="monCont"></div><div class="chart" id="monForce"></div><div class="chart" id="monCoef"></div><div class="chart" id="monDragParts"></div><div class="chart" id="monSpin"></div><div class="chart" id="monBodyF"></div><div class="chart" id="monBodyM"></div><div class="chart" id="monTemp"></div><div class="chart" id="monHeat"></div><div class="chart" id="monFlow"></div><div class="chart" id="monPress"></div><div class="chart" id="monVolume"></div></div>'
+  monitor.innerHTML = '<div class="mon-head"><b>Run monitor</b> <span id="monState" class="small muted"></span><span class="spacer"></span><label id="monForceWindowLabel" class="small" title="The start of a run is often many times larger than the settled values. Scaled to the settled part: every sample is drawn, the axis fits the last half of the run.">History <select id="monForceWindow"><option value="focus">All samples, scaled to the settled part</option><option value="0">All samples, full scale</option><option value="half">Last half</option><option value="100">Last 100 samples</option></select></label> <button class="btn ghost" id="monExport" title="Save every monitored history at full length as CSV files (for a spreadsheet); they are also written into the folder monitors of the case">Export CSV</button> <span id="monStats" class="small muted"></span></div>'
+    + '<div class="mon-grid"><div class="chart" id="monRes"></div><div class="chart" id="monCont"></div><div class="chart" id="monForce"></div><div class="chart" id="monMoment"></div><div class="chart" id="monCoef"></div><div class="chart" id="monDragParts"></div><div class="chart" id="monSpin"></div><div class="chart" id="monBodyF"></div><div class="chart" id="monBodyM"></div><div class="chart" id="monTemp"></div><div class="chart" id="monHeat"></div><div class="chart" id="monFlow"></div><div class="chart" id="monPress"></div><div class="chart" id="monVolume"></div></div>'
     + '<details class="mon-log small" open><summary>Latest solver output</summary><pre id="monLog"></pre></details>';
 
   $('#monForceWindow').onchange = () => drawMonitor();
+  $('#monExport').onclick = async () => {
+    try {
+      const r = await api('solve/monitors_csv', { case: S.case });
+      if (!r.files.length) { toast('Nothing has been monitored yet'); return; }
+      for (const f of r.files) {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([f.text], { type: 'text/csv' })); a.download = f.name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      }
+      toast(r.files.length + ' CSV file' + (r.files.length === 1 ? '' : 's') + ' saved; also in ' + r.folder, 8000);
+    } catch (e) { toast('Error: ' + e.message, 8000); }
+  };
+  // charts made as the monitors come: one host per key, in the order asked for; those no longer asked for go
+  function extraCharts(keys) {
+    const grid = monitor.querySelector('.mon-grid');
+    const want = new Set(keys.map((k) => 'monX_' + k));
+    $$('.chart[data-extra]', grid).forEach((el) => { if (!want.has(el.id)) el.remove(); });
+    let before = $('#monFlow');
+    const hosts = {};
+    for (const k of keys) {
+      let el = document.getElementById('monX_' + k);
+      if (!el) { el = document.createElement('div'); el.className = 'chart'; el.id = 'monX_' + k; el.dataset.extra = '1'; }
+      grid.insertBefore(el, before);
+      hosts[k] = el;
+    }
+    return hosts;
+  }
 
   function drawMonitor() {
     const d = SV.last;
@@ -491,24 +534,54 @@ export function init(ctx) {
       .concat(pr.interfaceCourant ? [{ name: 'at the interface', slot: 2, x: pr.time, y: pr.interfaceCourant }] : []) });
     else lineChart($('#monCont'), { title: 'Continuity error', note: 'sum of local errors', log: true, xLabel, series: [{ name: 'continuity', slot: 6, x: pr.time, y: pr.continuity }] });
     const f = d.monitors.forces;
-    $('#monForce').hidden = !f; $('#monCoef').hidden = !f;
-    $('#monForceWindowLabel').hidden = !f || f.time.length <= 100;
-    const parts = Object.entries(f?.dragComponents || {});
+    const coef = !!(f && f.coefficients);
+    $('#monForce').hidden = !f; $('#monMoment').hidden = !f; $('#monCoef').hidden = !coef;
+    const parts = coef ? Object.entries(f.dragComponents || {}) : [];
     $('#monDragParts').hidden = !parts.length;
+    // which samples are drawn, and how the axis is fitted (the start of a run dwarfs the settled values)
+    const how = $('#monForceWindow').value;
+    const focus = how === 'focus' ? 0.5 : 0;
+    const samples = (values) => (how === '100' ? values.slice(-100) : (how === 'half' ? values.slice(Math.floor(values.length / 2)) : values));
+    const line = (name, slot, time, values) => ({ name, slot, x: samples(time), y: samples(values) });
+    const forceCharts = (hostF, hostM, g, who, about) => {
+      lineChart(hostF, { title: 'Force on ' + who, note: 'N', xLabel, focus,
+        series: [line('Fx', 0, g.time, g.Fx), line('Fy', 1, g.time, g.Fy), line('Fz', 2, g.time, g.Fz)] });
+      lineChart(hostM, { title: 'Moment on ' + who, note: 'N m, about (' + about.map(formatNumber).join(', ') + ')', xLabel, focus,
+        series: [line('Mx', 0, g.time, g.Mx), line('My', 1, g.time, g.My), line('Mz', 2, g.time, g.Mz)] });
+    };
     if (f) {
-      const count = Number($('#monForceWindow').value);
-      const samples = (values) => count ? values.slice(-count) : values;
-      const time = samples(f.time);
-      const trace = (name, slot, values) => ({ name, slot, x: time, y: samples(values) });
-      lineChart($('#monForce'), { title: 'Force on the chosen walls', note: 'N', xLabel, series: [trace('drag', 0, f.drag), trace('lift', 1, f.lift)] });
-      const reference = 'Current reference U = ' + formatNumber(f.referenceSpeed) + ' m/s, ρ = ' + formatNumber(f.density) + ' kg/m³, A = ' + formatNumber(f.referenceArea) + ' m²';
-      lineChart($('#monCoef'), { title: 'Force coefficients', note: f.referenceIssue ? '' : reference, emptyText: f.referenceIssue, xLabel,
-        series: [trace('Cd', 0, f.Cd), trace('Cl', 1, f.Cl)] });
-      if (parts.length) {
-        const series = parts.map(([name, values], i) => trace(name, i + 1, values));
-        series.unshift(trace('total Cd', 0, f.Cd));
-        lineChart($('#monDragParts'), { title: 'Drag coefficient by contribution', xLabel, series });
+      forceCharts($('#monForce'), $('#monMoment'), f, (f.patches || []).length > 3 ? 'the ' + f.patches.length + ' chosen walls' : (f.patches || []).join(', ') || 'the chosen walls', f.origin || [0, 0, 0]);
+      if (coef) {
+        const reference = 'U = ' + formatNumber(f.referenceSpeed) + ' m/s, ρ = ' + formatNumber(f.density) + ' kg/m³, A = ' + formatNumber(f.referenceArea) + ' m²';
+        lineChart($('#monCoef'), { title: 'Drag and lift coefficients', note: f.referenceIssue ? '' : reference, emptyText: f.referenceIssue, xLabel, focus,
+          series: [line('Cd', 0, f.time, f.Cd), line('Cl', 1, f.time, f.Cl)] });
+        if (parts.length) {
+          const series = parts.map(([name, values], i) => line(name, i + 1, f.time, values));
+          series.unshift(line('total Cd', 0, f.time, f.Cd));
+          lineChart($('#monDragParts'), { title: 'Drag coefficient by contribution', xLabel, focus, series });
+        }
       }
+    }
+    // the further monitors: forces on parts, values on patches, in regions and at points; y+ on the walls
+    const groups = d.monitors.forceGroups || [], custom = d.monitors.custom || [];
+    const yp = Object.keys(d.monitors.yPlus || {});
+    const keys = [];
+    for (const g of groups) keys.push('F_' + g.id, 'M_' + g.id);
+    for (const c of custom) keys.push('C_' + c.id);
+    if (yp.length) keys.push('yPlus');
+    const hosts = extraCharts(keys);
+    for (const g of groups) forceCharts(hosts['F_' + g.id], hosts['M_' + g.id], g, g.name + ' (' + g.patches.join(', ') + ')', g.origin);
+    for (const c of custom) {
+      lineChart(hosts['C_' + c.id], { title: c.name, note: c.what + ', ' + c.unit, xLabel, focus,
+        series: c.series.map((q, i) => line(q.name, i, q.time, q.y)) });
+    }
+    if (yp.length) {
+      const series = [];
+      yp.slice(0, 4).forEach((n, i) => {
+        const g = d.monitors.yPlus[n];
+        series.push({ name: n + ' average', slot: i, x: g.time, y: g.average }, { name: n + ' largest', slot: i + 4, x: g.time, y: g.max });
+      });
+      lineChart(hosts.yPlus, { title: 'Wall y+', note: 'at each saved result' + (yp.length > 4 ? '; first 4 walls of ' + yp.length : ''), xLabel, log: true, series });
     }
     // a moving body: the force along its own axes and the moment about its centre (they turn with it)
     const ba = d.monitors.bodyAxes;

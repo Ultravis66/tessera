@@ -71,6 +71,14 @@ def get(route, case, arg):
     if route == 'status':
         model = setup.load(case)
         return {'status': run.status(case), 'progress': run.progress(case), 'monitors': run.monitors(case, model)}
+    if route == 'monitors_csv':
+        # every monitored history at full length; also written into the case (monitors/), to be found again
+        files = run.monitor_csv(case, setup.load(case))
+        folder = Path(case) / 'monitors'
+        folder.mkdir(exist_ok=True)
+        for name, text in files.items():
+            (folder / name).write_text(text)
+        return {'folder': str(folder), 'files': [{'name': n, 'text': t} for n, t in files.items()]}
     if route == 'review':
         model = setup.load(case)
         r = setup.review(case, model)
@@ -98,6 +106,11 @@ def post(route, body, case, build):
     bashrc = bashrc_of(build)
     if route == 'set':
         model = setup.set_value(case, setup.load(case), body['path'], body.get('value'))
+        setup.save(case, model)
+        return state(case)
+    if route == 'monitor':
+        # the list of further monitors: add one of a kind, or remove one
+        model = setup.monitor_edit(case, setup.load(case), body.get('action'), kind=body.get('kind'), mid=body.get('id'))
         setup.save(case, model)
         return state(case)
     if route == 'setmany':

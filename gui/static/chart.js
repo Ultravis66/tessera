@@ -38,7 +38,9 @@ function linearTicks(lo, hi, want) {
 
 /**
  * host: element to draw into (its content is replaced).
- * opts: { title, note, series: [{ name, slot, x: [], y: [] }], log, xLabel, height }
+ * opts: { title, note, series: [{ name, slot, x: [], y: [] }], log, xLabel, height, focus }
+ * focus (0 to 1, linear charts): the y axis is scaled to the last share `focus` of the x range, so the settled
+ * values are readable when a start-up transient is many times larger; what lies outside is cut off at the frame.
  * Returns nothing; call again with new data to redraw. Open/closed state of the table is kept on host.
  */
 export function lineChart(host, opts) {
@@ -67,6 +69,23 @@ export function lineChart(host, opts) {
     }
   }
   if (!(x1 > x0)) x1 = x0 + 1;
+  let clipped = false;
+  if (!opts.log && opts.focus > 0 && opts.focus < 1) {
+    const from = x1 - opts.focus * (x1 - x0);
+    let f0 = Infinity, f1 = -Infinity;
+    for (const s of series) {
+      for (let i = 0; i < s.x.length; i++) {
+        const v = s.y[i];
+        if (s.x[i] < from || v === null || v === undefined || !isFinite(v)) continue;
+        if (v < f0) f0 = v;
+        if (v > f1) f1 = v;
+      }
+    }
+    if (f1 >= f0 && (f0 > y0 || f1 < y1)) {
+      const room = (f1 - f0) * 0.25 || Math.abs(f1) * 0.05 || 1;
+      y0 = Math.max(y0, f0 - room); y1 = Math.min(y1, f1 + room); clipped = true;
+    }
+  }
   let yTicks;
   if (opts.log) {
     y0 = Math.floor(y0); y1 = Math.ceil(y1);
@@ -83,7 +102,9 @@ export function lineChart(host, opts) {
   const sy = (v) => m.top + ph - ((opts.log ? Math.log10(v) : v) - y0) / (y1 - y0) * ph;
   const syRaw = (yy) => m.top + ph - (yy - y0) / (y1 - y0) * ph;
 
+  const clipId = 'clip' + Math.random().toString(36).slice(2, 9);
   let svg = '<svg class="chart-svg" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '">';
+  if (clipped) svg += '<defs><clipPath id="' + clipId + '"><rect x="' + m.left + '" y="' + m.top + '" width="' + pw + '" height="' + ph + '"/></clipPath></defs>';
   // grid and y labels
   for (const t of yTicks) {
     const y = syRaw(t);
@@ -108,11 +129,11 @@ export function lineChart(host, opts) {
     for (let i = 0; i < s.x.length; i++) {
       const v = s.y[i];
       if (v === null || v === undefined || !isFinite(v) || (opts.log && !(v > 0))) { pen = false; continue; }
-      const px = sx(s.x[i]), py = sy(v);
+      const px = sx(s.x[i]), py = Math.max(-1e5, Math.min(1e5, sy(v)));
       d += (pen ? 'L' : 'M') + px.toFixed(1) + ' ' + py.toFixed(1);
       pen = true; lastX = px; lastY = py; lastV = v;
     }
-    svg += '<path d="' + d + '" fill="none" stroke="' + colour + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+    svg += '<path d="' + d + '" fill="none" stroke="' + colour + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"' + (clipped ? ' clip-path="url(#' + clipId + ')"' : '') + '/>';
     if (lastX !== null) ends.push({ name: s.name, colour, x: lastX, y: lastY, v: lastV });
   }
   // names at the line ends (four series or fewer), kept apart

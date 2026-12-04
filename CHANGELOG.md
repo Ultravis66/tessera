@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Simulation tab, monitors: the force (Fx, Fy, Fz) and moment (Mx, My, Mz) on the chosen
+  walls are plotted in newtons, with a moment chart; drag, lift and their coefficients are
+  now optional (a setup that already monitored forces keeps them). **Add a monitor** adds
+  any number of further ones: the force and moment on a part of its own with its own moment
+  point, a value on patches or in a region (average, smallest, largest or integral of
+  pressure, temperature or speed; in the fluid or in a solid of a conjugate heat transfer
+  case), and a value at a point. Wall y+ is plotted for each wall at every saved result.
+  The charts fit their axis to the settled part of the run, and **Export CSV** saves every
+  history at full length. See [the GUI guide](gui/README.md).
 - Cut cells: a grid point whose nearest surface point lies on an open seam (an edge
   that one triangle uses, where two patches meet without sharing their points) takes
   its side from the winding number of the whole surface. It used to go by the seam

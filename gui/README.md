@@ -209,8 +209,12 @@ density: you still enter and read Pa).
   mesh's checkMesh log; relaxation and the convergence target for steady runs.
 * **Run control**: iterations or end time, time step (fixed or by Courant number), how often
   to save, processor cores (more than one runs in parallel and joins the results).
-* **Monitors**: force and moment on chosen walls (with drag and lift coefficients), mass flow
-  through every open boundary (with the mass balance), wall y+.
+* **Monitors**: force (Fx, Fy, Fz) and moment (Mx, My, Mz) on the chosen walls, in newtons, split
+  into pressure and friction; drag, lift and their coefficients are optional. **Add a monitor**
+  for more: the force and moment on a part of its own (a fin, a nose tip, the base), a value on
+  patches or in a region (average, smallest, largest or integral of pressure, temperature or
+  speed; in the fluid or in a solid), or a value at a point. Also the mass flow through every
+  open boundary (with the mass balance) and wall y+.
 * **Case files**: every file the setup writes can be opened. Saving an edited version makes
   it yours: the setup then leaves that file alone until you give it back. This is the way to
   any OpenFOAM option the form does not have.
@@ -222,7 +226,25 @@ on a case with results asks whether to continue from the latest saved time or st
 continuity error or Courant number, forces and mass flow while the solver runs. A case opened
 with existing saved times offers **Look at the results** even when its solve was run outside the GUI.
 
-**Force coefficients.** The monitor shows the reference speed, density and projected area used
+**Monitors.** Every monitor is recorded at every step and has a chart of its own in the **Monitor**
+view. The forces and moments are recorded as they are; nothing about a coefficient is needed to get them.
+A **Force and moment** monitor names its walls and its own moment point, and is recorded beside the total.
+A **Value on patches** takes the ticked patches together as one surface. A **Value in a region** runs over
+all cells of the fluid or of one solid of a conjugate heat transfer case: its largest temperature is the
+hottest point of the part. A **Value at a point** records the cell that holds the point, which must lie
+inside the mesh of the chosen region. **Wall y+** plots the average and the largest value on each wall at
+every saved result. **History** chooses what the charts show: every sample with the axis fitted to the last
+half of the run (the first choice: a start-up many times larger than the settled values is cut off at the
+frame), every sample at full scale, the last half, or the last 100 samples. **Export CSV** saves each
+monitored history at full length as a CSV file, one file per monitor, and writes the same files into
+`monitors/` in the case. A steady run with **Stop when the monitored values are steady** waits for the
+added monitors as well. Monitors are part of the case files: add them before the run starts. Q criterion,
+Lambda-2, vorticity and wall shear stress are fields, not histories: they are under Results, and in a
+recorded view.
+
+**Force coefficients.** Tick **Also plot drag, lift and their coefficients** to see them during the run;
+they are worked out from the recorded forces when the plot is drawn, so a reference value can be changed
+without a new run. The monitor shows the reference speed, density and projected area used
 to divide the force by `0.5 * rho * U² * area`. Set the **Reference speed** under **Starting values**
 for any flow model. A speed of zero uses the fastest starting velocity, prescribed inlet velocity,
 or free stream. Set **Reference density** under **Monitors** to change the coefficient scale.
@@ -235,12 +257,13 @@ and samples earlier history to keep the plot responsive. When a case restarts fr
 its new native monitor records supersede the old continuation. This also applies to the mass
 balance and steady stop. Preserve native file modification times when copying a case with overlapping
 restart branches so the monitor can identify which run came last. Numerical validation uses the full
-accepted force history. Select **Force history → Last 100 samples**
+accepted force history. Select **History → Last 100 samples**
 to inspect the settled part of a run on its own vertical scale. Open **Latest values** below the charts
 for the numbers at the last sampled time. Dimensional force stays available if the coefficient
 reference is missing or invalid. The monitor explains which setting needs attention.
 
-Run `python3 -B tests/solver/force_monitor.py` for the force-file checks. The optional
+Run `python3 -B tests/solver/force_monitor.py` for the force-file checks and
+`python3 -B tests/solver/monitor_list.py` for the list of monitors. The optional
 `force_monitor` browser self-test takes a disposable saved case with pressure and viscous
 force histories, changes its reference area to zero, and restores it while checking the charts.
 

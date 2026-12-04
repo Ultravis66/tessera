@@ -8,7 +8,11 @@ export async function run(ctx, app) {
     await t.until(() => app.MODES.solve && ctx.S.caseInfo, 'the case and solver');
     app.setMode('solve');
     const area = () => t.one('[data-path="monitors.referenceArea"]');
-    await t.until(() => area() && t.one('#solveShowMonitor'), 'force settings');
+    await t.until(() => t.one('#solveShowMonitor'), 'the solver setup');
+    // the coefficients are optional (the forces are always recorded): ask for them, their reference values come with them
+    const wanted = t.one('[data-path="monitors.coefficients"]');
+    if (!area() && wanted && !wanted.checked) t.click(wanted);
+    await t.until(() => area(), 'force settings');
     const original = area().value;
     t.click('#solveShowMonitor');
     const dragChart = () => t.one('#monDragParts');
@@ -24,7 +28,9 @@ export async function run(ctx, app) {
       t.change(t.one('#monForceWindow'), '100');
       t.check(firstTrace().length < full.length, 'the last 100 samples redraw the force chart');
       t.change(t.one('#monForceWindow'), '0');
-      t.check(firstTrace() === full, 'all samples restore the full drag history');
+      t.check(firstTrace().length > 0 && firstTrace() !== full, 'full scale draws every sample on an axis that holds the start-up too');
+      t.change(t.one('#monForceWindow'), 'focus');
+      t.check(firstTrace() === full, 'the first choice (every sample, the axis fitted to the settled part) restores the chart');
     }
     t.one('details[data-sec="monitors"]').open = true;
     try {

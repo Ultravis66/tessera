@@ -431,6 +431,14 @@ def defaults(case):
             'dragDirection': [1.0, 0.0, 0.0], 'liftDirection': [0.0, 0.0, 1.0],
             'referenceArea': 1.0, 'referenceLength': 1.0, 'referenceDensity': 0.0,
             'flowRates': True, 'yPlus': True, 'pressurePatches': [],
+            # force coefficients beside the forces (the forces and moments themselves are always recorded)
+            'coefficients': False,
+            # further monitors, each recorded every step: {id: {kind, name, ...}}
+            #   force    patches, origin: force and moment on a group of walls of its own (a fin, a nose, a base)
+            #   surface  patches, field, operation: a value over patches (average, smallest, largest, integral)
+            #   volume   region, field, operation: a value over the cells of the fluid or of a solid
+            #   probe    region, point, field: a value at a point
+            'items': {},
         },
         'manualFiles': [],
     }
@@ -459,6 +467,10 @@ def load(case):
         names = set(model['boundaries'])
         solids = {r: set(v['boundaries']) for r, v in model['solids'].items()}
         model = merge(model, saved)
+        saved_monitors = saved.get('monitors') or {}
+        if 'coefficients' not in saved_monitors and saved_monitors.get('forcePatches'):
+            # a setup from before the coefficients became optional keeps its coefficient plots
+            model['monitors']['coefficients'] = True
         model['boundaries'] = {k: v for k, v in model['boundaries'].items() if k in names}
         model['solids'] = {r: v for r, v in model.get('solids', {}).items() if r in solids}
         for r, v in model['solids'].items():
@@ -743,7 +755,7 @@ FIELD_HELP = {
     'monitors.referenceArea': 'Area the force coefficients are divided by, m2. A wing: chord times span.',
     'monitors.referenceLength': 'Length the moment coefficient is divided by, m. A wing: the chord.',
     'monitors.flowRates': 'Writes the mass flow through every inlet and outlet as the run goes: they must settle and balance.',
-    'monitors.yPlus': 'Writes y+ on the walls with each saved solution: it tells whether the first cell suits the wall treatment (about 1 for resolved layers, 30 to 300 for wall functions).',
+    'monitors.yPlus': 'Writes y+ on the walls with each saved solution, and plots its smallest, average and largest value on every wall in the run monitor: it tells whether the first cell suits the wall treatment (about 1 for resolved layers, 30 to 300 for wall functions).',
 }
 BOUNDARY_HELP = {
     ('p0', 'Total pressure'): 'The pressure the flow would have if brought to rest: static pressure plus dynamic pressure. The flow rate follows from it.',
@@ -2796,21 +2808,156 @@ def fv_constraints(ctx):
     return foam_file('dictionary', 'system', 'fvConstraints', body)
 
 
+# ---------------------------------------------------------------- monitors --
+MONITOR_KINDS = {'force': 'Force and moment', 'surface': 'Value on patches', 'volume': 'Value in a region',
+                 'probe': 'Value at a point'}
+MONITOR_OPERATIONS = {
+    'surface': [['areaAverage', 'Average'], ['min', 'Smallest'], ['max', 'Largest'], ['areaIntegrate', 'Integral over the area']],
+    'volume': [['volAverage', 'Average'], ['min', 'Smallest'], ['max', 'Largest'], ['volIntegrate', 'Integral over the volume']],
+}
+MONITOR_ID = re.compile(r'^m[0-9]{1,4}$')
+
+
+def monitor_regions(ctx):
+    """[[value, label]]: '' is the fluid, the others the solid regions."""
+    return [['', 'Fluid']] + [[r, 'Solid ' + r] for r in ctx.regions]
+
+
+def monitor_field_options(ctx, kind, region=''):
+    """The quantities a monitor of this kind can follow there: [[field, label]]."""
+    if region:
+        return [['T', 'Temperature']]
+    out = [['p', 'Pressure']]
+    if ctx.compressible:
+        out.append(['T', 'Temperature'])
+    if kind == 'probe':
+        out.append(['U', 'Velocity'])
+    elif kind == 'volume':
+        out.append(['magU', 'Speed'])
+    return out
+
+
+def monitor_items(ctx):
+    """The further monitors of the setup, each with what it lacks filled in and what left the case taken out."""
+    mon = ctx.m['monitors']
+    names = [p['name'] for p in ctx.patches]
+    walls = [p['name'] for p in ctx.patches if ctx.role(p) == 'wall']
+    regions = [r[0] for r in monitor_regions(ctx)]
+    items = mon.get('items') or {}
+    out = []
+    for mid in sorted(items, key=lambda x: (len(x), x)):
+        it = items[mid]
+        kind = it.get('kind') if isinstance(it, dict) else None
+        if kind not in MONITOR_KINDS or not MONITOR_ID.match(mid):
+            continue
+        d = {'id': mid, 'kind': kind, 'name': str(it.get('name') or mid)}
+        if kind == 'force':
+            d['patches'] = [p for p in it.get('patches', []) if p in walls]
+            d['origin'] = [float(x) for x in it.get('origin', mon['forceOrigin'])]
+        elif kind == 'surface':
+            d['patches'] = [p for p in it.get('patches', []) if p in names]
+            d['region'] = ''
+        else:
+            d['region'] = it.get('region') if it.get('region') in regions else ''
+            if kind == 'probe':
+                d['point'] = [float(x) for x in it.get('point', [0.0, 0.0, 0.0])]
+        if kind != 'force':
+            fields = [o[0] for o in monitor_field_options(ctx, kind, d['region'])]
+            d['field'] = it.get('field') if it.get('field') in fields else fields[0]
+        if kind in MONITOR_OPERATIONS:
+            ops = [o[0] for o in MONITOR_OPERATIONS[kind]]
+            d['operation'] = it.get('operation') if it.get('operation') in ops else ops[0]
+        out.append(d)
+    return out
+
+
+def monitor_edit(case, model, action, kind=None, mid=None):
+    """Add a monitor of a kind, or remove one. Returns the new model; the old one is not changed."""
+    model = copy.deepcopy(model)
+    items = model['monitors'].setdefault('items', {})
+    if action == 'add':
+        if kind not in MONITOR_KINDS:
+            raise SetupError('unknown kind of monitor %s' % kind)
+        n = 1
+        while 'm%d' % n in items:
+            n += 1
+        ctx = Ctx(case, model)
+        word = {'force': 'part', 'surface': 'surface', 'volume': 'volume', 'probe': 'point'}[kind]
+        item = {'kind': kind, 'name': '%s %d' % (word, 1 + sum(1 for v in items.values() if v.get('kind') == kind))}
+        if kind == 'force':
+            item.update(patches=[], origin=[float(x) for x in model['monitors']['forceOrigin']])
+        elif kind == 'surface':
+            item.update(patches=[], field='T' if ctx.compressible else 'p', operation='areaAverage')
+        elif kind == 'volume':
+            region = list(ctx.regions)[0] if ctx.regions else ''
+            item.update(region=region, field='T' if (region or ctx.compressible) else 'p', operation='volAverage')
+        else:
+            item.update(region='', point=[0.0, 0.0, 0.0], field='T' if ctx.compressible else 'p')
+        items['m%d' % n] = item
+    elif action == 'remove':
+        if mid not in items:
+            raise SetupError('no monitor %s here' % mid)
+        del items[mid]
+    else:
+        raise SetupError('unknown action %s' % action)
+    return model
+
+
+def force_function(ctx, patches, origin):
+    f = {'type': 'forces', 'libs': Raw('libs            ("libforces.so");'), 'patches': patches,
+         'CofR': vec(origin), 'writeControl': 'timeStep', 'writeInterval': 1, 'log': False}
+    if ctx.vof:
+        # two fluids: the pressure is in Pa already; the viscous stress takes the density of the mixture in each cell
+        f['rho'] = 'rho'
+    elif not ctx.compressible:
+        f['rho'] = 'rhoInf'
+        f['rhoInf'] = ctx.rho
+    return f
+
+
+def item_functions(ctx):
+    """The function objects of the further monitors: mon_<id> each (and magU, the speed, where one needs it)."""
+    funcs = {}
+    lib = Raw('libs            ("libfieldFunctionObjects.so");')
+    every = {'writeControl': 'timeStep', 'writeInterval': 1, 'log': False}
+    for it in monitor_items(ctx):
+        name = 'mon_' + it['id']
+        if it['kind'] == 'force':
+            if it['patches']:
+                funcs[name] = force_function(ctx, it['patches'], it['origin'])
+        elif it['kind'] == 'surface':
+            if it['patches']:
+                funcs[name] = dict({'type': 'surfaceFieldValue', 'libs': lib, 'select': 'patches', 'patches': it['patches'],
+                                    'fields': [it['field']], 'operation': it['operation'], 'writeFields': False}, **every)
+        elif it['kind'] == 'volume':
+            field = it['field']
+            if field == 'magU':
+                # the speed: the size of the velocity, worked out every step for this monitor only
+                funcs.setdefault('magU', {'type': 'mag', 'libs': lib, 'field': 'U', 'result': 'magU',
+                                          'executeControl': 'timeStep', 'writeControl': 'none'})
+            f = dict({'type': 'volFieldValue', 'libs': lib, 'cellZone': 'all', 'fields': [field],
+                      'operation': it['operation'], 'writeFields': False}, **every)
+            if it['region']:
+                f['region'] = it['region']
+            funcs[name] = f
+        else:
+            f = dict({'type': 'probes', 'libs': Raw('libs            ("libsampling.so");'),
+                      'probeLocations': Raw('probeLocations  ((%s));' % ' '.join(num(x) for x in it['point'])),
+                      'fields': [it['field']]}, **every)
+            if it['region']:
+                f['region'] = it['region']
+            funcs[name] = f
+    return funcs
+
+
 def monitor_functions(ctx):
     mon = ctx.m['monitors']
     names = {p['name'] for p in ctx.patches}
     funcs = {}
     walls = [p for p in mon['forcePatches'] if p in names]
     if walls:
-        f = {'type': 'forces', 'libs': Raw('libs            ("libforces.so");'), 'patches': walls,
-             'CofR': vec(mon['forceOrigin']), 'writeControl': 'timeStep', 'writeInterval': 1, 'log': False}
-        if ctx.vof:
-            # two fluids: the pressure is in Pa already; the viscous stress takes the density of the mixture in each cell
-            f['rho'] = 'rho'
-        elif not ctx.compressible:
-            f['rho'] = 'rhoInf'
-            f['rhoInf'] = ctx.rho
-        funcs['forces'] = f
+        funcs['forces'] = force_function(ctx, walls, mon['forceOrigin'])
+    funcs.update(item_functions(ctx))
     if mon['flowRates']:
         for p in ctx.patches:
             if ctx.role(p) in ('velocityInlet', 'massFlowInlet', 'totalPressureInlet', 'pressureOutlet', 'farField',
@@ -3495,12 +3642,16 @@ def problems(case, model):
     q = ctx.quality.get('maxNonOrtho')
     if q is not None and q > 85:
         add('warning', 'numerics', 'the mesh has non-orthogonality up to %.0f degrees; expect a difficult start (use Robust accuracy first)' % q)
-    if model['monitors']['forcePatches']:
+    if model['monitors']['forcePatches'] and model['monitors'].get('coefficients'):
         if mag(model['monitors']['dragDirection']) == 0:
             add('error', 'monitors.dragDirection', 'the drag direction has zero length')
         reference_issue = ctx.force_reference()[3]
         if reference_issue:
             add('warning', *reference_issue)
+    for it in monitor_items(ctx):
+        if it['kind'] in ('force', 'surface') and not it['patches']:
+            add('warning', 'monitors.items.%s.patches' % it['id'],
+                'monitor "%s" has no %s ticked: it records nothing' % (it['name'], 'walls' if it['kind'] == 'force' else 'patches'))
     scene_problems(ctx, add)
     return out
 
@@ -4145,25 +4296,69 @@ def form(case, model):
     sections.append({'id': 'run', 'title': 'Run control', 'fields': runf})
 
     walls = [p['name'] for p in ctx.patches if ctx.role(p) == 'wall']
+    all_patches = [q['name'] for q in ctx.patches]
     monitors = [
-        _field('monitors.forcePatches', 'Forces on', 'patches', [p for p in mon['forcePatches'] if p in walls], options=walls,
-               help='Tick the walls whose force and moment are recorded every step.'),
+        _field('monitors.forcePatches', 'Force and moment on (all ticked walls together)', 'patches', [p for p in mon['forcePatches'] if p in walls], options=walls,
+               help='Tick the walls of the whole body. Their force Fx, Fy, Fz (N) and moment Mx, My, Mz (N m) are recorded every step, '
+                    'each split into its pressure and friction parts. For one part by itself (a fin, a nose tip, a base) add a "Force and moment" monitor below.'),
     ]
+    coefficients = bool(mon.get('coefficients'))
     if mon['forcePatches']:
+        monitors += [
+            _field('monitors.forceOrigin', 'Moment point', 'vector', mon['forceOrigin'], unit='m'),
+            _field('monitors.coefficients', 'Also plot drag, lift and their coefficients', 'bool', coefficients,
+                   help='The forces and moments are recorded in newtons whatever is set here, and can be turned into coefficients afterwards '
+                        '(Export CSV in the run monitor). Tick this to see Cd and Cl during the run: they are worked out from the recorded '
+                        'forces with the reference values below when the plot is drawn, so changing a reference value needs no new run.'),
+        ]
+    default_density = 'the density of Fluid 1' if ctx.vof else ('the setup reference density' if comp else 'the fluid density')
+    if mon['forcePatches'] and coefficients:
         monitors += [
             _field('monitors.dragDirection', 'Drag direction', 'vector', mon['dragDirection']),
             _field('monitors.liftDirection', 'Lift direction', 'vector', mon['liftDirection']),
-            _field('monitors.forceOrigin', 'Moment point', 'vector', mon['forceOrigin'], unit='m'),
             _field('monitors.referenceArea', 'Reference area', 'number', mon['referenceArea'], unit='m2', min=0),
             _field('monitors.referenceLength', 'Reference length', 'number', mon['referenceLength'], unit='m', min=0),
         ]
-    default_density = 'the density of Fluid 1' if ctx.vof else ('the setup reference density' if comp else 'the fluid density')
+    if coefficients:
+        monitors.append(_field('monitors.referenceDensity', 'Reference density', 'number', mon.get('referenceDensity', 0.0),
+                               unit='kg/m3', min=0, help='Sets the density used for force coefficients. Set 0 to use %s (%.4g kg/m³).' % (default_density, ctx.rho)))
+    # the further monitors: one block each
+    for it in monitor_items(ctx):
+        base = 'monitors.items.%s.' % it['id']
+        monitors.append(_field(None, MONITOR_KINDS[it['kind']], 'info', '', heading=True, action='monitor-remove:' + it['id'], actionLabel='Remove'))
+        monitors.append(_field(base + 'name', 'Name', 'text', it['name'], help='The name of this monitor in the plots and in the exported file.'))
+        if it['kind'] == 'force':
+            monitors += [
+                _field(base + 'patches', 'Walls', 'patches', it['patches'], options=walls,
+                       help='The walls of this part. Its force and moment are recorded by themselves, beside the total above.'),
+                _field(base + 'origin', 'Moment point', 'vector', it['origin'], unit='m',
+                       help='The point the moment of this part is taken about (a fin: its hinge or root).'),
+            ]
+            continue
+        regions = monitor_regions(ctx)
+        if it['kind'] != 'surface' and len(regions) > 1:
+            monitors.append(_field(base + 'region', 'In', 'choice', it['region'], options=regions,
+                                   help='The fluid, or one of the solids (conjugate heat transfer).'))
+        monitors.append(_field(base + 'field', 'Quantity', 'choice', it['field'],
+                               options=monitor_field_options(ctx, it['kind'], it['region'])))
+        if it['kind'] in MONITOR_OPERATIONS:
+            monitors.append(_field(base + 'operation', 'Value', 'choice', it['operation'], options=MONITOR_OPERATIONS[it['kind']],
+                                   help='Average, smallest or largest value, or the integral, over the %s; recorded every step.'
+                                        % ('ticked patches' if it['kind'] == 'surface' else 'cells of the region')))
+        if it['kind'] == 'surface':
+            monitors.append(_field(base + 'patches', 'Patches', 'patches', it['patches'], options=all_patches,
+                                   help='The patches taken together as one surface.'))
+        elif it['kind'] == 'probe':
+            monitors.append(_field(base + 'point', 'Point', 'vector', it['point'], unit='m',
+                                   help='x y z of the point, in metres. It must lie inside the mesh of the chosen region; the value of the cell that holds it is recorded.'))
+    monitors.append(_field(None, 'Add a monitor', 'add', '', options=[[k, v] for k, v in MONITOR_KINDS.items()],
+                           help='Force and moment: on a group of walls of its own (a fin, a nose tip, the base). Value on patches: average, smallest, '
+                                'largest or integral of pressure or temperature over patches. Value in a region: the same over the cells of the fluid or '
+                                'of a solid (the hottest point of a part, its mean temperature). Value at a point: a probe.'))
     monitors += [
-        _field('monitors.referenceDensity', 'Reference density', 'number', mon.get('referenceDensity', 0.0),
-               unit='kg/m3', min=0, help='Sets the density used for force coefficients. Set 0 to use %s (%.4g kg/m³).' % (default_density, ctx.rho)),
         _field('monitors.flowRates', 'Mass flow through inlets and outlets', 'bool', bool(mon['flowRates'])),
-        _field('monitors.pressurePatches', 'Average pressure on', 'patches', [n for n in mon.get('pressurePatches', []) if n in [q['name'] for q in ctx.patches]],
-               options=[q['name'] for q in ctx.patches], help='Tick patches whose area-averaged pressure is recorded every step (for example an inlet, to follow the pressure drop).'),
+        _field('monitors.pressurePatches', 'Average pressure on', 'patches', [n for n in mon.get('pressurePatches', []) if n in all_patches],
+               options=all_patches, help='Tick patches whose area-averaged pressure is recorded every step (for example an inlet, to follow the pressure drop).'),
     ] + ([_field('monitors.yPlus', 'Wall y+ with each saved result', 'bool', bool(mon['yPlus']))] if ctx.turbulent else [])
     if ctx.vof:
         monitors.append(_field(None, 'Volume of fluid 1', 'info', 'the volume of %s in the domain is recorded every step: it stays constant in a closed box (a check that nothing is lost)' % ctx.phase1))
@@ -4321,6 +4516,10 @@ def set_value(case, model, path, value):
             raise SetupError('%s is the wall shared with a solid region: it stays a wall' % parts[1])
         model['boundaries'].setdefault(parts[1], {})['role'] = value
         return model
+    if path in ('monitors.dragDirection', 'monitors.liftDirection', 'monitors.referenceArea', 'monitors.referenceLength',
+                'monitors.referenceDensity'):
+        # a reference value is given: the coefficients are wanted (their inputs are shown only then)
+        model['monitors']['coefficients'] = True
     fld = _find_field(case, model, path)
     if fld is None:
         raise SetupError('no setting %s here' % path)

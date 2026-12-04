@@ -466,8 +466,11 @@ def steady_state(mon, window, band_percent, flow_is_result=False, since=None):
         return v[k:]
 
     physical, short = False, False
-    f = mon.get('forces')
-    if f and f.get('time'):
+    total = mon.get('forces')
+    length = float(total.get('referenceLength', 1.0)) if total else 1.0
+    for f, label in [(total, '')] + [(g, ' on ' + str(g.get('name'))) for g in mon.get('forceGroups') or []]:
+        if not (f and f.get('time')):
+            continue
         physical = True
         t = f['time']
         force = 0.0
@@ -480,9 +483,20 @@ def steady_state(mon, window, band_percent, flow_is_result=False, since=None):
             if name == 'force':
                 force = size
             else:
-                size = max(size, force * float(f.get('referenceLength', 1.0)))
+                size = max(size, force * length)
             for c, w in zip(comps, tails):
-                series.append(('%s %s' % (name, c[1]), w, size))
+                series.append(('%s %s%s' % (name, c[1], label), w, size))
+    for c in mon.get('custom') or []:
+        # a monitored value: its change against the range it has covered since the start
+        for q in c.get('series') or []:
+            if not q.get('y'):
+                continue
+            physical = True
+            w = tail(q['time'], q['y'])
+            if w is None:
+                short = True
+                continue
+            series.append(('%s (%s)' % (c.get('name'), c.get('what')), w, max(max(q['y']) - min(q['y']), 1e-9 * max(abs(x) for x in q['y']))))
     for key, field, name in (('pressures', 'p', 'pressure on'), ('temperatures', 'T', 'temperature of')):
         group = mon.get(key) or {}
         latest = [g[field][-1] for g in group.values() if g.get(field)]
@@ -971,8 +985,114 @@ def monitors(case, model, max_points=1500):
         stride = math.ceil(prefix_length / (max_points - keep_last))
         return rows[:prefix_length:stride] + rows[prefix_length:]
 
+    def force_group(func):
+        """Force and moment of one forces function: the total and its pressure, friction (and porous) parts."""
+        rows = fluid_history(func, 'forces.dat', record_lengths=(7, 13, 19))
+        if not rows:
+            return None
+        rows = thin(rows, keep_last=100)
+        g = {'time': [r[0] for r in rows]}
+        keys = ('Fx', 'Fy', 'Fz', 'Mx', 'My', 'Mz')
+        for k in keys:
+            g[k] = []
+        parts = {}
+        for r in rows:
+            count = (len(r) - 1) // 6
+            vectors = [r[i:i + 3] for i in range(1, len(r), 3)]
+            both = [vectors[:count], vectors[count:]]
+            total = [sum(axis) for axis in zip(*both[0])] + [sum(axis) for axis in zip(*both[1])]
+            for k, v in zip(keys, total):
+                g[k].append(v)
+            for i, name in enumerate(('pressure', 'friction', 'porous')):
+                if count > 1 and i < count:
+                    p = parts.setdefault(name, {k: [None] * (len(g['Fx']) - 1) for k in keys})
+                    for k, v in zip(keys, list(both[0][i]) + list(both[1][i])):
+                        p[k].append(v)
+            for p in parts.values():
+                for k in keys:
+                    if len(p[k]) < len(g['Fx']):
+                        p[k].append(None)
+        g['parts'] = parts
+        return g
+
+    def read_rows(base, func, name):
+        return _native_history(_latest_files(base, func, name, base=True))
+
+    def probe_rows(base, func, field):
+        d = base / func
+        files = []
+        if d.is_dir():
+            for t in d.iterdir():
+                if t.is_dir() and TIME_DIR.match(t.name) and (t / field).is_file():
+                    files.append((float(t.name), t / field))
+        return _native_history([p for _, p in sorted(files)])
+
+    # the further monitors of the setup (setup.monitor_items): forces on parts, values on patches, in regions, at points
+    from setup import monitor_items, MONITOR_OPERATIONS
+    p_scale = 1.0 if ctx.compressible or ctx.vof else ctx.rho          # incompressible pressure is kinematic
+    out['forceGroups'], out['custom'] = [], []
+    for it in monitor_items(ctx):
+        func = 'mon_' + it['id']
+        if it['kind'] == 'force':
+            g = force_group(func)
+            if g:
+                out['forceGroups'].append(dict(g, id=it['id'], name=it['name'], patches=it['patches'], origin=it['origin']))
+            continue
+        base = Path(case) / 'postProcessing' / it['region'] if it['region'] else pp
+        field = it['field']
+        quantity, units = {'p': ('pressure', 'Pa'), 'T': ('temperature', 'K'), 'U': ('velocity', 'm/s'), 'magU': ('speed', 'm/s')}[field]
+        factor = p_scale if field == 'p' else 1.0
+        entry = {'id': it['id'], 'name': it['name'], 'kind': it['kind'], 'quantity': quantity, 'unit': units, 'series': []}
+        if it['kind'] == 'probe':
+            rows = thin(probe_rows(base, func, field))
+            entry['what'] = '%s at (%s)' % (quantity, ', '.join('%g' % x for x in it['point']))
+            if rows and len(rows[0]) >= 4:
+                for i, c in enumerate('xyz'):
+                    entry['series'].append({'name': c, 'time': [r[0] for r in rows], 'y': [r[1 + i] * factor for r in rows]})
+            elif rows:
+                entry['series'].append({'name': it['name'], 'time': [r[0] for r in rows], 'y': [r[1] * factor for r in rows]})
+        else:
+            op = dict((o[0], o[1]) for o in MONITOR_OPERATIONS[it['kind']])[it['operation']]
+            where = ', '.join(it['patches']) if it['kind'] == 'surface' else ('solid ' + it['region'] if it['region'] else 'the fluid')
+            entry['what'] = '%s %s %s %s' % (op.lower(), quantity, 'on' if it['kind'] == 'surface' else 'in', where)
+            if it['operation'] == 'areaIntegrate':
+                entry['unit'] = {'Pa': 'N', 'K': 'K m2'}.get(units, units + ' m2')
+            elif it['operation'] == 'volIntegrate':
+                entry['unit'] = units + ' m3'
+            rows = thin(read_rows(base, func, 'surfaceFieldValue.dat' if it['kind'] == 'surface' else 'volFieldValue.dat'))
+            if rows:
+                entry['series'].append({'name': it['name'], 'time': [r[0] for r in rows], 'y': [r[1] * factor for r in rows]})
+        if entry['series']:
+            out['custom'].append(entry)
+    # y+ on every wall, at each saved solution: smallest, largest, average
+    yplus = {}
+    for file in _latest_files(pp, 'yPlus', 'yPlus.dat', base=True):
+        try:
+            with open(file) as lines:
+                for line in lines:
+                    q = line.split()
+                    if len(q) != 5 or line.startswith('#'):
+                        continue
+                    try:
+                        t, lo, hi, mean = float(q[0]), float(q[2]), float(q[3]), float(q[4])
+                    except ValueError:
+                        continue
+                    g = yplus.setdefault(q[1], {'time': [], 'min': [], 'max': [], 'average': []})
+                    while g['time'] and g['time'][-1] >= t:
+                        for k in g:
+                            g[k].pop()
+                    g['time'].append(t)
+                    g['min'].append(lo)
+                    g['max'].append(hi)
+                    g['average'].append(mean)
+        except OSError:
+            pass
+    if yplus:
+        out['yPlus'] = yplus
+
     # Fixed-origin records contain total, pressure/shear, or pressure/shear/porous vectors.
     rows = fluid_history('forces', 'forces.dat', record_lengths=(7, 13, 19))
+    total_group = force_group('forces')
     if rows:
         rows = thin(rows, keep_last=100)
         drag, lift = unit(mon['dragDirection']), unit(mon['liftDirection'], (0.0, 0.0, 1.0))
@@ -1006,6 +1126,8 @@ def monitors(case, model, max_points=1500):
                          'referenceArea': area if math.isfinite(area) else None,
                          'referenceIssue': reference_issue[1] if reference_issue else None,
                          'referenceLength': float(mon.get('referenceLength', 1.0)),
+                         'coefficients': bool(mon.get('coefficients')), 'parts': (total_group or {}).get('parts', {}),
+                         'patches': [p for p in mon['forcePatches']], 'origin': [float(x) for x in mon.get('forceOrigin', [0, 0, 0])],
                          'dragComponents': {k: v for k, v in drag_coefficients.items() if any(x is not None for x in v)}}
         # a moving body: the same force along its own axes, the moment about its centre (or moving axis point)
         try:
@@ -1077,6 +1199,63 @@ def monitors(case, model, max_points=1500):
         out['balance'] = {'in': inflow, 'out': sum(v for v in last.values() if v > 0), 'net': net,
                           'percent': (100.0 * net / inflow) if inflow > 0 else None}
     return out
+
+
+def monitor_csv(case, model):
+    """Every monitored history at full length, as CSV text: {file name: text}. One file per monitor (the series of a
+    file share their times); the first column is the iteration or the time."""
+    from setup import Ctx
+    mon = monitors(case, model, max_points=None)
+    x = 'iteration' if Ctx(case, model).iterating else 'time_s'
+    files = {}
+
+    def safe(name):
+        return ''.join(ch if ch.isalnum() or ch in '-_' else '_' for ch in str(name)) or 'monitor'
+
+    def table(name, time, columns):
+        columns = [(k, v) for k, v in columns if v is not None and len(v) == len(time)]
+        if not time or not columns:
+            return
+        lines = [','.join([x] + [k for k, _ in columns])]
+        for i, t in enumerate(time):
+            lines.append(','.join(['%.10g' % t] + ['' if v[i] is None else '%.10g' % v[i] for _, v in columns]))
+        n, k = safe(name), 2
+        while n + '.csv' in files:
+            n, k = '%s_%d' % (safe(name), k), k + 1
+        files[n + '.csv'] = '\n'.join(lines) + '\n'
+
+    def force_columns(g):
+        cols = [(k + ('_N' if k[0] == 'F' else '_Nm'), g[k]) for k in ('Fx', 'Fy', 'Fz', 'Mx', 'My', 'Mz')]
+        for part, p in (g.get('parts') or {}).items():
+            cols += [('%s_%s_%s' % (k, part, 'N' if k[0] == 'F' else 'Nm'), p[k]) for k in ('Fx', 'Fy', 'Fz', 'Mx', 'My', 'Mz')]
+        return cols
+
+    f = mon.get('forces')
+    if f:
+        cols = force_columns(f)
+        if f.get('coefficients'):
+            cols += [('drag_N', f['drag']), ('lift_N', f['lift'])]
+            if not f.get('referenceIssue'):
+                cols += [('Cd', f['Cd']), ('Cl', f['Cl'])]
+        table('forces_total', f['time'], cols)
+    for g in mon.get('forceGroups') or []:
+        table('forces_' + g['name'], g['time'], force_columns(g))
+    for c in mon.get('custom') or []:
+        unit = safe(c['unit'])
+        table(c['name'], c['series'][0]['time'], [('%s_%s' % (safe(q['name']) if len(c['series']) > 1 else safe(c['quantity']), unit), q['y']) for q in c['series']])
+    for key, field, name, unit in (('flows', 'massFlow', 'mass_flow', 'kg_per_s'), ('pressures', 'p', 'average_pressure', 'Pa'),
+                                   ('temperatures', 'T', 'mean_temperature', 'K'), ('heat', 'Q', 'heat_through_walls', 'W')):
+        group = mon.get(key) or {}
+        lengths = {len(g['time']) for g in group.values()}
+        if len(lengths) == 1:
+            first = next(iter(group.values()))
+            table(name, first['time'], [('%s_%s' % (safe(n), unit), g[field]) for n, g in group.items()])
+        else:
+            for n, g in group.items():
+                table('%s_%s' % (name, n), g['time'], [(unit, g[field])])
+    for patch, g in (mon.get('yPlus') or {}).items():
+        table('yPlus_' + patch, g['time'], [('min', g['min']), ('average', g['average']), ('max', g['max'])])
+    return files
 
 
 if __name__ == '__main__':

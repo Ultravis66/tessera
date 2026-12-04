@@ -500,3 +500,5 @@ body.prep #topbar, body.flow #topbar { grid-template-columns: minmax(0, 1fr) aut
 .wallStatus { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; }
 .wallStatus i { width: 10px; height: 10px; }
 #viewport.logopen #wallLegend { bottom: calc(var(--logh, 34%) + 34px); }
+/* the list of monitors in the solver setup: each one starts with its kind and a Remove button */
+#solvePanel .mon-item-head { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }

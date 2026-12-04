@@ -46,6 +46,7 @@ class ForceMonitorTest(unittest.TestCase):
         self.edit('boundaries.outlet.role', 'pressureOutlet')
         self.edit('initial.referenceSpeed', 0)
         self.edit('monitors.forcePatches', ['wall'])
+        self.edit('monitors.coefficients', True)      # the coefficients are optional: their warnings come with them
 
     def edit(self, path, value):
         self.model = setup.set_value(self.case, self.model, path, value)
