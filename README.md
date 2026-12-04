@@ -34,16 +34,18 @@ Meshes made with this build, as the GUI's Mesh tab shows them.
 
 ![A propeller's surface mesh turning in the mesh viewer](docs/images/propeller-turntable.gif)
 
-**Propeller** · The surface mesh of a four-bladed propeller on its shaft, turned in the viewer.
+The surface mesh of a four-bladed propeller on its shaft, turned in the viewer.
 
 | | |
 | --- | --- |
+| [![Propeller standing through a slice of the volume mesh](docs/images/gallery-propeller-3d-slice.png)](docs/images/gallery-propeller-3d-slice.png) | [![Surface mesh of the propeller blades and hub](docs/images/gallery-propeller-blades.png)](docs/images/gallery-propeller-blades.png) |
+| **Propeller** · The propeller through a slice of the volume mesh, cells coloured by type. | The surface mesh of the blades, hub and shaft. |
+| [![Surface mesh of the NASA Rotor 37 blades on the hub](docs/images/gallery-rotor37-blades.png)](docs/images/gallery-rotor37-blades.png) | [![Rotor 37 blades through a slice of the passage mesh](docs/images/gallery-rotor37-3d-slice.png)](docs/images/gallery-rotor37-3d-slice.png) |
+| **NASA Rotor 37** · Blades of the periodic sector standing on the hub. | The same blades through a slice of the passage mesh. |
+| [![Leading edges of the Rotor 37 blades in the blade-to-blade section](docs/images/gallery-rotor37-leading-edges.png)](docs/images/gallery-rotor37-leading-edges.png) | [![NACA 0012 wing through a slice of the volume mesh](docs/images/gallery-wing-3d-slice.png)](docs/images/gallery-wing-3d-slice.png) |
+| Wall layers round the leading edges in the blade-to-blade section. | **NACA 0012 wing** · The wing through a slice of the volume mesh, refined toward the wall. |
 | [![Wall layers wrapped round the leading edge of a NACA 0012 wing](docs/images/gallery-wing-leading-edge-layers.png)](docs/images/gallery-wing-leading-edge-layers.png) | [![Section through the NACA 0012 wing mesh](docs/images/gallery-wing-section.png)](docs/images/gallery-wing-section.png) |
-| **NACA 0012 wing** · Wall layers wrapped round the leading edge. | The same wing in section: layers along the whole chord, cut cells outside. |
-| [![Surface mesh of the NACA 0012 wing](docs/images/gallery-wing-surface.png)](docs/images/gallery-wing-surface.png) | [![Surface mesh of the propeller](docs/images/gallery-propeller-surface.png)](docs/images/gallery-propeller-surface.png) |
-| The wing's surface mesh. | The propeller's surface mesh, blades and hub. |
-| [![Blade-to-blade section of the NASA Rotor 37 passage mesh](docs/images/gallery-rotor37-blade-to-blade.png)](docs/images/gallery-rotor37-blade-to-blade.png) | [![Leading edges of the Rotor 37 blades in the blade-to-blade section](docs/images/gallery-rotor37-leading-edges.png)](docs/images/gallery-rotor37-leading-edges.png) |
-| **NASA Rotor 37** · Blade-to-blade section of the periodic passage, coloured by cell type. | Layers round the blades' leading edges in the same section. |
+| Wall layers wrapped round the leading edge. | The wing in section: layers along the whole chord. |
 
 ## Quick start
 
