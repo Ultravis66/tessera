@@ -4,22 +4,40 @@ from collections import Counter
 
 import numpy as np
 import vtk
+from scipy.spatial import cKDTree
 
 from layer_report import read_labels
 
 
-def local_faces(points, offsets, labels, low, high):
-    """Select every polygon whose bounding box intersects the bundle's bounding box."""
+def local_faces(points, offsets, labels, starts, ends, pad):
+    """Select every polygon that can touch one of the segments.
+
+    A polygon lies inside the sphere around the centre of its bounding box, a segment inside
+    the sphere around its midpoint, so a polygon is kept when the two spheres meet. The box
+    around the whole bundle is not enough of a filter: for a curved gap, such as a blade tip
+    under a casing, it holds most of the mesh.
+    """
+    starts, ends = np.asarray(starts, dtype=float), np.asarray(ends, dtype=float)
+    middles = (starts + ends)/2
+    reach = np.linalg.norm(ends - starts, axis=1).max()*(.5 + 1e-5) + np.linalg.norm(pad)
+    low = np.minimum(starts, ends).min(axis=0) - pad
+    high = np.maximum(starts, ends).max(axis=0) + pad
+    tree = cKDTree(middles)
     chunks = []
     for start in range(0, len(offsets)-1, 100000):
         stop = min(start+100000, len(offsets)-1)
         bounds = offsets[start:stop+1]
         xyz = points[labels[bounds[0]:bounds[-1]]]
         local = bounds[:-1] - bounds[0]
-        above = np.maximum.reduceat(xyz, local, axis=0) >= low
-        below = np.minimum.reduceat(xyz, local, axis=0) <= high
-        chunks.append(start + np.flatnonzero(np.all(above & below, axis=1)))
-    return np.concatenate(chunks)
+        top = np.maximum.reduceat(xyz, local, axis=0)
+        bottom = np.minimum.reduceat(xyz, local, axis=0)
+        near = np.flatnonzero(np.all((top >= low) & (bottom <= high), axis=1))
+        if not len(near):
+            continue
+        radius = np.linalg.norm(top[near] - bottom[near], axis=1)/2
+        distance, _ = tree.query((top[near] + bottom[near])/2)
+        chunks.append(start + near[distance <= radius + reach])
+    return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int64)
 
 
 def trace(search, start, end, owners, neighbours, first_patch, last_patch):
@@ -74,9 +92,8 @@ def measure_cells(poly_mesh, points, offsets, labels, starts, ends, areas, patch
     neighbours = read_labels(poly_mesh/'neighbour')
     if len(neighbours) and neighbours[-1] < 0:
         neighbours = neighbours[:np.flatnonzero(neighbours < 0)[0]]
-    endpoints = np.vstack([starts, ends])
     pad = np.max(np.abs(np.asarray(ends)-starts),axis=0)*2e-6 + np.finfo(float).eps
-    faces = local_faces(points, offsets, labels, endpoints.min(axis=0)-pad, endpoints.max(axis=0)+pad)
+    faces = local_faces(points, offsets, labels, starts, ends, pad)
     sizes = offsets[faces+1]-offsets[faces]
     bounds = np.r_[0, np.cumsum(sizes)]
     # Pack the selected polygons without retaining the full volume as a VTK dataset.
