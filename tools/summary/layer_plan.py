@@ -272,6 +272,33 @@ def plan_patch(req, size, mesher='cartesianMesh'):
     return out
 
 
+def periodic_passage_warning(md, patches, res, mesher='cartesianMesh'):
+    """Layers that are split from one sheet of cells (Legacy enhanced, Constraint planner) on a passage with
+    periodic sides and no patch roles: measured on the Rotor 37 sector with its tip gap, 2026-12-03."""
+    if mesher != 'cartesianMesh' or res['method'] not in ('legacyEnhanced', 'constraintPlanner') or not res['patches']:
+        return None
+    bl = md.get('boundaryLayers') if isinstance(md.get('boundaryLayers'), dict) else {}
+    roles = bl.get('patchRoles') if isinstance(bl.get('patchRoles'), dict) else {}
+    if roles.get('periodic'):
+        return None
+    sides = sorted(name for name, p in patches.items()
+                   if p.get('type') != 'wall' and name not in res['patches'] and re.search('period|cyclic', name, re.I))
+    if len(sides) < 2:
+        return None
+    method = 'Constraint planner' if res['method'] == 'constraintPlanner' else 'Legacy enhanced'
+    cut = md.get('cutCell') if isinstance(md.get('cutCell'), dict) else {}
+    if str(cut.get('enabled', 'false')).lower() in ('true', 'yes', 'on', '1'):
+        effect = ('With cut cells %s layers are slow there and leave faces near 89 degrees non-orthogonality '
+                  '(Rotor 37: 8 to 15 minutes, and the Constraint planner fails the mesh check with or without the passage settings).' % method)
+    else:
+        effect = ('%s layers fail where the layered walls meet such sides unless boundaryLayers/patchRoles and the '
+                  'Rotor 37 passage settings are given (Rotor 37: the mesh check fails after 12 minutes).' % method)
+    return ('This looks like a passage with periodic sides (%s). %s Offset layers with cut cells and '
+            '"exact flat boundaries" meshes it in a few minutes and keeps a tip gap. The Rotor 37 passage settings '
+            '(Guide: "A rotor or stator passage with periodic sides") are for a passage without a tip gap: with one, '
+            'the snapped mesh passes the mesh check but loses most of the blade tip.' % (', '.join(sides), effect))
+
+
 def plan(md, patches, bounds=None, mesher='cartesianMesh'):
     """patches: {name: {'size': wall cell size, 'type': 'wall' | 'patch' | ...}}; bounds: [[lo], [hi]]."""
     glob, per, excluded = request(md)
@@ -320,6 +347,9 @@ def plan(md, patches, bounds=None, mesher='cartesianMesh'):
                     'Offset layers needs the same growth ratio on every layered patch, and the mesher stops at once without it. '
                     'Asked now: %s. Give them all the same ratio, or set a total thickness: the mesher then finds one ratio for all.'
                     % say(ratios, 'ratio %.4g')})
+    passage = periodic_passage_warning(md, patches, res, mesher)
+    if passage:
+        res['warnings'].append({'patch': None, 'message': passage})
     for name, one in res['patches'].items():
         for w in one['warnings']:
             res['warnings'].append({'patch': name, 'message': w})

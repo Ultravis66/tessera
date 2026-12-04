@@ -110,6 +110,25 @@ class TargetPlan(unittest.TestCase):
         md['boundaryLayers']['patchBoundaryLayers'] = {'hub': {'nLayers': 3}}
         self.assertFalse(any('same' in w['message'] for w in plan(md, walls)['warnings']))
 
+    def test_sheet_layers_on_a_periodic_passage_are_warned_about(self):
+        # Legacy enhanced and the Constraint planner fail on a passage with periodic sides without the patch roles
+        patches = {name: {'size': .0005, 'type': 'wall'} for name in ('blade_1', 'hub')}
+        patches.update({name: {'size': .002, 'type': 'patch'} for name in ('periodic_1', 'periodic_2', 'inlet')})
+        md = self.settings(boundaryLayerArchitecture='constraintPlanner', nLayers=0, patchBoundaryLayers={'hub': {'nLayers': 5}, 'blade_1': {'nLayers': 5}})
+        general = lambda: [w['message'] for w in plan(md, patches)['warnings'] if w['patch'] is None]
+        self.assertTrue(any('periodic sides (periodic_1, periodic_2)' in m and 'Offset layers' in m and 'fail where' in m for m in general()), general())
+        md['cutCell'] = {'enabled': True}
+        self.assertTrue(any('periodic sides' in m and 'With cut cells' in m for m in general()), general())
+        md['boundaryLayers']['patchRoles'] = {'periodic': ['periodic_1', 'periodic_2']}     # the roles are given
+        self.assertFalse(any('periodic sides' in m for m in general()), general())
+        del md['boundaryLayers']['patchRoles']
+        md['boundaryLayers']['boundaryLayerArchitecture'] = 'offsetLayers'                   # not a sheet method
+        md['boundaryLayers']['maxFirstLayerThickness'] = 5e-5
+        self.assertFalse(any('periodic sides' in m for m in general()), general())
+        md['boundaryLayers']['boundaryLayerArchitecture'] = 'legacyEnhanced'
+        del patches['periodic_2']                                                            # one such patch is no pair
+        self.assertFalse(any('periodic sides' in m for m in general()), general())
+
 
 if __name__ == '__main__':
     unittest.main()

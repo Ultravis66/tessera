@@ -210,8 +210,10 @@ What it needs (clean geometry):
 * Wall cells no larger than about the layer thickness. Where they are more than 1.5 times
   larger the log warns; thin parts and sharp edges are then not followed and the mesh can
   fail (propeller at 4x cell size).
-* `maxFirstLayerThickness` for every layered patch, and the same `nLayers` and
-  `thicknessRatio` on all of them.
+* The same `nLayers` on every layered patch. An entry whose name is a pattern
+  (`"blade_.*"`) also sets every patch it matches: a `blade_tip` is one of them.
+  Without `targetLayerThickness`: `maxFirstLayerThickness` for every layered patch and
+  the same `thicknessRatio` on all of them.
 * Offset layers always uses cut cells, including with `cutCell/enabled false` or no
   `cutCell` block. Other cut-cell settings can still tune the cut. Keep the quality loop on.
 

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Offset layers accept `targetLayerThickness`: the stack of `nLayers` is built that
+  thick. With a first cell height the growth ratio is found; all layered patches
+  share the largest such ratio. See [Offset layers](docs/MESHDICT.md#offset-layers).
+
+- GUI, Setup, Boundary layers: a wall that takes its layers from a pattern entry
+  such as `"blade_.*"` is shown as ticked, names the entry, and follows "Number of
+  layers". Walls with another number of layers are listed with a button that gives
+  all the same number. The layer preview warns when Legacy enhanced or Constraint
+  planner is chosen on a passage with periodic sides and no patch roles.
+
+- The gap cell count (`gap_clearance.py --cells`) selects only the faces near the
+  gap lines: 0.75 GB instead of 8.7 GB on a 1.3 million cell rotor mesh, same result.
+
 - Set `cutCell/maxWallRepairDistance` in metres to limit how far wall faces
   exposed by cut-cell repair may sit from the source wall. Zero keeps the
   existing behaviour. Large merge searches under this limit share the OpenMP

@@ -937,17 +937,20 @@
       help: 'Builds the layers from a cut-cell mesh - the cells are cut where the distance
         to a layered wall equals the layer thickness, and every cut face is extruded back
         to the wall and split. This method always uses cut cells, including when cutCell/enabled
-        is false or omitted. Its nominal stack is the sum of the geometric series starting
-        at maxFirstLayerThickness. Edge taper and repair can shorten the local stack and the
-        first cell. On smooth walls its layer lines follow the wall normal and nearly the
-        whole wall carries every layer (97 percent on the full-size propeller). It needs clean
-        geometry - smooth, closed walls that stand alone in the flow (an aircraft or other
-        vehicle body, a propeller, a hull) with wall cells no larger than about the layer
-        thickness. maxFirstLayerThickness must be given for every layered patch, with the
-        same nLayers and thicknessRatio on all of them. It does not yet work where two layered
-        walls meet in a concave corner (a blade on a hub when both carry layers), where a
-        layered wall crosses an inlet, outlet or periodic plane, or in gaps narrower than
-        two layer thicknesses - Rotor37 fails; use Legacy enhanced or Constraint planner there.
+        is false or omitted. Its nominal stack is targetLayerThickness when one is given,
+        else the sum of the geometric series starting at maxFirstLayerThickness. Edge taper
+        and repair can shorten the local stack and the first cell. On smooth walls its layer
+        lines follow the wall normal and nearly the whole wall carries every layer (97 percent
+        on the full-size propeller). It needs wall cells no larger than about the layer thickness,
+        and the same nLayers on every layered patch - an entry whose name is a pattern, such
+        as "blade_.*", also sets every patch it matches. Without a targetLayerThickness it
+        also needs maxFirstLayerThickness on every layered patch and the same thicknessRatio
+        on all of them. Concave corners between layered walls (a blade on a hub), walls that
+        cross an inlet, outlet or periodic plane, and gaps narrower than two stacks thin the
+        layers locally. The Rotor37 periodic passage with its tip gap meshes with this method
+        and cutCell/exactFlatBoundaries (5 layers; 14 layers with a total thickness of 1 mm);
+        a stack several times thicker than the wall cells and the gap (6 mm there) does not
+        finish.
 
         '
   tier: basic
