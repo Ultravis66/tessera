@@ -7,7 +7,8 @@ prepares the geometry, runs the mesher, sets up and runs the OpenFOAM simulation
 and shows the results. Everything builds and runs inside the repository folder: nothing is
 installed into OpenFOAM, and no root rights are needed.
 
-Private development build for Tessera 2.0.0. Changes are recorded in the [changelog](CHANGELOG.md).
+This is Tessera 2.0.0, the first release under this name (it continues cfMesh-OpenFOAM13 1.0.0).
+Changes are recorded in the [changelog](CHANGELOG.md). If you use it, please [cite it](#how-to-cite).
 Licence GPL-3.0 ([COPYING](COPYING)); origins and credits below and in [NOTICE](NOTICE).
 
 [![Rotor 37 relative Mach number at three blade spans, at 110 kPa back pressure](docs/images/rotor37-relative-mach.png)](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera)
@@ -243,6 +244,29 @@ From the guide, which has the measurements behind each.
   files of the NASA Glenn NPARC Alliance Validation Archive (`SOURCES.txt` there).
 * **Tools used:** much of the code added since the port was written with the AI coding tools
   **Claude Code** (Anthropic) and **Codex** (OpenAI), directed, reviewed and tested by the author.
+
+## How to cite
+
+If Tessera helps your work, please cite it, and cfMesh, which it is built on. GitHub's "Cite this
+repository" button (from [CITATION.cff](CITATION.cff)) gives the entry in other formats.
+
+```bibtex
+@software{stolk_tessera_2026,
+  author  = {Stolk, Mitchell},
+  title   = {Tessera: a cartesian mesher, {GUI} and solver setup tools for {OpenFOAM}},
+  year    = {2026},
+  version = {2.0.0},
+  url     = {https://github.com/Ultravis66/tessera}
+}
+
+@manual{juretic_cfmesh_2015,
+  author       = {Juretić, Franjo},
+  title        = {{cfMesh} User Guide},
+  organization = {Creative Fields, Ltd.},
+  address      = {Zagreb},
+  year         = {2015}
+}
+```
 
 ## Licence
 

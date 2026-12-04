@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use Tessera in your work, please cite it as below, together with cfMesh, which it is built on."
+title: "Tessera: a cartesian mesher, GUI and solver setup tools for OpenFOAM"
+type: software
+authors:
+  - family-names: Stolk
+    given-names: Mitchell
+version: 2.0.0
+date-released: "2026-12-04"
+license: GPL-3.0-or-later
+repository-code: "https://github.com/Ultravis66/tessera"
+url: "https://github.com/Ultravis66/tessera"
+keywords:
+  - mesh generation
+  - computational fluid dynamics
+  - OpenFOAM
+  - cfMesh
+  - turbomachinery
+references:
+  - type: manual
+    title: "cfMesh User Guide"
+    authors:
+      - family-names: Juretić
+        given-names: Franjo
+    publisher:
+      name: "Creative Fields, Ltd."
+      city: Zagreb
+    year: 2015
