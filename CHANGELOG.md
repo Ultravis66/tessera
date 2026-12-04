@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Simulation tab, "Accurate" accuracy: the velocity is now solved with the LUST scheme
+  (`bounded Gauss LUST limited`) in place of linearUpwind. On a cut-cell mesh linearUpwind
+  made total-pressure loss outside the boundary layer where the cell size steps; on a NACA
+  0012 section at 10 degrees the drag fell from 0.0183 to 0.0140 (measured 0.0117), and
+  with more cells outside the layers round the leading edge to 0.0122. On a body-fitted grid
+  the two schemes give the same drag. "Balanced", the default, is unchanged. The guide's
+  solver section says how to set up a drag calculation and where it stops being reliable
+  (near and after stall).
 - Simulation tab, monitors: the force (Fx, Fy, Fz) and moment (Mx, My, Mz) on the chosen
   walls are plotted in newtons, with a moment chart; drag, lift and their coefficients are
   now optional (a setup that already monitored forces keeps them). **Add a monitor** adds

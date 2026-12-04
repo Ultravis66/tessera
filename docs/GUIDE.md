@@ -251,6 +251,27 @@ keep the polyhedral cells as they are.
 
 ## Solver setup: things that matter for the answer
 
+- **Drag on a cut-cell or snapped mesh: choose "Accurate" and refine outside the layers
+  round the leading edge.** Measured on a NACA 0012 section at 10 degrees (drag 0.0117 in
+  the wind tunnel): the default "Balanced" accuracy gave 0.0183, 57 % too high, all of it
+  pressure drag. The loss is made outside the boundary layer round the nose, where the
+  coarse cells meet the layer stack under the suction peak. Three steps remove most of it,
+  in order of benefit for cost:
+  1. *Accuracy "Accurate"* (Simulation tab, Numerics). It solves the velocity with the LUST
+     scheme. No more cells, 1.3 to 2 times the iterations; drag 0.0140.
+  2. *`refinementThickness` of 0.05 to 0.1 chord on the wing's patches*, which keeps the wall
+     cell size out to that distance (12 to 29 % more cells); with step 1, drag 0.0128.
+  3. *A refinement box of 0.2 chord round the leading edge* at the nose cell size; with steps
+     1 and 2, drag 0.0122 (+4 %). On a 3D wing this is the expensive step, because the box
+     refines along the span too.
+
+  Layers resolved to y+ 1, trailing-edge and wake boxes and finer wall cells changed the
+  drag by 1 % or less. Lift was within 2 % with any of these. **Limits:** near stall the
+  drag stays too high (+28 % at 15 degrees, about half of it the SST model itself), and
+  the stall angle and the forces after stall are not predicted reliably by a steady run:
+  they need an unsteady run and probably a transition or scale-resolving model. A wing
+  with free tips cannot be judged against section data: most of its drag is induced drag.
+  [The study](https://github.com/Ultravis66/tessera-validation/tree/main/naca0012/drag_study).
 - **Velocity inlet "normal to the face".** If the inlet is flat but a few of its faces are
   tilted, the setup now uses one direction for the whole inlet. Before, those faces blew
   sideways.

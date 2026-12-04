@@ -2605,7 +2605,11 @@ def fv_schemes(ctx):
         scalar = b + 'Gauss upwind'
         energy = b + 'Gauss upwind'
     elif acc == 'accurate':
-        mom = (b + 'Gauss LUST grad(U)') if les else (b + 'Gauss linearUpwind limited')
+        # LUST (three quarters central, one quarter linearUpwind) for the velocity: on a cut-cell mesh linearUpwind
+        # with the cell-limited gradient makes total-pressure loss outside the boundary layer where the cell size
+        # steps (NACA 0012 at 10 degrees: drag 0.0183 with linearUpwind, 0.0140 with LUST, measured 0.0117); on a
+        # body-fitted grid the two give the same drag. It takes 1.3 to 2 times the iterations.
+        mom = (b + 'Gauss LUST grad(U)') if les else (b + 'Gauss LUST limited')
         scalar = b + 'Gauss limitedLinear 1'
         energy = b + 'Gauss linearUpwind limited'
     else:
@@ -4188,7 +4192,7 @@ def form(case, model):
 
     q, tail, ncorr, why = ctx.non_orth(why=True)
     numerics = [
-        _field('numerics.accuracy', 'Accuracy', 'choice', nm['accuracy'], options=[['robust', 'Robust (first order)'], ['balanced', 'Balanced (second-order flow, first-order turbulence)'], ['accurate', 'Accurate (second order throughout)']],
+        _field('numerics.accuracy', 'Accuracy', 'choice', nm['accuracy'], options=[['robust', 'Robust (first order)'], ['balanced', 'Balanced (second-order flow, first-order turbulence)'], ['accurate', 'Accurate (second order throughout, low-dissipation velocity scheme: best for drag)']],
                help='Start a hard case on Robust, then switch to Balanced and continue the run.'),
     ]
     if ctx.density_based:
