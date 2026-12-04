@@ -28,6 +28,23 @@ Click a screenshot to read the controls at full size.
 | [![Solver setup with residuals, continuity and wall forces](docs/images/solver.png)](docs/images/solver.png) | [![Elbow solution in the results viewer](docs/images/results.png)](docs/images/results.png) |
 | Follow equation residuals, mass balance and wall forces during a solve. | Choose a saved time and inspect a field on the mesh. |
 
+## Gallery
+
+Meshes made with this build, as the GUI's Mesh tab shows them.
+
+![A propeller's surface mesh turning in the mesh viewer](docs/images/propeller-turntable.gif)
+
+**Propeller** · The surface mesh of a four-bladed propeller on its shaft, turned in the viewer.
+
+| | |
+| --- | --- |
+| [![Wall layers wrapped round the leading edge of a NACA 0012 wing](docs/images/gallery-wing-leading-edge-layers.png)](docs/images/gallery-wing-leading-edge-layers.png) | [![Section through the NACA 0012 wing mesh](docs/images/gallery-wing-section.png)](docs/images/gallery-wing-section.png) |
+| **NACA 0012 wing** · Wall layers wrapped round the leading edge. | The same wing in section: layers along the whole chord, cut cells outside. |
+| [![Surface mesh of the NACA 0012 wing](docs/images/gallery-wing-surface.png)](docs/images/gallery-wing-surface.png) | [![Surface mesh of the propeller](docs/images/gallery-propeller-surface.png)](docs/images/gallery-propeller-surface.png) |
+| The wing's surface mesh. | The propeller's surface mesh, blades and hub. |
+| [![Blade-to-blade section of the NASA Rotor 37 passage mesh](docs/images/gallery-rotor37-blade-to-blade.png)](docs/images/gallery-rotor37-blade-to-blade.png) | [![Leading edges of the Rotor 37 blades in the blade-to-blade section](docs/images/gallery-rotor37-leading-edges.png)](docs/images/gallery-rotor37-leading-edges.png) |
+| **NASA Rotor 37** · Blade-to-blade section of the periodic passage, coloured by cell type. | Layers round the blades' leading edges in the same section. |
+
 ## Quick start
 
 Requirements: Ubuntu (tested on 22.04) with OpenFOAM Foundation 14 or 13 installed from the
