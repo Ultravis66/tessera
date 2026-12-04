@@ -721,6 +721,48 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                     Info << "; " << nOver << " faces already have more than "
                          << e.cells << " cells across";
                 Info << endl;
+
+                // How much of the gap's wall is in the mesh at all. A snapped
+                // mesh with too few cells across a gap closes it: the wall's
+                // faces are gone, the mesh passes checkMesh, and the count
+                // above only speaks of the faces that are left (Rotor 37,
+                // 3 cells asked across the tip gap: 1292 of 1338 faces cross
+                // it, of a blade tip that has lost 90 % of its area).
+                {
+                    const triSurf& surf = octreePtr_->surface();
+                    const pointField& sp = surf.points();
+                    auto isSide = [&](const word& patch) -> bool
+                    {
+                        if( patch == e.from ) return true;
+                        const std::string::size_type us = patch.rfind('_');
+                        return us != std::string::npos && us + 1 < patch.size()
+                            && patch.find_first_not_of("0123456789", us + 1) == std::string::npos
+                            && us == e.from.size() && patch.compare(0, us, e.from) == 0;
+                    };
+                    scalar onSurface = 0;
+                    forAll(surf, triI)
+                    {
+                        const label r = surf[triI].region();
+                        if( r < 0 || g[triI] >= limit || !isSide(surf.patches()[r].name()) )
+                            continue;
+                        onSurface += 0.5*mag
+                        (
+                            (sp[surf[triI][1]] - sp[surf[triI][0]])
+                          ^ (sp[surf[triI][2]] - sp[surf[triI][0]])
+                        );
+                    }
+                    scalar inMesh = 0;
+                    forAll(across, i)
+                        if( across[i] >= 0 )
+                            inMesh += mesh_.faces()[start + i].mag(mesh_.points());
+                    if( onSurface > VSMALL && inMesh < 0.5*onSurface )
+                        Info << "gapFill " << e.name << ": WARNING: the mesh has "
+                             << 100*inMesh/onSurface << " % of the area of " << e.from
+                             << " that faces the gap (" << inMesh << " of " << onSurface
+                             << "): the gap is closed over the rest, which checkMesh does not"
+                             << " see. Ask for more cells across the gap (cellsAcrossGap 6"
+                             << " or more), or use cut cells, which follow a gap with 3." << endl;
+                }
             }
             if( caps.size() )
                 refLayers.setQualityMaxLayersAtFaces(caps);

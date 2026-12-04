@@ -26,7 +26,7 @@ License
     Used by the quality loop (executables/cartesianMesh, meshQuality in
     meshDict) and by the boundary-layer step:
 
-      measures      domainSummary, surfaceGapSize, distanceToOpenSeam,
+      measures      domainSummary, surfaceGapSize, distanceToOpenSeam, octreeCellSizeAt,
                     hardErrorCount, cellIsOpen, maxSkewness, faceTetFailures,
                     skewSites
       layers        generateBoundaryLayersSafely, layeredPatches,
@@ -88,6 +88,21 @@ scalar cartesianMeshGenerator::distanceToOpenSeam(const point& p) const
         d = Foam::min(d, mag(p - (a + t*ab)));
     }
     return d;
+}
+
+
+scalar cartesianMeshGenerator::octreeCellSizeAt(const point& p) const
+{
+    // (with anisotropic sources the octree is made anew in other coordinates)
+    if( !octreePtr_ || meshDict_.found("anisotropicSources") )
+        return 0;
+    const boundBox& rootBox = octreePtr_->rootBox();
+    if( !rootBox.contains(p) )
+        return 0;
+    const label leaf = octreePtr_->findLeafContainingVertex(p);
+    if( leaf < 0 || leaf >= octreePtr_->numberOfLeaves() )
+        return 0;
+    return octreePtr_->returnLeaf(leaf).size(rootBox);
 }
 
 

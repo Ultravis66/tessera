@@ -274,7 +274,8 @@ def plan_patch(req, size, mesher='cartesianMesh'):
 
 def periodic_passage_warning(md, patches, res, mesher='cartesianMesh'):
     """Layers that are split from one sheet of cells (Legacy enhanced, Constraint planner) on a passage with
-    periodic sides and no patch roles: measured on the Rotor 37 sector with its tip gap, 2026-12-03."""
+    periodic sides and no patch roles: measured on the Rotor 37 sector with its tip gap, 2026-12-03 (with the
+    open-seam and quality-loop fixes of that day)."""
     if mesher != 'cartesianMesh' or res['method'] not in ('legacyEnhanced', 'constraintPlanner') or not res['patches']:
         return None
     bl = md.get('boundaryLayers') if isinstance(md.get('boundaryLayers'), dict) else {}
@@ -288,15 +289,36 @@ def periodic_passage_warning(md, patches, res, mesher='cartesianMesh'):
     method = 'Constraint planner' if res['method'] == 'constraintPlanner' else 'Legacy enhanced'
     cut = md.get('cutCell') if isinstance(md.get('cutCell'), dict) else {}
     if str(cut.get('enabled', 'false')).lower() in ('true', 'yes', 'on', '1'):
-        effect = ('With cut cells %s layers are slow there and leave faces near 89 degrees non-orthogonality '
-                  '(Rotor 37: 8 to 15 minutes, and the Constraint planner fails the mesh check with or without the passage settings).' % method)
+        effect = ('With cut cells %s layers pass the mesh check on Rotor 37 (the Constraint planner in one quality pass of '
+                  '5 minutes, Legacy enhanced in two), but the stack reaches 0.2 to 0.3 mm of the 1 mm asked on blades and '
+                  'casing, and a trailing edge thinner than the cells comes out in pieces unless "cut thin parts" and '
+                  '"recover sharp edges" are on.' % method)
+        tail = ''
     else:
         effect = ('%s layers fail where the layered walls meet such sides unless boundaryLayers/patchRoles and the '
                   'Rotor 37 passage settings are given (Rotor 37: the mesh check fails after 12 minutes).' % method)
+        tail = (' With the passage settings (Guide: "A rotor or stator passage with periodic sides") the snapped mesh also needs '
+                '5 or more cells asked across a tip gap (gapFill/cellsAcrossGap; 6 is the default): with 3 or 4 it passes the '
+                'mesh check on Rotor 37 with most of the blade tip missing.')
     return ('This looks like a passage with periodic sides (%s). %s Offset layers with cut cells and '
-            '"exact flat boundaries" meshes it in a few minutes and keeps a tip gap. The Rotor 37 passage settings '
-            '(Guide: "A rotor or stator passage with periodic sides") are for a passage without a tip gap: with one, '
-            'the snapped mesh passes the mesh check but loses most of the blade tip.' % (', '.join(sides), effect))
+            '"exact flat boundaries" meshes it in a few minutes, with the whole stack, and keeps a tip gap.%s' % (', '.join(sides), effect, tail))
+
+
+def narrow_gap_warning(md, mesher='cartesianMesh'):
+    """gapFill with few cells across on a snapped mesh: the gap can close (Rotor 37 sector, 2026-12-03: blade tip
+    lost with 3 and 4 cells asked across the 0.36 mm tip gap, kept with 5 and 6; a flat gap between a block and a
+    lid kept its faces with 3)."""
+    gaps = md.get('gapFill') if isinstance(md.get('gapFill'), dict) else {}
+    cut = md.get('cutCell') if isinstance(md.get('cutCell'), dict) else {}
+    if mesher != 'cartesianMesh' or str(cut.get('enabled', 'false')).lower() in ('true', 'yes', 'on', '1'):
+        return None
+    few = sorted('%s (%d)' % (name, int(_num(g.get('cellsAcrossGap')) or 6)) for name, g in gaps.items()
+                 if isinstance(g, dict) and (_num(g.get('cellsAcrossGap')) or 6) < 5)
+    if not few:
+        return None
+    return ('gapFill asks for under 5 cells across a gap: %s. A snapped mesh can close a narrow gap with so few (Rotor 37: with 3 '
+            'and 4 the mesh passed the mesh check with most of the blade tip missing, with 5 and 6 it kept the tip). The log '
+            'says "the gap is closed" when that happens. Ask for 6, or use cut cells, which follow a gap with 3.' % ', '.join(few))
 
 
 def plan(md, patches, bounds=None, mesher='cartesianMesh'):
@@ -350,6 +372,9 @@ def plan(md, patches, bounds=None, mesher='cartesianMesh'):
     passage = periodic_passage_warning(md, patches, res, mesher)
     if passage:
         res['warnings'].append({'patch': None, 'message': passage})
+    gap = narrow_gap_warning(md, mesher)
+    if gap:
+        res['warnings'].append({'patch': None, 'message': gap})
     for name, one in res['patches'].items():
         for w in one['warnings']:
             res['warnings'].append({'patch': name, 'message': w})

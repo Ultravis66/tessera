@@ -129,6 +129,21 @@ class TargetPlan(unittest.TestCase):
         del patches['periodic_2']                                                            # one such patch is no pair
         self.assertFalse(any('periodic sides' in m for m in general()), general())
 
+    def test_few_cells_across_a_gap_on_a_snapped_mesh_are_warned_about(self):
+        # Rotor 37: 3 and 4 cells asked across the tip gap lost the blade tip on the snapped mesh, 5 and 6 kept it
+        patches = {name: {'size': .0005, 'type': 'wall'} for name in ('blade_tip', 'shroud')}
+        md = self.settings(boundaryLayerArchitecture='constraintPlanner', nLayers=0, patchBoundaryLayers={'shroud': {'nLayers': 5}})
+        md['gapFill'] = {'tipGap': {'patches': ['blade_tip', 'shroud'], 'cellsAcrossGap': 3}}
+        general = lambda: [w['message'] for w in plan(md, patches)['warnings'] if w['patch'] is None]
+        self.assertTrue(any('under 5 cells across a gap: tipGap (3)' in m for m in general()), general())
+        md['gapFill']['tipGap']['cellsAcrossGap'] = 5
+        self.assertFalse(any('cells across a gap' in m for m in general()), general())
+        del md['gapFill']['tipGap']['cellsAcrossGap']                     # the default is 6
+        self.assertFalse(any('cells across a gap' in m for m in general()), general())
+        md['gapFill']['tipGap']['cellsAcrossGap'] = 3
+        md['cutCell'] = {'enabled': True}                                 # cut cells follow a gap with 3
+        self.assertFalse(any('cells across a gap' in m for m in general()), general())
+
 
 if __name__ == '__main__':
     unittest.main()

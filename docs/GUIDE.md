@@ -94,14 +94,23 @@ sizes only. It uses the method **Constraint planner**, with `patchRoles` naming 
 shroud, periodic and inlet/outlet patches so that layers end properly where walls meet and at
 the periodic planes. That file carries many experimental switches that were tuned together;
 changing them one at a time is not recommended.
-That recipe is for a passage **without a tip gap**. On the Rotor 37 sector with its 0.36 mm tip
-gap the same settings pass `checkMesh` (1.42 million cells, 14 layers), but the boundary audit shows
-90 % of the blade-tip surface missing from the mesh. Without `patchRoles` the two sheet methods
-(Legacy enhanced, Constraint planner) fail the mesh check on a periodic passage outright. **With a
-tip gap** use cut cells with `exactFlatBoundaries` and **Offset layers** (the solved Rotor 37
-validation mesh below; with `targetLayerThickness` also 14 layers in a 1 mm stack, 30 to 34 cells
-across the gap). The layer preview warns when a sheet method is chosen on a case with periodic
-sides and no patch roles.
+That recipe was made for a passage **without a tip gap**. On the Rotor 37 sector with its 0.36 mm
+tip gap it also works when the gap gets enough cells: with `gapFill` asking for 5 or 6 cells across
+(6 is the default) the mesh passes `checkMesh` and keeps the blade tip (2.2 to 2.3 million cells,
+14 layers, stack 0.13 to 0.6 mm of the 1 mm asked; the thin leading and trailing edge strips lose
+a tenth of their area to rounding). With 3 or 4 it passes `checkMesh` too (1.42 million cells), but
+90 % of the blade-tip surface is missing from the mesh; the log now says so ("the gap is closed").
+Without `patchRoles` the two sheet methods (Legacy enhanced, Constraint planner) fail the mesh
+check on a snapped periodic passage outright. **With a tip gap** the first choice stays cut cells
+with `exactFlatBoundaries` and **Offset layers** (the solved Rotor 37 validation mesh below; with
+`targetLayerThickness` also 14 layers in a 1 mm stack, 30 to 34 cells across the gap). Cut cells
+with the Constraint planner or Legacy enhanced pass the mesh check on it as well (one and two
+quality passes, 5 and 16 minutes), with a stack of 0.2 to 0.3 mm on blades and casing and a
+trailing edge that comes out in pieces where it is thinner than the cells. With `cutThinParts`
+and `recoverSharpEdges` on, the trailing edge stays whole and the wall area is within 0.5 % on
+every patch (Constraint planner: three passes, 18 minutes). The layer preview warns
+when a sheet method is chosen on a case with periodic sides and no patch roles, and when a snapped
+case asks for under 5 cells across a gap.
 
 **A truly 2D case:** the 2D mesher (`cartesian2DMesh`) with the outline as a ribbon. One cell
 thick, no side planes to keep flat, and far fewer cells than a slab. In the GUI choose **2D

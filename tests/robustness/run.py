@@ -15,6 +15,8 @@ the mesher's paths:
     cut_layers      cut cells with 5 offset layers on the body
     cut_tri         cut cells with cutThinParts and recoverSharpEdges (not in the default set)
     cut_tri_layers  the same with 5 offset layers
+    cut_planner_layers  cut cells with 3 sheet layers by the constraint planner (not in the default set)
+    cut_legacy_layers   cut cells with 3 sheet layers by legacy enhanced (not in the default set)
 
 The result of a run is its STATUS line (tests/tools/run_mesher.sh), the cell count, the time,
 and how far the meshed volume is from the exact fluid volume where cases.py knows it: checkMesh
@@ -87,6 +89,10 @@ def mesh_dict(case, path):
                  '        body { nLayers 5; thicknessRatio 1.2; maxFirstLayerThickness %g; }\n    }\n}\n' % (0.1 * hb))
     if path == 'snapped_layers':
         text += 'boundaryLayers\n{\n    patchBoundaryLayers\n    {\n        body { nLayers 3; thicknessRatio 1.2; }\n    }\n}\n'
+    if path in ('cut_planner_layers', 'cut_legacy_layers'):
+        text += ('boundaryLayers\n{\n    boundaryLayerArchitecture %s;\n    patchBoundaryLayers\n    {\n'
+                 '        body { nLayers 3; thicknessRatio 1.2; }\n    }\n}\n'
+                 % ('constraintPlanner' if path == 'cut_planner_layers' else 'legacyEnhanced'))
     return text, h, hb
 
 

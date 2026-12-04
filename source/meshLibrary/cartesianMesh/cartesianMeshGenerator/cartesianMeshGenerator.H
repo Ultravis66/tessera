@@ -332,6 +332,11 @@ public:
         //- surface (GREAT for a closed surface)
         scalar distanceToOpenSeam(const point&) const;
 
+        //- Size of the octree cell a point lies in: the size of the cells the
+        //- mesh was made from there, whatever layers or cuts made of them
+        //- (0 where it is not known)
+        scalar octreeCellSizeAt(const point&) const;
+
         //- Move interior points around faces above the given skewness
         //- (skewnessSmoother). Undone if any validity measure worsens.
         //- Returns the number of points moved.

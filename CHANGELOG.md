@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Cut cells: a grid point whose nearest surface point lies on an open seam (an edge
+  that one triangle uses, where two patches meet without sharing their points) takes
+  its side from the winding number of the whole surface. It used to go by the seam
+  triangle's own normal, which does not tell the sides apart there. On Rotor 37 a
+  grid point inside the blade root counted as flow: the cut left a pocket of cells
+  inside the blade, sheet layers grew into it and the mesh check failed there.
+  Rotor 37 with cut cells and the Constraint planner now passes in one quality pass
+  (5 minutes; before: failed after two, 13 minutes), with Legacy enhanced in two.
+  See [Cut cells](docs/MESHDICT.md#cut-cells-experimental).
+
+- Quality loop: a last resort before it gives up. When no face above the target can be
+  refined at its own size, a face that checkMesh rejects (a validity error, or
+  skewness above 4) and that is much smaller than the cells around it (a piece of a
+  layer stack or of a cut cell) is refined at the size of the octree cell it lies in. The loop sizes a refinement by the face's own
+  longest edge; where half of that was under the smallest allowed cell for every
+  face, it stopped with "remaining faces are at the minimum refinement cell size" and
+  kept a failing mesh at cells it could still refine (Rotor 37, cut cells with Legacy
+  enhanced: 5 validity errors at the trailing edge; passes on the second pass now).
+  A pass in which the loop can refine anything goes as before, and so does a mesh
+  that checkMesh accepts. See [the quality loop](docs/MESHDICT.md).
+
+- Gap fill on a snapped mesh: the log warns when the gap came out closed ("gapFill
+  ...: WARNING: the mesh has ... % of the area of ... that faces the gap"). With 3 or
+  4 cells asked across the Rotor 37 tip gap the snapped mesh passed `checkMesh` with
+  90 % of the blade tip missing, and nothing said so; with 5 or 6 it keeps the tip.
+  The layer preview warns when a snapped case asks for under 5 cells across a gap.
+  See [Gap fill](docs/MESHDICT.md#gap-fill-a-set-number-of-cells-across-a-narrow-gap).
+
 - Offset layers accept `targetLayerThickness`: the stack of `nLayers` is built that
   thick. With a first cell height the growth ratio is found; all layered patches
   share the largest such ratio. See [Offset layers](docs/MESHDICT.md#offset-layers).

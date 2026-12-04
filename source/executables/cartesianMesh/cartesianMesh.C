@@ -523,7 +523,43 @@ static int generateMesh(Time& runTime)
 
         std::vector<cartesianMeshGenerator::skewSite> refineAt(sites);
         refineAt.insert(refineAt.end(), pq.errorSites.begin(), pq.errorSites.end());
-        if( !addRefinementSpheres(refineAt, settings, *generator, pass, refinements) )
+
+        label nSpheres = addRefinementSpheres(refineAt, settings, *generator, pass, refinements);
+
+        // The last resort before giving up. A site's size is the longest edge
+        // of its face, which stands for the size of the cells there. It does
+        // not where the face is a small piece of a layer stack or of a cut
+        // cell: half of an edge of a few micrometres is under the smallest
+        // size the loop may ask for, and where that held for every site the
+        // loop stopped with "remaining faces are at the minimum refinement
+        // cell size" at cells sixteen times that size, keeping a mesh that
+        // checkMesh rejects. When no site can be refined at its own size, a
+        // face that checkMesh rejects (a validity error, or skewness above 4)
+        // and that is under half the octree cell it lies in is refined at
+        // that cell's size. A pass in which the loop could refine anything
+        // goes as it did before, and so does one whose mesh checkMesh accepts.
+        if( !nSpheres )
+        {
+            std::vector<cartesianMeshGenerator::skewSite> failingAt;
+            for(const auto& s : refineAt)
+            {
+                // (the site of a validity error carries GREAT)
+                if( s.skewness <= 4 )
+                    continue;
+                const scalar cell = generator->octreeCellSizeAt(s.centre);
+                if( s.cellSize < 0.5*cell )
+                {
+                    failingAt.push_back(s);
+                    failingAt.back().cellSize = cell;
+                }
+            }
+            if( !failingAt.empty() )
+                nSpheres = addRefinementSpheres(failingAt, settings, *generator, pass, refinements);
+            if( nSpheres )
+                Info<< "Quality loop: " << label(failingAt.size()) << " failing faces are under half"
+                    << " the size of the cells they lie in; refining there at the size of those cells" << endl;
+        }
+        if( !nSpheres )
         {
             Info<< "Quality loop: remaining faces are at the minimum refinement "
                 << "cell size" << endl;

@@ -233,11 +233,192 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
         const auto it = edgeUse.find(edgeKey(a, b));
         return it != edgeUse.end() && it->second == 1;
     };
+    // ---- grid points whose nearest surface point lies on an open seam: their
+    // side by the winding number of the whole surface. Where two patches meet
+    // without sharing their points (a blade standing on a hub, each triangulated
+    // on its own), each has an edge that one triangle uses, and the pseudo-normal
+    // there is that triangle's own normal: it says on which side of the
+    // triangle's plane a point lies, not on which side of the surface. (Rotor 37:
+    // the hub's edge under the blade lies 0.08 mm inside the blade. A grid point
+    // in the blade root, 0.8 mm from that edge and above the hub's plane, came out
+    // in the flow, and the octree knew no side there. The cut left a pocket of
+    // cells inside the blade; sheet layers grew into it and the mesh check failed
+    // on a face there, skewness 4.04, with either sheet method.) The winding
+    // number is the solid angle the surface fills as seen from the point, over
+    // 4 pi. It does not go by the nearest triangle: with the normals facing the
+    // domain it is 1 in the domain (as counted here) and another whole number
+    // outside it, and a seam much narrower than the point's distance from it
+    // changes it little. Far triangles are taken together, group by group (a
+    // tree over the triangles: a group farther than seamWindingBeta times its
+    // radius counts as one dipole at its centre of area), so a point costs the
+    // triangles near it and a few groups, not the whole surface.
+    std::vector<signed char> seamSide(nPoints, 0);     // 1 in the domain, -1 outside, 0 not decided here
+    label nSeamPoints = 0, nSeamTurned = 0, nSeamUnclear = 0;
+    {
+        const char* seamEnv = std::getenv("CFMESH_SEAM_WINDING");       // 0: off; check: compare with the sum over all triangles
+        const bool seamOff = seamEnv && std::string(seamEnv) == "0";
+        const bool seamCheck = seamEnv && std::string(seamEnv) == "check";
+        std::vector<label> seamPts;
+        if( !seamOff )
+            for( label p = 0; p < nPoints; ++p )
+                if( raw[p] < GREAT && nearTri[p] >= 0 && !(nClipPlanes && beyondPlane[p]) && onOpenSeam(nearTri[p], nearFeature[p]) )
+                    seamPts.push_back(p);
+        if( !seamPts.empty() )
+        {
+            struct windNode { point c; scalar r2; vector dipole; label first, last, left, right; };
+            const scalar pi4 = 4*constant::mathematical::pi;
+            const scalar beta2 = sqr(scalar(4));
+            std::vector<label> order(nTri);
+            std::iota(order.begin(), order.end(), label(0));
+            std::vector<point> cen(nTri);
+            std::vector<vector> areaV(nTri);                // half the cross product, facing the domain
+            for( label t = 0; t < nTri; ++t )
+            {
+                const point& a = sp[surf[t][0]];
+                const point& b = sp[surf[t][1]];
+                const point& c = sp[surf[t][2]];
+                cen[t] = (a + b + c)/3.0;
+                areaV[t] = (0.5*triFlip[t]*compOrient[triComp[t]])*((b - a) ^ (c - a));
+            }
+            std::vector<windNode> nodes;
+            nodes.reserve(nTri/2 + 8);
+            std::function<label(label, label)> build = [&](const label first, const label last) -> label
+            {
+                const label id = label(nodes.size());
+                nodes.push_back(windNode());
+                point lo(GREAT, GREAT, GREAT), hi(-GREAT, -GREAT, -GREAT), c(vector::zero);
+                vector dipole(vector::zero);
+                scalar areaSum = 0;
+                for( label i = first; i < last; ++i )
+                {
+                    const label t = order[i];
+                    const scalar ar = mag(areaV[t]);
+                    c += ar*cen[t]; areaSum += ar; dipole += areaV[t];
+                    lo = min(lo, cen[t]); hi = max(hi, cen[t]);
+                }
+                c = areaSum > VSMALL ? point(c/areaSum) : point(0.5*(lo + hi));
+                scalar r2 = 0;
+                for( label i = first; i < last; ++i )
+                    for( label k = 0; k < 3; ++k ) r2 = max(r2, magSqr(sp[surf[order[i]][k]] - c));
+                label left = -1, right = -1;
+                if( last - first > 8 )
+                {
+                    const vector ext = hi - lo;
+                    const direction ax = (ext.x() >= ext.y() && ext.x() >= ext.z()) ? 0 : (ext.y() >= ext.z() ? 1 : 2);
+                    const label mid = (first + last)/2;
+                    std::nth_element(order.begin() + first, order.begin() + mid, order.begin() + last,
+                        [&](const label s, const label t) { return cen[s][ax] < cen[t][ax]; });
+                    left = build(first, mid);
+                    right = build(mid, last);
+                }
+                windNode& nd = nodes[id];
+                nd.c = c; nd.r2 = r2; nd.dipole = dipole; nd.first = first; nd.last = last; nd.left = left; nd.right = right;
+                return id;
+            };
+            if( nTri ) build(0, nTri);
+            // (a triangle's solid angle is positive where its normal faces away from the point)
+            auto triAngle = [&](const label t, const point& x) -> scalar
+            {
+                const vector a = sp[surf[t][0]] - x, b = sp[surf[t][1]] - x, c = sp[surf[t][2]] - x;
+                const scalar la = mag(a), lb = mag(b), lc = mag(c);
+                const scalar den = la*lb*lc + (a & b)*lc + (b & c)*la + (c & a)*lb;
+                return triFlip[t]*compOrient[triComp[t]]*2*std::atan2(a & (b ^ c), den);
+            };
+            auto windingAt = [&](const point& x) -> scalar
+            {
+                if( nodes.empty() ) return 0;
+                scalar w = 0;
+                label stack[128];
+                label n = 0;
+                stack[n++] = 0;
+                while( n )
+                {
+                    const windNode& nd = nodes[stack[--n]];
+                    const vector d = nd.c - x;
+                    const scalar d2 = magSqr(d);
+                    if( d2 > beta2*nd.r2 ) { w += (nd.dipole & d)/(d2*std::sqrt(d2)); continue; }
+                    if( nd.left < 0 || n > 124 )
+                    {
+                        for( label i = nd.first; i < nd.last; ++i ) w += triAngle(order[i], x);
+                        continue;
+                    }
+                    stack[n++] = nd.left;
+                    stack[n++] = nd.right;
+                }
+                return -w/pi4;
+            };
+            // does the winding number tell the sides apart on this surface? Asked of points whose side
+            // is not in doubt: the octree knows it, the nearest surface point lies inside a triangle and
+            // the two agree. (A piece of the surface that faces the wrong way and got no vote shifts the
+            // number near it; then the seam points keep the rule they had.)
+            label nAsked = 0, nRight = 0;
+            {
+                std::vector<label> sure;
+                for( label p = 0; p < nPoints; ++p )
+                    if( known[p] && raw[p] < GREAT && nearFeature[p] == 0 && mag(raw[p]) <= 4*hP[p]
+                     && !(nClipPlanes && beyondPlane[p]) && ((raw[p] > 0) == (known[p] > 0)) )
+                        sure.push_back(p);
+                const label stride = max(label(1), label(sure.size()/400));
+                std::vector<label> asked;
+                for( label i = 0; i < label(sure.size()); i += stride ) asked.push_back(sure[i]);
+                nAsked = label(asked.size());
+                # ifdef USE_OMP
+                # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 16) reduction(+ : nRight)
+                # endif
+                for( label i = 0; i < nAsked; ++i )
+                {
+                    const label p = asked[i];
+                    if( (mag(windingAt(points[p]) - 1) < 0.25) == (raw[p] > 0) ) ++nRight;
+                }
+            }
+            const bool trusted = nAsked >= 20 && nRight >= 0.98*nAsked;
+            scalar worstDiff = 0;
+            if( trusted )
+            {
+                nSeamPoints = label(seamPts.size());
+                # ifdef USE_OMP
+                # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64)
+                # endif
+                for( label i = 0; i < nSeamPoints; ++i )
+                {
+                    const label p = seamPts[i];
+                    const scalar w = windingAt(points[p]);
+                    if( mag(w - std::round(w)) < 0.25 ) seamSide[p] = mag(w - 1) < 0.25 ? 1 : -1;
+                    if( seamCheck )
+                    {
+                        scalar all = 0;
+                        for( label t = 0; t < nTri; ++t ) all += triAngle(t, points[p]);
+                        # ifdef USE_OMP
+                        # pragma omp critical(cutCellSeamWinding)
+                        # endif
+                        worstDiff = max(worstDiff, mag(w + all/pi4));
+                    }
+                }
+                for( const label p : seamPts ) if( !seamSide[p] ) ++nSeamUnclear;
+            }
+            if( seamCheck )
+                Info<< "Cut cells: winding number at " << nSeamPoints << " seam points: " << label(nodes.size())
+                    << " groups of triangles; largest difference from the sum over all " << nTri << " triangles "
+                    << worstDiff << endl;
+            if( !trusted )
+                Info<< "Cut cells: " << label(seamPts.size()) << " grid points have their nearest surface point on an open seam;"
+                    << " the winding number of the surface does not tell the sides apart here (" << nRight << " of " << nAsked
+                    << " points of known side agree with it), so they keep the side by the seam's triangle or the octree" << endl;
+        }
+    }
     label nSignFixed = 0, nOctreeOverruled = 0;
     auto settle = [&](const label p)
     {
         scalar d = raw[p] >= GREAT ? hP[p] : raw[p];
-        if( known[p] && ((d > 0) != (known[p] > 0)) )
+        if( seamSide[p] )
+        {
+            // (the side the old rule gave: the octree's where it knew one and disagreed, else the seam triangle's)
+            const bool was = (known[p] && ((d > 0) != (known[p] > 0))) ? known[p] > 0 : d > 0;
+            if( was != (seamSide[p] > 0) ) ++nSeamTurned;
+            d = seamSide[p]*max(mag(d), SMALL);
+            raw[p] = d;
+        }
+        else if( known[p] && ((d > 0) != (known[p] > 0)) )
         {
             if( raw[p] >= GREAT || onOpenSeam(nearTri[p], nearFeature[p]) )
             {
@@ -408,6 +589,11 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
         Info<< "Cut cells: " << nSideCorrected << " points that no surface separates from their neighbours"
             << " (farther from it than their grid edges are long) had taken the other side by their nearest"
             << " triangle: they take the side of their group of points (" << nSideGroups << " groups)" << endl;
+    if( nSeamPoints )
+        Info<< "Cut cells: " << nSeamPoints << " grid points have their nearest surface point on an open seam (an edge"
+            << " that one triangle uses): " << nSeamPoints - nSeamUnclear << " take their side from the winding number of"
+            << " the surface, " << nSeamTurned << " of them the other side than the seam's triangle or the octree gave; "
+            << nSeamUnclear << " lie where the number is between sides and keep that rule" << endl;
     Info<< "Cut cells: " << nOctreeOverruled << " points where the octree's inside/outside"
         << " disagreed with the surface follow the surface" << endl;
     Info<< "Cut cells: orientation votes " << agree << " for, " << disagree

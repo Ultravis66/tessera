@@ -244,6 +244,14 @@ across the gap and the layers are capped there, so the gap holds cells and not t
 stacks. After meshing, the cells across the gap are counted from every face of the first
 patch; the run summary shows the result.
 
+On a snapped mesh (cut cells off) keep the default of 6, or at least 5. With fewer, the
+octree gets under three cells across the gap and the snapped mesh can close it: the gap's
+wall faces are gone and `checkMesh` still passes. On the Rotor 37 sector (tip gap 0.36 mm)
+3 and 4 lost 90 % of the blade tip, 5 and 6 kept it; a flat gap between a block and a lid
+kept its faces with 3. The log warns when it happens ("gapFill ...: WARNING: the mesh has
+... % of the area of ... that faces the gap"), and the layer preview warns beforehand. Cut
+cells follow a gap with 3 cells.
+
 ## Cut cells (experimental)
 
 ```
@@ -261,6 +269,13 @@ quality pass.
 `legacyEnhanced` and `constraintPlanner` use snapped cells when `cutCell/enabled` is false
 or omitted, and cut cells when it is true. `legacy` supports only snapped cells.
 `offsetLayers` always uses cut cells at the outer edge of the layers.
+
+Patches that were triangulated separately meet along open seams: edges that one
+triangle uses, as where a blade stands on a hub. Which side of the surface a grid point
+lies on goes by the nearest triangle, except where the nearest surface point lies on
+such a seam: there it goes by the winding number of the whole surface, which a narrow
+seam does not disturb. The log gives the count ("... grid points have their nearest
+surface point on an open seam ..."). The surface needs no stitching for this.
 
 Run cut cells with the quality loop on (the default): two kinds of cell are not cured
 by the repair alone and need the loop's local refinement. Serial and OpenMP only (no
@@ -303,6 +318,14 @@ the values). On each finished mesh it measures OpenFOAM's skewness and validity,
 4. adds sphere refinements at half the local cell size around faces still above the target
    **and around validity errors** (inverted pyramids, negative cells, faces at 90 degrees),
    and remeshes, up to `maxRefinementPasses` times.
+
+The local cell size of a face is its longest edge. Where no face can be refined at its own
+size (half of it is under `minRefinementCellSize`, or under the seam limit below), the loop
+has one last resort before it stops: a face that checkMesh rejects (a validity error, or
+skewness above 4) and that is under half the size of the octree cell it lies in, such as a
+piece of a layer stack or of a cut cell, is refined at the size of that octree cell. The log says how many such faces there were ("... failing faces are under half the
+size of the cells they lie in"). Without such a face the loop stops with "remaining faces
+are at the minimum refinement cell size".
 
 Passes are ranked by: boundary layers kept; validity errors; skewness tier (at or below the
 target, below the acceptance limit, failing); above the target the lower skewness wins, at
