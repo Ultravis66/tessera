@@ -1,0 +1,27 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+surfaceFile     "constant/geom.stl";
+maxCellSize     0.004;
+localRefinement
+{
+    blade { cellSize 0.002; refinementThickness 0.004; }
+    hub   { cellSize 0.002; refinementThickness 0.004; }
+}
+renameBoundary
+{
+    newPatchNames
+    {
+        blade { newName blade; type wall; }
+        hub   { newName hub;   type wall; }
+    }
+}
+cutCell
+{
+    enabled true;
+}
