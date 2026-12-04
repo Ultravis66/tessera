@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+Nothing yet.
+
+## 2.0.0 (first release of Tessera), 2026-12-04
+
+The first release of this repository. It continues cfMesh-OpenFOAM13 1.0.0 (a port of cfMesh to
+OpenFOAM Foundation 13) under a new name, with a new history. What changed since that port, by
+part. Items marked *experimental* are new in this release and may change; the guide
+(docs/GUIDE.md) gives the measurements and the limits of everything listed.
+
+### Last changes before the release
+
 - Simulation tab, "Accurate" accuracy: the velocity is now solved with the LUST scheme
   (`bounded Gauss LUST limited`) in place of linearUpwind. On a cut-cell mesh linearUpwind
   made total-pressure loss outside the boundary layer where the cell size steps; on a NACA
@@ -115,13 +126,6 @@
 - Clear previous quality reports on a rerun, record failed check processes, and show
   total meshing time including final repair. Reused validation-archive scratch
   folders preserve previous files and an archive must contain a result to pass.
-
-## 2.0.0 (first release of Tessera)
-
-The first release of this repository. It continues cfMesh-OpenFOAM13 1.0.0 (a port of cfMesh to
-OpenFOAM Foundation 13) under a new name, with a new history. What changed since that port, by
-part. Items marked *experimental* are new in this release and may change; the guide
-(docs/GUIDE.md) gives the measurements and the limits of everything listed.
 
 ### Platform
 
