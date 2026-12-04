@@ -241,6 +241,8 @@ From the guide, which has the measurements behind each.
   the OpenFOAM Foundation's copyright headers. The GUI bundles three.js (MIT licence,
   `gui/static/vendor`). The Sajben diffuser data under `tests/validation/data` are unchanged
   files of the NASA Glenn NPARC Alliance Validation Archive (`SOURCES.txt` there).
+* **Tools used:** much of the code added since the port was written with the AI coding tools
+  **Claude Code** (Anthropic) and **Codex** (OpenAI), directed, reviewed and tested by the author.
 
 ## Licence
 
