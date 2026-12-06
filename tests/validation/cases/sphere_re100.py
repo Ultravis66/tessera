@@ -99,3 +99,17 @@ def post(ctx):
             wake = (x[i - 1] + (x[i] - x[i - 1]) * (-u[i - 1]) / (u[i] - u[i - 1]) - D / 2) / D
             break
     return {'Cd': cd, 'wake_L_over_D': wake}
+
+
+def no_outer_merge(m):
+    """The same mesh settings without the merge of the small cells the cut leaves outside offset layers."""
+    return dict(m, boundaryLayers=dict(m['boundaryLayers'], minOuterCellFraction=0))
+
+
+# 2026-12-05: boundaryLayers/minOuterCellFraction (default 0.05); these repeat two offset-layer variants without it.
+VARIANTS += [
+    {'name': 'd32_offset_nomerge', 'mesh': no_outer_merge(mesh(D / 32, 5, 'offsetLayers', D / 200)),
+     'note': 'd32_offset without the merge of small cells outside the layers (minOuterCellFraction 0)'},
+    {'name': 'd40_bl_nomerge', 'mesh': no_outer_merge(dict(mesh(D / 40), boundaryLayers=offset_layers('sphere', D / 250, 1.25, 10))), 'cores': 8,
+     'note': 'd40_bl without the merge of small cells outside the layers (minOuterCellFraction 0)'},
+]

@@ -277,6 +277,13 @@ struct cutCellMesher::cutMeshData
     std::vector<label> nfPatch;
     std::vector<char> capFace;
 
+    // ---- cutLayerColumns.H: the columns made as one cell without layers,
+    // each with the cell of the cut that stands on it (for the pass over the
+    // small cells outside the layers, cutCellMesher::cut)
+    std::vector<std::pair<label, label>> singleColumns;
+    // per entry of singleColumns: the layer thickness asked for its wall
+    std::vector<scalar> singleColumnThickness;
+
     //- the two cut points of one edge through a thin part (the solid lies between them)
     bool thinPair(const label u, const label v) const;
 };

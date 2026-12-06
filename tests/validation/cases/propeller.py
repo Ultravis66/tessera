@@ -323,3 +323,39 @@ def post(ctx):
     # time, pressure force xyz, viscous force xyz, pressure moment xyz, viscous moment xyz
     return {'thrust': float(abs(np.mean(a[:, 1] + a[:, 4]))), 'torque': float(abs(np.mean(a[:, 7] + a[:, 10]))),
             'thrust_swing': float(np.ptp(a[:, 1] + a[:, 4]))}
+
+
+# 2026-12-05: the constraint planner on its home ground (a snapped mesh), original zone, to set beside offset layers.
+def planner(n, ratio=1.2):
+    return {'boundaryLayers': {'boundaryLayerArchitecture': 'constraintPlanner',
+                               'patchBoundaryLayers': {'rotor': {'nLayers': n, 'thicknessRatio': ratio}}}}
+
+
+VARIANTS += [
+    {'name': 'coarse_disk_planner', 'cores': 16, 'meshMinutes': 60, 'solveMinutes': 120, 'zone': DISK,
+     'mesh': mesh(0.00625, 0.025, 0, planner(5)),
+     'note': 'coarse, original zone, snapped mesh, constraint planner: 5 layers, ratio 1.2'},
+    {'name': 'medium_planner_edges', 'edges': True, 'cores': 16, 'meshMinutes': 120, 'solveMinutes': 600, 'zone': DISK,
+     'mesh': mesh(0.003125, 0.0125, 0, dict(edges(0.0015625), **planner(5))),
+     'note': 'medium sizes, snapped mesh, edges refined to 1.6 mm, constraint planner: 5 layers, ratio 1.2'},
+]
+
+# 2026-12-05: medium_offset5_edges08_no70 diverged in second order after iteration 650 (thrust 4099 N at 600).
+# The same mesh with a first-order start (its result is kept on disk), then second order.
+VARIANTS += [
+    {'name': 'medium_offset5_edges08_staged', 'edges': True, 'cores': 16, 'meshMinutes': 120, 'solveMinutes': 900, 'zone': DISK,
+     'mesh': mesh(0.003125, 0.0125, 0, dict(edges(0.00078125), cutCell={'repairMaxNonOrtho': 70},
+                                            **offset(5, 0.0003, 1.2, knifeEdgeThickness=0.5))),
+     'setup': {'numerics.accuracy': 'robust', 'run.iterations': 1200, 'run.writeEvery': 1200},
+     'stages': [{'setup': {'numerics.accuracy': 'balanced'}, 'iterations': 4000}],
+     'note': 'as medium_offset5_edges08_no70; first order to 1200 iterations, then second order'},
+]
+
+# 2026-12-05: the same mesh settings with the small cells outside the layers merged
+# (boundaryLayers/minOuterCellFraction): does the flow still blow up at the blade roots?
+VARIANTS += [
+    {'name': 'medium_offset5_edges08_merged', 'edges': True, 'cores': 16, 'meshMinutes': 120, 'solveMinutes': 900, 'zone': DISK,
+     'mesh': mesh(0.003125, 0.0125, 0, dict(edges(0.00078125), cutCell={'repairMaxNonOrtho': 70},
+                                            **offset(5, 0.0003, 1.2, knifeEdgeThickness=0.5, minOuterCellFraction=0.05))),
+     'note': 'as medium_offset5_edges08_no70 with the cells the cut leaves under 0.05 of a grid cell outside the layers merged'},
+]

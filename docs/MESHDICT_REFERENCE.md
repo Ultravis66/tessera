@@ -1,7 +1,7 @@
 # meshDict settings reference
 
 Generated from `schema/meshDict.schema.yaml` by `tools/schema/make_reference.py`;
-do not edit by hand. 239 settings. `<name>` stands for a patch or object name.
+do not edit by hand. 240 settings. `<name>` stands for a patch or object name.
 For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 
 ## Geometry
@@ -126,6 +126,7 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/maxGapFraction` | scalar |  | 0.3333 | Offset layers only - the largest share of a gap between two facing walls that the layers of each wall may take. |
 | `boundaryLayers/maxLayerSkewAngle` | scalar |  | 45 | Offset layers only - a column whose layer cells would lean more than this (degrees) is made as one cell without layers. |
 | `boundaryLayers/minColumnAreaFraction` | scalar |  | 0.1 | Offset layers only - a column standing on less than this share of a grid cell's face is merged into a neighbouring column. |
+| `boundaryLayers/minOuterCellFraction` | scalar |  | 0.05 | Offset layers only - a cell outside the layers that the cut left under this share of its largest neighbour is merged with a neighbouring cell. |
 | `boundaryLayers/nLayers` | label |  | 0 | Number of layers on EVERY patch (0 = none); patches can override it. |
 | `boundaryLayers/openFailedColumns` | bool |  | False | *(experimental)* Offset layers only - where neither layers nor one cell fit under a face of the layers' outer edge, the grid cell above it takes the space down to the wall, instead of the face staying a wall face. |
 | `boundaryLayers/optimisationParameters` | dict |  |  | Parameters of the layer optimisation (optimiseLayer). |

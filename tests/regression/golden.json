@@ -38,12 +38,12 @@
   "volume": 0.00029605172266333225
  },
  "blade_on_hub_seam": {
-  "cells": "14363",
+  "cells": "14358",
   "exit": 0,
   "failed": "0",
-  "hash": "b385c1af43800c60decd8498824a188173b23434580dcf9fa6f7e03acbf0c93c",
-  "max_non_ortho": "70.230000700194879",
-  "max_skew": "3.3926223050140214",
+  "hash": "6e4e8f597db1aad6ebadd914d42bcdddb19c3a19e9c0eb8316ff531d54630a0e",
+  "max_non_ortho": "67.233545537505321",
+  "max_skew": "3.1754947510144187",
   "patch_areas": {
    "blade": 0.0023250184882255163,
    "hub": 0.005826135912200594,
@@ -73,12 +73,12 @@
   "volume": 0.0002841763416771871
  },
  "box_fans_in_blocks": {
-  "cells": "90418",
+  "cells": "89820",
   "exit": 0,
   "failed": "0",
-  "hash": "d05b44f5fb538004b5663bf4c4e9e1f688c935cd26cf084e9b6625436c408cfd",
+  "hash": "81c94977b4b496f8cc17277b56b2de79bf8cbceebe9853604e17f07189c9ad4a",
   "max_non_ortho": "79.999190682500071",
-  "max_skew": "3.4787004535741581",
+  "max_skew": "3.4787004535741528",
   "patch_areas": {
    "body": 0.5236735807665134,
    "inlet": 1.44,
@@ -158,21 +158,21 @@
   "volume": 11820.428861542914
  },
  "flat_plate_offset_layers": {
-  "cells": "346661",
+  "cells": "346658",
   "exit": 0,
   "failed": "0",
-  "hash": "456ab966c1c062e947c810ba6fee9ddf7dfd48ff92d30fab4435d0fbeb2853a5",
-  "max_non_ortho": "79.095425464383425",
-  "max_skew": "3.3908318069695009",
+  "hash": "05312bdb8dbbe964177148ac44457b860bb067e77af8ebaa5aa20c4811e69c82",
+  "max_non_ortho": "79.095425464383524",
+  "max_skew": "3.3908318069694423",
   "patch_areas": {
-   "front": 0.5600394478362254,
+   "front": 0.5600394478065583,
    "inlet": 0.016000000000090844,
    "outlet": 0.01600000000000002,
    "plate": 0.09605468542651874,
    "runin": 0.015945281459796293,
    "top": 0.11199999999999966
   },
-  "volume": 0.022399993962953706
+  "volume": 0.022399993962953703
  },
  "intakePortOctree": {
   "cells": "122378",
@@ -246,15 +246,15 @@
   "volume": 49725.764871354455
  },
  "naca0012_blunt_offset_layers": {
-  "cells": "118877",
+  "cells": "118831",
   "exit": 0,
   "failed": "0",
-  "hash": "4af037d6bf3cffdb0b9ab46b4d78cad24b182df47fa7b96b13db476f5250c045",
-  "max_non_ortho": "77.881835872765819",
+  "hash": "c74219b3320dec63ae72ff54b607f93e38d86f7dd2512b88e418718889c808f1",
+  "max_non_ortho": "77.881835872766672",
   "max_skew": "3.2072948662462313",
   "patch_areas": {
    "bottom": 0.20000000000000015,
-   "front": 3.835603107445591,
+   "front": 3.8356031074455914,
    "inlet": 0.1000000000000001,
    "lower": 0.1023412236472854,
    "outlet": 0.1000000000000001,
@@ -264,33 +264,33 @@
   "volume": 0.19178003536933558
  },
  "naca0012_offset_layers": {
-  "cells": "118674",
+  "cells": "118642",
   "exit": 0,
   "failed": "0",
-  "hash": "a0363b4d62e282371d1f6e10911d483a413c24c9176ff14f98fb3bdbbb9cdd4b",
+  "hash": "d7da1145509ec94c98ad6f510b916865e626b37279cf4024b427871d430291d2",
   "max_non_ortho": "79.746298857272294",
   "max_skew": "3.2072949882188415",
   "patch_areas": {
    "bottom": 0.20000000000000018,
-   "front": 3.8366112924582283,
+   "front": 3.8366112924582274,
    "inlet": 0.1000000000000001,
    "lower": 0.10210308725000132,
    "outlet": 0.1000000000000001,
    "top": 0.20000000000000018,
    "upper": 0.10184290129457518
   },
-  "volume": 0.1918304437621252
+  "volume": 0.19183044376212516
  },
  "naca0012_offset_layers_target": {
-  "cells": "119618",
+  "cells": "119604",
   "exit": 0,
   "failed": "0",
-  "hash": "6d239484b3adfb6d3e7568e26a23a4bff4efed211b8bcbe7aba647347cc41d3a",
+  "hash": "c2c5c4733e6b0933b157438fe31b02d6891abc40168fd1403184f601b5dd706f",
   "max_non_ortho": "57.166835519658264",
   "max_skew": "3.3324873091692631",
   "patch_areas": {
    "bottom": 0.20000000000000018,
-   "front": 3.8366121759030127,
+   "front": 3.836612175903013,
    "inlet": 0.1000000000000001,
    "lower": 0.10206954100896269,
    "outlet": 0.1000000000000001,
@@ -315,19 +315,19 @@
   "volume": 40.302315751061585
  },
  "propeller_offset_layers": {
-  "cells": "517080",
+  "cells": "515230",
   "exit": 0,
   "failed": "0",
-  "hash": "b33cc5331b908dee15ac1d540b481ea01770b063b87361593a309a47455439ba",
-  "max_non_ortho": "79.954431928491147",
-  "max_skew": "3.4866036465335708",
+  "hash": "c3b14c9e7a6b08fc79c34229532efefed9aa184302d125c26c76bf00e335baf4",
+  "max_non_ortho": "79.954431928497485",
+  "max_skew": "3.4976082302268883",
   "patch_areas": {
    "inlet": 5.76,
    "outlet": 5.759999999999999,
-   "rotor": 1.07104387905945,
+   "rotor": 1.0710438231557247,
    "sides": 67.19999999999999
   },
-  "volume": 40.30229536037696
+  "volume": 40.30229536271759
  },
  "rotor37_coarse": {
   "cells": "473801",
@@ -430,22 +430,22 @@
   "volume": 1999.481145299999
  },
  "swept_wing_fans_in_blocks": {
-  "cells": "123115",
+  "cells": "122889",
   "exit": 0,
   "failed": "0",
-  "hash": "7c04dc7fc7f3d3aed4031a8e64da26fc0a601642d0d11f41cffd8e84513d907d",
-  "max_non_ortho": "74.571262197128945",
-  "max_skew": "3.4747815717348667",
+  "hash": "cd574f76c9781f0d21f5c51a47049f67eacda6d0b79cc13f9e48a5a48d4412ee",
+  "max_non_ortho": "74.571262197125776",
+  "max_skew": "3.4747815717348867",
   "patch_areas": {
    "bottom": 0.2000000000000003,
    "front": 3.8366120386016545,
    "inlet": 0.10000000000000014,
-   "lower": 0.10239124928562117,
+   "lower": 0.10239124779757133,
    "outlet": 0.10000000000000014,
    "top": 0.2000000000000003,
    "upper": 0.10222213346573242
   },
-  "volume": 0.19183056198044657
+  "volume": 0.19183056198790568
  },
  "thin_plate_sharp_edges": {
   "cells": "9261",
@@ -466,12 +466,12 @@
   "volume": 7.970364245956334
  },
  "wedge_knife_thinning": {
-  "cells": "11354",
+  "cells": "11334",
   "exit": 0,
   "failed": "0",
-  "hash": "05bb73c710fecaff98509587933ffaf2cf8b39e66a6b1b30304cb2c866a84f13",
-  "max_non_ortho": "74.631152696089131",
-  "max_skew": "3.4402197624851945",
+  "hash": "d899fb70dba45d2587b12733f8eee275a2492faf90fae16a90665a24a9b2e947",
+  "max_non_ortho": "73.932378813974267",
+  "max_skew": "3.4402197624851918",
   "patch_areas": {
    "body": 2.3748123558032086,
    "inlet": 4.0,
@@ -481,6 +481,6 @@
    "zmax": 4.0,
    "zmin": 4.0
   },
-  "volume": 7.9004215719276925
+  "volume": 7.900421571927692
  }
 }

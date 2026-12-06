@@ -718,3 +718,8 @@
   pros: No layer cells a thousandth of their neighbours.
   cons: The merged columns are polyhedral.
   typical: 0.1; 0 to switch off.
+"/boundaryLayers minOuterCellFraction":
+  use: Offset layers - leave at the default. It merges the slivers the cut leaves at the layers' outer edge into a neighbouring cell.
+  pros: Far fewer cells a hundredth of their neighbours next to the layers, where a flow solution can blow up; fewer faces over 70 degrees on curved bodies.
+  cons: The merged cells are polyhedral, with one or two more faces. Slivers in a crease between two walls, which no merge mends, stay. A tenth to a fifth more meshing time on a curved body.
+  typical: 0.05; 0 to switch off.

@@ -2,7 +2,44 @@
 
 ## Unreleased
 
-Nothing yet.
+### Mesher
+
+- Offset layers: the slivers the cut leaves at the layers' outer edge are merged. Where that
+  edge crosses a grid cell near one of its corners, the cut leaves a tetrahedron or a wedge a
+  hundredth to a thousandth of the cells beside it. checkMesh counts such faces only with
+  `-allGeometry` (volume ratio under 0.01), and a flow solution can fail on them: a propeller
+  at 4 million cells blew up at a blade root after 400 to 650 iterations. Once the layer
+  columns stand, each cell outside the layers under `boundaryLayers/minOuterCellFraction`
+  (new, default 0.05, 0 switches it off) of its largest neighbour outside the layers is
+  merged with the neighbouring cell that gives the best merged cell. A cell under a fifth of
+  that share merges whenever the result is valid and within the repair's targets, its face
+  angles up to 85 degrees; a larger one only where the result is no worse than the two cells
+  are, or within half the targets. No layer cell and no wall face is changed. Measured with
+  and without: Rotor 37 (840 000 cells), faces with a volume ratio under 0.01 from 12 846 to
+  901, largest non-orthogonality 82.6 to 80.0 degrees; the propeller above from 25 048 to
+  385, and its flow now runs to a steady state (1 000 iterations, thrust and torque flat over the last 250); a small propeller from 1 553 to
+  498, its faces over 70 degrees from 753 to 256; a sphere at 32 cells per diameter, faces
+  over 70 degrees from 236 to none; a pipe along the grid, no merge at all. 31 cases with and
+  without (9 regression cases, 12 variants of the propeller's layers, cell size and cut
+  settings, 10 validation cases) all pass the mesh check; the wall is not moved (boundary
+  audit unchanged). It adds a tenth to a fifth to the meshing time where there are thousands
+  of such cells. Not mended: slivers in a crease between two walls, where no merge with a
+  cell outside the layers is valid (26 cells on that propeller), and a layer stack far
+  thinner than the grid (0.18 mm on 6 mm cells), which the mesher already warns about.
+  The goldens of the nine offset-layer regression cases changed with it (volume and patch
+  areas unchanged); with the setting at 0 they are as before.
+- Final repair: a cell with one neighbour and one wall face has that face divided into
+  triangles round its centre. The pyramid split off behind a small wall face is such a cell:
+  all its sides border the cell it was split from, so a least-squares gradient has two
+  directions there and its matrix is singular. Its determinant is rounding error, for about
+  one such cell in five exactly zero, and OpenFOAM then stops with a floating-point exception
+  before the first iteration (the Simulation tab uses least squares for incompressible flow).
+  The propeller above had one such cell, a finer one 28, Rotor 37 with offset layers 10;
+  checkMesh does not look for it. The triangles' centres give the missing directions
+  (smallest over largest eigenvalue of the matrix 3e-17 before, 0.015 after); the cell and
+  the wall keep their shape. The log line "Final repair: N cells with one neighbour and one
+  wall face had that face divided" gives the count. Of the 29 regression cases only
+  `propeller_offset_layers` has such a cell.
 
 ## 2.0.0 (first release of Tessera), 2026-12-04
 

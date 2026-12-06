@@ -1865,6 +1865,11 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
             }
             else
             {
+                cutMesh.singleColumns.push_back(std::make_pair(nNewCells, nfOwn[f]));
+                cutMesh.singleColumnThickness.push_back
+                (
+                    (nfPatch[f] >= 0 && nfPatch[f] < label(thick.size())) ? thick[nfPatch[f]] : scalar(0)
+                );
                 nNewCells += 1; ++nSingle; nSingleFaces += members[f].size(); areaSingle += capArea[f];
                 ++nSingleWhy[sliver[f] ? 5 : min(max(label(why[f]), label(0)), label(4))];
             }

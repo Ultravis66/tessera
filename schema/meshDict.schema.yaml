@@ -1157,7 +1157,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:421
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:425
 - key: concaveSeamReach
   path: /boundaryLayers
   label: Concave seam reach
@@ -1181,7 +1181,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:422
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:426
 - key: constraintPlanner
   path: /boundaryLayers
   type: dict
@@ -1322,7 +1322,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:420
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:424
 - key: footSmoothingMaxTurn
   path: /boundaryLayers
   label: Largest move of a column's foot
@@ -1347,7 +1347,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:415
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:419
 - key: footSmoothingSweeps
   path: /boundaryLayers
   label: Even out the layer columns' feet
@@ -1377,7 +1377,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:414
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:418
 - key: gapLoserRing1MaxLayers
   path: /boundaryLayers
   type: label
@@ -1501,7 +1501,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:419
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:423
 - key: knifeEdgeAngle
   path: /boundaryLayers
   label: Sharp edge from
@@ -1927,6 +1927,43 @@
     '
   readAt:
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:413
+- key: minOuterCellFraction
+  path: /boundaryLayers
+  label: Smallest cell outside the layers
+  type: scalar
+  default: 0.05
+  range:
+    min: 0
+    max: 0.5
+  tier: advanced
+  tab: Boundary layers
+  summary: Offset layers only - a cell outside the layers that the cut left under this share
+    of its largest neighbour is merged with a neighbouring cell.
+  use: Offset layers - leave at the default. It merges the slivers the cut leaves at the layers'
+    outer edge into a neighbouring cell.
+  pros: Far fewer cells a hundredth of their neighbours next to the layers, where a flow solution
+    can blow up; fewer faces over 70 degrees on curved bodies.
+  cons: The merged cells are polyhedral, with one or two more faces. Slivers in a crease between
+    two walls, which no merge mends, stay. A tenth to a fifth more meshing time on a curved
+    body.
+  typical: 0.05; 0 to switch off.
+  help: 'Where the layers'' outer edge crosses a grid cell near one of its corners, the cut
+    leaves a tetrahedron or a wedge a hundredth to a thousandth of the cells beside it. checkMesh
+    counts such faces only with -allGeometry (volume ratio under 0.01), and a flow solution
+    can fail on them - a propeller at 4 million cells blew up at a blade root after 400 to
+    650 iterations and runs to a steady state with the merge. Each such cell joins the neighbour
+    outside the layers that gives the best merged cell; no layer cell is changed. A cell under
+    a fifth of this share merges whenever the result is valid and within the repair''s targets,
+    its face angles up to 85 degrees; a larger one only where the result is no worse than
+    the two cells are, or within half the targets. Measured with and without - Rotor 37, faces
+    with a volume ratio under 0.01 from 12846 to 901; a propeller at 4 million cells from
+    25048 to 385; a small one from 1553 to 498, its faces over 70 degrees from 753 to 256;
+    a pipe along the grid, no merge at all. Adds a tenth to a fifth to the meshing time where
+    there are thousands of such cells. 0 switches it off.
+
+    '
+  readAt:
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:414
 - key: nLayers
   path: /boundaryLayers
   type: label
@@ -1991,7 +2028,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:416
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:420
 - key: optimisationParameters
   path: /boundaryLayers
   type: dict
@@ -2067,7 +2104,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:417
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:421
 - key: patchBoundaryLayers
   path: /boundaryLayers
   type: dict
@@ -2881,7 +2918,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:465
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:469
 - key: absorbInvalidFraction
   path: /cutCell
   type: scalar
@@ -2893,7 +2930,7 @@
     checkMesh whatever else is done.
   typical: 1.0
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:466
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:470
 - key: absorbLayerColumns
   path: /cutCell
   label: Let the repair absorb whole layer columns
@@ -2952,7 +2989,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:440
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:444
 - key: dropFraction
   path: /cutCell
   type: scalar
@@ -2965,7 +3002,7 @@
     are dropped as a last resort.
   typical: 0.1.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:464
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:468
 - key: enabled
   path: /cutCell
   label: Use cut cells
@@ -3051,7 +3088,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:439
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:443
 - key: finalAbsorbFraction
   path: /cutCell
   type: scalar
@@ -3141,7 +3178,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:442
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:446
 - key: maxWallRepairDistance
   path: /cutCell
   label: Maximum replacement wall distance
@@ -3160,7 +3197,7 @@
     finished wall.
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:108
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:475
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:479
 - key: minCellVolumeFraction
   path: /cutCell
   label: Smallest cut cell
@@ -3200,7 +3237,7 @@
     '
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:142
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:472
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:476
 - key: optimiseVolume
   path: /cutCell
   type: bool
@@ -3302,7 +3339,7 @@
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:102
   - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:139
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:441
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:445
 - key: recoveryMaxDistance
   path: /cutCell
   label: Recovered wall distance tolerance
@@ -3330,7 +3367,7 @@
   use: Leave on. It lets the repair merge three or more cells where merging two does not pass.
   typical: On.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:470
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:474
 - key: repairMaxAspectRatio
   path: /cutCell
   type: scalar
@@ -3345,7 +3382,7 @@
     ratio of the cell's area components along the axes); merging the sliver with its neighbour
     in the layer stack fixes it locally.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:467
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:471
 - key: repairMaxNonOrtho
   path: /cutCell
   type: scalar
@@ -3357,7 +3394,7 @@
   use: The non-orthogonality (degrees) the repair aims for.
   typical: 80 (checkMesh fails at 90).
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:463
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:467
 - key: repairMaxSkewness
   path: /cutCell
   type: scalar
@@ -3370,7 +3407,7 @@
   cons: Lower targets mean more merging and more irregular cells.
   typical: 3.5 (checkMesh fails above 4).
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:462
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:466
 - key: repairMoves
   path: /cutCell
   type: bool
@@ -3381,7 +3418,7 @@
   use: Leave on. It lets the repair move grid points that are not on the surface.
   typical: On.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:469
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:473
 - key: repairRounds
   path: /cutCell
   type: int
@@ -3395,7 +3432,7 @@
   help: While faces that would fail checkMesh remain, the repair carries on for up to four
     times this many rounds.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:468
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:472
 - key: slideLayersAtEndPlanes
   path: /cutCell
   type: bool
@@ -3429,7 +3466,7 @@
   help: Keeps every cut at least that thick (no slivers, no pinched cells). 0.1 to 0.3 all
     pass on Rotor37.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:436
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:440
 - key: splitAtPatchJunctions
   path: /cutCell
   label: Recover sharp edges
@@ -3462,7 +3499,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:438
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:442
 - key: thinPartCells
   path: /cutCell
   label: Refine parts thinner than (cells)

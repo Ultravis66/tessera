@@ -411,6 +411,10 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
     layerMaxSkewDeg_ = bl.lookupOrDefault<scalar>("maxLayerSkewAngle", 45);
     layerTallColumn_ = bl.lookupOrDefault<scalar>("tallLayerColumn", 3);
     layerMinColumnFraction_ = bl.lookupOrDefault<scalar>("minColumnAreaFraction", 0.1);
+    layerOuterCellFraction_ = bl.lookupOrDefault<scalar>("minOuterCellFraction", 0.05);
+    if( layerOuterCellFraction_ < 0 || layerOuterCellFraction_ > 0.5 )
+        FatalErrorInFunction << "boundaryLayers/minOuterCellFraction must lie between 0 and 0.5 (it is "
+            << layerOuterCellFraction_ << ")" << exit(FatalError);
     layerFootSweeps_ = bl.lookupOrDefault<label>("footSmoothingSweeps", 20);
     layerFootMaxTurn_ = bl.lookupOrDefault<scalar>("footSmoothingMaxTurn", 0.3);
     layerOpenFailedColumns_ = bl.lookupOrDefault<bool>("openFailedColumns", false);
@@ -556,7 +560,118 @@ void cutCellMesher::cut(const bool physicalCoordinates)
     const bool offsetLayers = surface.offsetLayers;
     if( offsetLayers )
     {
+        // (the cells of the cut; the columns' cells follow them)
+        const label nCutCells = cutMesh.nNewCells;
         cutLayerColumns(surface, cutMesh);
+
+        // ---- the small cells outside the layers. Where the layers' outer
+        // edge crosses a grid cell near a corner, the cut leaves a
+        // tetrahedron (or a wedge along an edge) of a hundredth to a
+        // thousandth of the cell, between neighbours of full size: faces
+        // with a volume ratio under 0.01 and an interpolation weight under
+        // 0.05, which checkMesh -allGeometry counts and its standard check
+        // does not. On a surface that follows no grid direction there are
+        // thousands (propeller, 4 million cells: 25 000 such faces, all at
+        // the outer edge of the layers; an airfoil extruded along a grid
+        // direction: none). Each is merged with the neighbouring cell
+        // outside the layers that gives the best merged cell: one under a
+        // hundredth of its largest neighbour (a fifth of the limit) whenever
+        // the result is valid and within the repair's targets, its faces'
+        // angles up to 85 degrees; a larger one, which does a solver no harm
+        // as it is, only where the result is as good as the two cells are
+        // now, or within half the targets. Now, with the columns standing:
+        // the faces under the two cells stay two faces of two columns, and
+        // no layer cell is changed. (Before the columns, the faces they
+        // stand on were fused: see cartesianMeshGenerator.C on
+        // minCellVolumeFraction.) Measured, with and without: Rotor 37
+        // (840 000 cells) 12 846 faces of a volume ratio under 0.01 to 901,
+        // its largest non-orthogonality 82.6 to 80.0; the propeller above
+        // 25 048 to 385, and its flow solution, which blew up at a blade
+        // root after 400 to 650 iterations, runs to a steady state; a pipe
+        // along the grid no merge or two; a tenth to a fifth more meshing
+        // time where there are thousands of such cells.
+        if( layerOuterCellFraction_ > 0 )
+        {
+            cutPart_.next("cut cells: small cells outside the layers");
+            // who takes part: the cells of the cut (marked by a reference
+            // volume, their grid cell's; each is judged against its largest
+            // neighbour among them, a neighbour counting for no more than
+            // its grid cell), not the layer cells of the columns, which are
+            // thin on purpose. A column made as one cell without layers is
+            // no layer cell. It is judged against the volume it would have
+            // as thick as the layers asked for its wall, on its largest face
+            // (or the grid cell of the cell that stands on it, where that is
+            // smaller), and against that alone: as thick as the layers
+            // beside it, it is a cell like theirs, however thin against the
+            // grid; a small share of that thickness, it is a flake. (Where
+            // the layers' outer edge all but touches the side of a leaning
+            // column next to it, such a cell is a sheet between that column
+            // and the cell above: propeller, blade roots on the hub, one of
+            // 0.45 mm2 and 0.0085 mm thick under layers of 2.2 mm, where the
+            // flow solution blew up. Its largest face, not the face its
+            // column stands on: that sheet stands on 0.013 mm2 and lies
+            // against the column beside it; by the face it stands on it has
+            // 0.14 of a full stack, by its largest 0.004. Judged against the
+            // grid cell, every column without layers of a stack thin against
+            // the grid joined the cell above it: the same propeller with a
+            // stack of 0.18 mm on 6 mm cells.)
+            std::vector<scalar> ref(cutMesh.nNewCells, 0);
+            for( label c = 0; c < nCutCells && c < label(cutMesh.refVol.size()); ++c ) ref[c] = cutMesh.refVol[c];
+            // (the largest face of each such cell)
+            std::vector<label> singleOf(cutMesh.nNewCells, -1);
+            for( size_t i = 0; i < cutMesh.singleColumns.size(); ++i )
+                if( cutMesh.singleColumns[i].first >= 0 && cutMesh.singleColumns[i].first < cutMesh.nNewCells )
+                    singleOf[cutMesh.singleColumns[i].first] = label(i);
+            std::vector<scalar> largestFace(cutMesh.singleColumns.size(), 0);
+            for( size_t f = 0; f < cutMesh.nf.size(); ++f )
+            {
+                if( cutMesh.nf[f].size() < 3 ) continue;
+                const label o = cutMesh.nfOwn[f], n = cutMesh.nfBoundary[f] ? label(-1) : cutMesh.nfNei[f];
+                const label io = (o >= 0 && o < cutMesh.nNewCells) ? singleOf[o] : label(-1);
+                const label in = (n >= 0 && n < cutMesh.nNewCells) ? singleOf[n] : label(-1);
+                if( io < 0 && in < 0 ) continue;
+                vector a; point ctr;
+                polyGeometry(cutMesh.nf[f], cutMesh.P, a, ctr);
+                if( io >= 0 ) largestFace[io] = max(largestFace[io], mag(a));
+                if( in >= 0 ) largestFace[in] = max(largestFace[in], mag(a));
+            }
+            // (a negative value: judged against it alone, see cutCellRepair.H)
+            for( size_t i = 0; i < cutMesh.singleColumns.size(); ++i )
+            {
+                const auto& sc = cutMesh.singleColumns[i];
+                if( sc.first < cutMesh.nNewCells && sc.second >= 0 && sc.second < nCutCells && sc.second < label(cutMesh.refVol.size()) )
+                {
+                    const scalar full = (i < cutMesh.singleColumnThickness.size() ? cutMesh.singleColumnThickness[i] : scalar(0))*largestFace[i];
+                    ref[sc.first] = -(full > 0 ? min(cutMesh.refVol[sc.second], full) : cutMesh.refVol[sc.second]);
+                }
+            }
+            repairSettings rs(repair_);
+            rs.minVolumeFraction = layerOuterCellFraction_;
+            rs.smallCellsOnly = true;
+            rs.moves = false;
+            rs.groupMerges = false;
+            rs.dropFraction = 0;
+            rs.absorbFraction = 0;
+            rs.absorbInvalidFraction = 0;
+            rs.keepSharpEdges = false;
+            rs.maxWallRepairDistance = 0;
+            rs.withinWallDistance = {};
+            const std::vector<scalar> maxMove(cutMesh.P.size(), 0);
+            const std::vector<char> absorbInto(surface.nSurfPatches + 1, 0);
+            repairStats st;
+            repairCutMeshLocal
+            (
+                cutMesh.P, cutMesh.nf, cutMesh.nfOwn, cutMesh.nfNei, cutMesh.nfBoundary, cutMesh.nNewCells,
+                maxMove, rs, st, &cutMesh.nfPatch, nullptr, &absorbInto, &ref
+            );
+            Info<< "Offset layers: " << st.merges << " merges of a cell outside the layers that the cut left under "
+                << layerOuterCellFraction_ << " of its largest neighbour with a neighbouring cell ("
+                << st.rounds << " rounds, " << st.combined << " faces combined with a coplanar neighbour); "
+                << st.smallLeft << " such cells stay as they are, a merge would give worse faces than they have ("
+                << st.smallTinyLeft << " of them under " << 0.2*layerOuterCellFraction_
+                << " of a neighbour: no merge with a cell outside the layers is valid or within 85 degrees there)"
+                << endl;
+        }
     }
     cutPart_.next("cut cells: patches and their check");
 

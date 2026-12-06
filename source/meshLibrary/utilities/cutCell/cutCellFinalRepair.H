@@ -329,10 +329,124 @@ bool cutCellMesher::finalRepairImpl
         << ", max non-orthogonality " << st.maxOrtho << ", max aspect ratio " << st.maxAspect << endl;
     for( const auto& a : st.absorbedAt )
         Info<< "Final repair: absorbed cell at " << a.first << ", size " << a.second << endl;
+
+    // ---- cells whose neighbours lie in one plane. A cell all of whose
+    // inner faces go to one neighbour, with one wall face (what a pyramid
+    // split behind a wall face makes: the pyramid's sides all border the
+    // cell it was split from), has two directions to work with: to that
+    // neighbour's centre and to the wall face's centre. A least-squares
+    // gradient needs three: its 3x3 matrix has rank two there, its
+    // determinant is rounding error, and for one such cell in five that
+    // error is exactly nothing; OpenFOAM then divides by it and the solver
+    // stops with a floating-point exception before its first iteration
+    // (propeller, 4 million cells, one such cell of 2e-14 m3: the same cell
+    // ran in three meshes and stopped the solver in the fourth; 28 of them
+    // on a finer grid, 10 on Rotor 37). checkMesh does not look for it. The
+    // wall face of such a cell is divided into triangles round its centre:
+    // their centres give the missing directions (smallest over largest
+    // eigenvalue of the matrix 3e-17 before, 0.015 after), the cell and the
+    // wall keep their shape.
+    label nFanCells = 0, nFanLeft = 0;
+    if( !keepBoundaryFaces )
+    {
+        // per cell: its neighbour where all its inner faces go to one cell
+        // (-1: none seen, -2: several), and its number of boundary faces
+        std::vector<label> oneNb(nCells, -1), nWall(nCells, 0);
+        for( size_t f = 0; f < nf.size(); ++f )
+        {
+            const label o = nfOwn[f];
+            if( o < 0 || o >= nCells ) continue;
+            if( nfBoundary[f] ) { ++nWall[o]; continue; }
+            const label n = nfNei[f];
+            if( n < 0 || n >= nCells ) continue;
+            oneNb[o] = oneNb[o] == -1 ? n : (oneNb[o] == n ? n : label(-2));
+            oneNb[n] = oneNb[n] == -1 ? o : (oneNb[n] == o ? o : label(-2));
+        }
+        std::unordered_map<label, std::vector<label>> facesOf;
+        std::vector<label> few;
+        for( label c = 0; c < nCells; ++c )
+            if( oneNb[c] >= 0 && nWall[c] >= 1 ) { few.push_back(c); facesOf[c]; facesOf[oneNb[c]]; }
+        if( !few.empty() )
+        {
+            for( size_t f = 0; f < nf.size(); ++f )
+            {
+                auto it = facesOf.find(nfOwn[f]);
+                if( it != facesOf.end() ) it->second.push_back(label(f));
+                if( nfBoundary[f] ) continue;
+                it = facesOf.find(nfNei[f]);
+                if( it != facesOf.end() ) it->second.push_back(label(f));
+            }
+            // (a cell's centre as OpenFOAM takes it: pyramids from an estimate to its faces)
+            auto centreOf = [&](const label c) -> point
+            {
+                const std::vector<label>& fs = facesOf[c];
+                point est = point::zero;
+                for( const label f : fs ) { vector a; point fc; polyGeometry(nf[f], P, a, fc); est += fc; }
+                est /= scalar(max(label(fs.size()), label(1)));
+                scalar V = 0; vector sVC = vector::zero;
+                for( const label f : fs )
+                {
+                    vector a; point fc;
+                    polyGeometry(nf[f], P, a, fc);
+                    const scalar v = (nfOwn[f] == c ? scalar(1) : scalar(-1))*(a & (fc - est));
+                    V += v; sVC += v*(0.75*fc + 0.25*est);
+                }
+                return mag(V) > VSMALL ? point(sVC/V) : est;
+            };
+            // (the matrix of a least-squares gradient: singular where its determinant is nothing against its size)
+            auto singular = [&](const label c, const point& Cc, const point& Cn) -> bool
+            {
+                symmTensor M(symmTensor::zero);
+                for( const label f : facesOf[c] )
+                {
+                    vector a; point fc;
+                    polyGeometry(nf[f], P, a, fc);
+                    const vector d = nfBoundary[f] ? vector(fc - Cc) : vector(Cn - Cc);
+                    M += (mag(a)/max(magSqr(d), VSMALL))*sqr(d);
+                }
+                const scalar size = tr(M)/3.0;
+                return det(M) <= 1e-9*size*size*size;
+            };
+            for( const label c : few )
+            {
+                const point Cc = centreOf(c), Cn = centreOf(oneNb[c]);
+                if( !singular(c, Cc, Cn) ) continue;
+                // its largest boundary face, divided round its centre (the same patch, the same way round)
+                label f = -1; scalar largest = 0; point G = point::zero;
+                for( const label g : facesOf[c] )
+                {
+                    if( !nfBoundary[g] ) continue;
+                    vector a; point fc;
+                    polyGeometry(nf[g], P, a, fc);
+                    if( mag(a) > largest ) { largest = mag(a); f = g; G = fc; }
+                }
+                if( f < 0 || nf[f].size() < 3 ) { ++nFanLeft; continue; }
+                const poly L = nf[f];
+                const label X = P.size();
+                P.push_back(G);
+                maxMove.push_back(0);
+                nf[f] = poly{L[0], L[1], X};
+                for( size_t i = 1; i < L.size(); ++i )
+                {
+                    nf.push_back(poly{L[i], L[(i + 1) % L.size()], X});
+                    nfOwn.push_back(c); nfNei.push_back(-1); nfBoundary.push_back(1); nfPatch.push_back(nfPatch[f]);
+                    facesOf[c].push_back(label(nf.size() - 1));
+                }
+                ++nFanCells;
+                if( singular(c, Cc, Cn) ) ++nFanLeft;
+            }
+        }
+        if( nFanCells || nFanLeft )
+            Info<< "Final repair: " << nFanCells << " cells with one neighbour and one wall face had that face divided"
+                << " into triangles round its centre (a least-squares gradient is singular in such a cell otherwise, and a"
+                << " solver that uses one can stop with a floating-point exception at its start)"
+                << (nFanLeft ? "; " : "") << (nFanLeft ? Foam::name(nFanLeft) : word::null)
+                << (nFanLeft ? " such cells are still singular: use a Gauss gradient scheme on this mesh" : "") << endl;
+    }
     if
     (
         st.merges + st.groupMerges + st.chainMerges + st.moves + st.combined
-      + st.absorbed + st.dropped + st.isolated + st.splits == 0
+      + st.absorbed + st.dropped + st.isolated + st.splits + nFanCells == 0
     )
         return false;                       // nothing changed
     // A rejected trial leaves the kept mesh intact. Cell merges use the

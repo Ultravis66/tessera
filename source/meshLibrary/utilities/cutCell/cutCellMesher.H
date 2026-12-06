@@ -153,6 +153,18 @@ public:
                                 // than 30 degrees (it holds a sharp edge
                                 // of the surface) is not absorbed unless
                                 // it is badly broken
+        bool smallCellsOnly = false;    // only cells under minVolumeFraction of
+                                // their largest neighbour are looked at (of
+                                // the cells with a reference volume, which
+                                // caps what a neighbour counts for; a
+                                // negative one: judged against that volume
+                                // alone), and each is merged with the one
+                                // such neighbour that gives the best merged
+                                // cell, if that is good enough for how small
+                                // it is; nothing else is changed. The pass
+                                // over the cells outside the offset layers,
+                                // once their columns stand
+                                // (layerOuterCellFraction_)
         scalar maxWallRepairDistance = 0;   // metres, zero disables the geometric veto
         wallDistanceTest withinWallDistance{};
     };
@@ -230,6 +242,19 @@ private:
     //- offset layers: a column standing on less than this share of its
     //- grid cell's face is merged into a neighbouring column
     scalar layerMinColumnFraction_;
+
+    //- offset layers: once the columns stand, a cell outside the layers that
+    //- the cut left smaller than this fraction of its largest neighbour
+    //- outside the layers is merged with a neighbouring cell
+    //- (boundaryLayers/minOuterCellFraction, 0: off). Where the layers'
+    //- outer edge crosses a grid cell near one of its corners, what is left
+    //- of the cell is a tetrahedron of down to 0.2^3/6 = 0.0013 of the cell
+    //- (the points are pushed 0.2 of a cell off the cut), between neighbours
+    //- a hundred to a thousand times its volume. Merged before the columns
+    //- are built (cutCell/minCellVolumeFraction) the faces the columns
+    //- stand on are fused and the columns come out uneven; afterwards the
+    //- layers are not touched.
+    scalar layerOuterCellFraction_ = 0;
 
     //- offset layers: where neither layers nor one cell fit under a face of
     //- the layers' outer edge, the grid cell above it reaches down to the

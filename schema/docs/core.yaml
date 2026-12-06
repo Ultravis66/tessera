@@ -1132,3 +1132,25 @@
     of 3e-11). Columns below this share join the neighbour they share the longest edge with and
     use its cells. A merged group that cannot carry layers is taken apart again, and a sliver on
     its own becomes a single cell. 0 switches the merging off.
+"/boundaryLayers minOuterCellFraction":
+  type: scalar
+  default: 0.05
+  range: {min: 0, max: 0.5}
+  tier: advanced
+  tab: Boundary layers
+  label: Smallest cell outside the layers
+  summary: Offset layers only - a cell outside the layers that the cut left under this share of its largest neighbour is merged with a neighbouring cell.
+  help: >
+    Where the layers' outer edge crosses a grid cell near one of its corners, the cut leaves a
+    tetrahedron or a wedge a hundredth to a thousandth of the cells beside it. checkMesh counts
+    such faces only with -allGeometry (volume ratio under 0.01), and a flow solution can fail on
+    them - a propeller at 4 million cells blew up at a blade root after 400 to 650 iterations
+    and runs to a steady state with the merge. Each such cell joins the neighbour outside the
+    layers that gives the best merged cell; no layer cell is changed. A cell under a fifth of
+    this share merges whenever the result is valid and within the repair's targets, its face
+    angles up to 85 degrees; a larger one only where the result is no worse than the two cells
+    are, or within half the targets. Measured with and without - Rotor 37, faces with a volume
+    ratio under 0.01 from 12846 to 901; a propeller at 4 million cells from 25048 to 385; a
+    small one from 1553 to 498, its faces over 70 degrees from 753 to 256; a pipe along the
+    grid, no merge at all. Adds a tenth to a fifth to the meshing time where there are
+    thousands of such cells. 0 switches it off.

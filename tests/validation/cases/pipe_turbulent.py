@@ -104,3 +104,18 @@ y+ 26-48; the flat core is a property of that model setup, not of the mesh (four
 two layer methods agree within 0.3 %).
 """
 
+
+
+def no_outer_merge(m):
+    """The same mesh settings without the merge of the small cells the cut leaves outside offset layers."""
+    return dict(m, boundaryLayers=dict(m['boundaryLayers'], minOuterCellFraction=0))
+
+
+# 2026-12-05: boundaryLayers/minOuterCellFraction (default 0.05) merges the cells the cut leaves under a
+# twentieth of a grid cell outside the layers. These repeat two offset-layer variants without it.
+VARIANTS += [
+    {'name': 'h16_offset_nomerge', 'mesh': no_outer_merge(mesh(D / 16, 4, 'offsetLayers', 6e-4)),
+     'note': 'h16_offset without the merge of small cells outside the layers (minOuterCellFraction 0)'},
+    {'name': 'h20_wf_nomerge', 'mesh': no_outer_merge(dict(mesh(D / 20, 0), boundaryLayers=offset_layers('wall', 0.45e-3, 1.25, 5))),
+     'cores': 8, 'note': 'h20_wf without the merge of small cells outside the layers (minOuterCellFraction 0)'},
+]

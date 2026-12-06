@@ -52,6 +52,8 @@ struct repairStats
     label badInternal = 0, badSkew = 0, badOrtho = 0, badPyr = 0, badWall = 0, failCheckMesh = 0;
     scalar maxSkew = 0, maxOrtho = 0;
     scalar maxAbsorbedSize = 0;                         // cube root of the volume
+    label smallTinyLeft = 0;                            // smallCellsOnly: of those, under a fifth of that fraction
+    label smallLeft = 0;                                // cells left under the asked fraction of their grid cell
     scalar maxAspect = 0;
     label badAspect = 0;
     std::vector<std::pair<point, scalar>> absorbedAt;
@@ -66,7 +68,8 @@ label remapCells
     std::vector<char>& nfBoundary, label& nCells, std::vector<label> newId, label n,
     std::vector<label>* nfPatch = nullptr,              // patch of boundary faces
     const std::vector<label>* cellPatch = nullptr,      // patch for faces of removed cells
-    std::vector<scalar>* cellRef = nullptr,             // a value per cell, renumbered with the cells (largest of merged cells)
+    std::vector<scalar>* cellRef = nullptr,             // a value per cell, renumbered with the cells (largest of merged cells;
+                                                        // 0 is no value: a cell with one keeps it, also a negative one)
     std::vector<label>* faceTag = nullptr,              // a tag per face, kept with the face
     std::vector<label>* cellTag = nullptr,              // a tag per cell (-1 on cells merged away: the cell that stays keeps its own)
     std::vector<label>* cellUid = nullptr               // another such label per cell
@@ -94,7 +97,12 @@ label remapCells
         {
             std::vector<scalar> r2(n, 0);
             for( size_t c = 0; c < cellRef->size() && c < newId.size(); ++c )
-                if( newId[c] >= 0 ) r2[newId[c]] = max(r2[newId[c]], (*cellRef)[c]);
+                if( newId[c] >= 0 )
+                {
+                    scalar& r = r2[newId[c]];
+                    const scalar v = (*cellRef)[c];
+                    if( r == 0 ) r = v; else if( v != 0 ) r = max(r, v);
+                }
             cellRef->swap(r2);
         }
         std::vector<poly> nf2; std::vector<label> o2, n2, p2; std::vector<char> b2;
@@ -292,8 +300,47 @@ void repairCutMesh
     // neighbour, and a boundary-layer cell is thin on purpose.
     auto smallScore = [&](const label c) -> scalar
     {
+        // (the pass over the small cells alone judges them by smallRef below, and
+        // their merges by the faces and shape of the merged cell alone)
+        if( rs.smallCellsOnly ) return 0;
         if( rs.minVolumeFraction <= 0 || !cellRef || VV[c] <= 0 || c >= label(cellRef->size()) ) return 0;
         return rs.minVolumeFraction*(*cellRef)[c]/VV[c];
+    };
+    // smallCellsOnly: the volume a cell is judged against is that of its largest
+    // face neighbour that takes part (a cell with a reference volume: the cells
+    // of the cut and the columns made as one cell; layer cells, thin on purpose,
+    // have none), each for no more than its own reference volume, so "small" is
+    // what a mesh check calls a low volume ratio and a solver sees as a jump in
+    // cell size. 0: the cell takes no part. A cell
+    // with a negative reference volume is judged against that volume alone (a
+    // column made as one cell: see the pass in cutCellMesher.C). The sign goes
+    // with the cell through every renumbering, and a merge with a cell of the
+    // cut ends it (remapCells keeps the largest value).
+    // (Against the grid cell it was cut from, as minVolumeFraction does before
+    // the columns, a corner between cells that are all small counted too: a
+    // diffuser and a pipe along the grid, without one cell under a hundredth of
+    // a neighbour, had such corners merged at the price of their faces' angles.)
+    auto smallRef = [&](const label c, const label notThis = -1) -> scalar
+    {
+        if( !cellRef || c >= label(cellRef->size()) || (*cellRef)[c] == 0 ) return 0;
+        if( (*cellRef)[c] < 0 ) return -(*cellRef)[c];
+        scalar ref = 0;
+        for( const auto& x : cf[c] )
+        {
+            if( nfBoundary[x.first] ) continue;
+            const label o = nfOwn[x.first] == c ? nfNei[x.first] : nfOwn[x.first];
+            if( o == notThis || o >= label(cellRef->size()) || (*cellRef)[o] == 0 ) continue;
+            // (a neighbour counts for no more than its own reference volume, its grid cell:
+            // a cell that has grown by merges made the cells beside it small in turn, and
+            // took them in one a round, forty rounds of two seconds on 1.8 million cells)
+            ref = max(ref, min(VV[o], mag((*cellRef)[o])));
+        }
+        return ref;
+    };
+    auto tooSmall = [&](const label c) -> scalar
+    {
+        if( rs.minVolumeFraction <= 0 || VV[c] <= 0 ) return 0;
+        return rs.minVolumeFraction*smallRef(c)/VV[c];
     };
     // checkMesh's open cell: the faces' area vectors do not sum to nothing.
     // Every edge of such a cell can still be shared by two of its faces: a
@@ -320,6 +367,8 @@ void repairCutMesh
     };
 
     std::vector<std::string> unresolved;
+    // (how many of them the log lists; CFMESH_REPAIR_REPORTS in the environment asks for more)
+    const label nUnresolvedShown = std::getenv("CFMESH_REPAIR_REPORTS") ? label(std::atoi(std::getenv("CFMESH_REPAIR_REPORTS"))) : label(12);
     // after rs.rounds rounds, carry on only while faces that fail checkMesh
     // remain (small skewness gains must not use up the rounds)
     const label hardRounds = 4*rs.rounds;
@@ -373,6 +422,8 @@ void repairCutMesh
     // where the rounds' time goes (printed when the repair took a while)
     scalar tLists = 0, tGeometry = 0, tScores = 0, tChanges = 0, tApply = 0;
     label fewestFailing = labelMax, sinceFewer = 0;
+    // (the small cells outside the layers: the merges of the first round, and whether the rounds have run out, see below)
+    label firstRoundChanges = 0; bool smallDone = false;
     auto wall = []() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     for( label round = 0; round < hardRounds && mode != 2; ++round )
     {
@@ -418,6 +469,7 @@ void repairCutMesh
             # endif
             for( label f = 0; f < nF; ++f )
             {
+                if( rs.smallCellsOnly ) continue;
                 if( frozenByTag && frozenCell(nfOwn[f]) && (nfBoundary[f] || frozenCell(nfNei[f])) ) continue;
                 const scalar s = faceScore(f);
                 if( s > 1 ) mine.push_back({s, f});
@@ -428,6 +480,16 @@ void repairCutMesh
             for( label c = 0; c < nCells; ++c )
             {
                 if( frozenByTag && frozenCell(c) ) continue;
+                if( rs.smallCellsOnly )
+                {
+                    // (only the cells that are small and nothing else)
+                    if( VV[c] > 0 && cf[c].size() >= 4 )
+                    {
+                        const scalar a = min(tooSmall(c), 0.5*INVALID);
+                        if( a > 1 ) mine.push_back({a, -1 - c});
+                    }
+                    continue;
+                }
                 // (a cell of fewer than four faces is no cell, whatever its volume: checkMesh calls it illegal)
                 if( VV[c] <= 0 || cf[c].size() < 4 || cellOpen(c) ) mine.push_back({2*INVALID, -1 - c});
                 else
@@ -455,7 +517,30 @@ void repairCutMesh
             probeBad->erase(std::unique(probeBad->begin(), probeBad->end()), probeBad->end());
             return;
         }
+        // (the cells round a point, as the pass over the small cells outside the layers sees them:
+        // CFMESH_SMALL_PROBE="x y z radius")
+        if( rs.smallCellsOnly && std::getenv("CFMESH_SMALL_PROBE") )
+        {
+            double px = 0, py = 0, pz = 0, pr = 0;
+            if( std::sscanf(std::getenv("CFMESH_SMALL_PROBE"), "%lf %lf %lf %lf", &px, &py, &pz, &pr) == 4 )
+                for( label c = 0; c < nCells; ++c )
+                {
+                    if( mag(CC[c] - point(px, py, pz)) > pr ) continue;
+                    Info<< "SMALLPROBE round " << round + 1 << " cell at " << CC[c] << " vol " << VV[c] << " reference "
+                        << ((cellRef && c < label(cellRef->size())) ? (*cellRef)[c] : scalar(0)) << " judged against " << smallRef(c)
+                        << " score " << tooSmall(c) << "; neighbours";
+                    for( const auto& x : cf[c] )
+                    {
+                        if( nfBoundary[x.first] ) { Info<< " [wall]"; continue; }
+                        const label o = nfOwn[x.first] == c ? nfNei[x.first] : nfOwn[x.first];
+                        Info<< " [vol " << VV[o] << " reference " << ((cellRef && o < label(cellRef->size())) ? (*cellRef)[o] : scalar(0)) << "]";
+                    }
+                    Info<< endl;
+                }
+        }
         if( bad.empty() && !(round == 0 && nfPatch && !rs.uniteSmallOn.empty()) ) break;     // (the small boundary faces are united in the first round whatever the scores)
+        // (the small cells outside the layers are no failures to go on for)
+        if( rs.smallCellsOnly && (round >= rs.rounds || smallDone) ) break;
         if( round >= rs.rounds )
         {
             label nFail = 0;
@@ -642,7 +727,7 @@ void repairCutMesh
                 for( size_t i = 0; i < pf.size(); ++i ) bEdgeUse[edgeKey(pf[i], pf[(i + 1) % pf.size()])] += dv;
             }
         };
-        label changes = 0;
+        label changes = 0, tinyChanges = 0;
         auto touch = [&](const label c)
         {
             touched[c] = 1;
@@ -688,8 +773,11 @@ void repairCutMesh
         // to apply with the merge.
         struct comboOp { label keep; std::vector<label> dead; poly loop; };
         const scalar combineCos = std::cos(8.0*M_PI/180.0);
+        // partsOut (two values): the result's score without the non-orthogonality of its
+        // internal faces, and the largest such angle in degrees
         auto evalMerge = [&](const std::vector<label>& S, rscore& before,
-                             std::vector<comboOp>* ops = nullptr) -> rscore
+                             std::vector<comboOp>* ops = nullptr, scalar* volOut = nullptr,
+                             scalar* partsOut = nullptr) -> rscore
         {
             before = scoreFaces(S);
             auto inS = [&](const label c) { return std::find(S.begin(), S.end(), c) != S.end(); };
@@ -862,7 +950,9 @@ void repairCutMesh
                 sm += cmptMag(x.A);
             }
             const point C = mag(vol) > VSMALL ? point(sumVC/vol) : est;
+            if( volOut ) *volOut = vol;
             rscore r;
+            scalar noAngle = 0, angleMax = 0;
             // (an open cell stays one unless the merge takes the folded face away)
             vector sumOut = Zero; scalar sumOutMag = 0;
             for( const vface& x : V ) { sumOut += x.A; sumOutMag += mag(x.A); }
@@ -873,8 +963,9 @@ void repairCutMesh
             {
                 const scalar mn = min(sm.x(), min(sm.y(), sm.z())), mxc = max(sm.x(), max(sm.y(), sm.z()));
                 r.add(max(mxc/(mn + 1e-150), (sm.x() + sm.y() + sm.z())/6.0/std::pow(vol, 2.0/3.0))/rs.maxAspect, INVALID);
+                noAngle = r.mx;
                 // the merged cell against the largest grid cell in it
-                if( rs.minVolumeFraction > 0 && cellRef )
+                if( rs.minVolumeFraction > 0 && cellRef && !rs.smallCellsOnly )
                 {
                     scalar vRef = 0;
                     for( const label c : S ) if( c < label(cellRef->size()) ) vRef = max(vRef, (*cellRef)[c]);
@@ -883,9 +974,21 @@ void repairCutMesh
             }
             for( const vface& x : V )
             {
-                if( x.nb < 0 ) r.add(boundaryScoreG(x.c, x.pts, x.A, C), INVALID);
-                else r.add(internalScoreG(x.c, x.pts, x.A, C, CC[x.nb]), INVALID);
+                if( x.nb < 0 )
+                {
+                    const scalar sc = boundaryScoreG(x.c, x.pts, x.A, C);
+                    r.add(sc, INVALID);
+                    if( sc < INVALID ) noAngle = max(noAngle, sc);
+                }
+                else
+                {
+                    scalar skew = 0, angle = 0;
+                    const scalar sc = internalScoreG(x.c, x.pts, x.A, C, CC[x.nb], &skew, &angle);
+                    r.add(sc, INVALID);
+                    if( sc < INVALID ) { noAngle = max(noAngle, skew/rs.maxSkew); angleMax = max(angleMax, angle); }
+                }
             }
+            if( partsOut ) { partsOut[0] = noAngle; partsOut[1] = angleMax; }
             return r;
         };
         auto largestNeighbourVol = [&](const label c) -> scalar
@@ -1212,11 +1315,27 @@ void repairCutMesh
                         for( const label q : pFaces[w] ) if( q != f && q != g ) return false;
             return true;
         };
+        // a cell all of whose inner faces go to one neighbour: its boundary
+        // faces are kept apart (see cutCellFinalRepair.H: with one boundary
+        // face it has two directions to its neighbours, and a least-squares
+        // gradient is singular there; its wall face is divided for that)
+        auto oneNeighbourCell = [&](const label c) -> bool
+        {
+            label nb = -1;
+            for( const auto& y : cf[c] )
+            {
+                if( faceDead[y.first] || nfBoundary[y.first] ) continue;
+                const label o = other(y.first, c);
+                if( nb < 0 ) nb = o; else if( o != nb ) return false;
+            }
+            return nb >= 0;
+        };
         auto combinable = [&](const label f, const label g) -> bool
         {
             if( g == f || faceDead[g] || faceDead[f] ) return false;
             if( rs.keepBoundaryFaces && nfBoundary[f] ) return false;
             if( nfBoundary[f] != nfBoundary[g] || nfOwn[f] != nfOwn[g] ) return false;
+            if( nfBoundary[f] && oneNeighbourCell(nfOwn[f]) ) return false;
             // a cell keeps at least four faces. Counted over the faces still
             // alive: the list of a cell's faces is not rebuilt after every
             // change, and two combinations on one cell in a row (the side
@@ -1581,6 +1700,7 @@ void repairCutMesh
                 if( faceDead[f] || !nfBoundary[f] ) continue;
                 const label pI = (*nfPatch)[f];
                 if( pI < 0 || pI >= label(rs.uniteSmallOn.size()) || !rs.uniteSmallOn[pI] ) continue;
+                if( oneNeighbourCell(nfOwn[f]) ) continue;      // (kept apart, see there)
                 scalar total = 0;
                 for( const auto& y : cf[nfOwn[f]] )
                     if( !faceDead[y.first] && nfBoundary[y.first] && (*nfPatch)[y.first] == pI ) total += mag(fA[y.first]);
@@ -1758,7 +1878,7 @@ void repairCutMesh
         // (none: with the report of what was tried). Reads the mesh as it
         // stands; what it changes while trying (a point moved and put back)
         // lies at the item's own cells.
-        struct cand { rscore before, after; int kind; std::vector<label> cells; label pt; point to; label g = -1; poly loop; std::vector<comboOp> ops; bool big = false; bool cone = false; };
+        struct cand { rscore before, after; int kind; std::vector<label> cells; label pt; point to; label g = -1; poly loop; std::vector<comboOp> ops; bool big = false; bool cone = false; scalar vol = 0; scalar parts[2] = {0, 0}; };
         struct decision
         {
             bool found = false;                 // a change was chosen: best
@@ -1802,7 +1922,7 @@ void repairCutMesh
                 auto addMerge = [&](const std::vector<label>& S, const int kind = 0)
                 {
                     cand c; c.kind = kind; c.cells = S; c.pt = -1; c.to = Zero;
-                    if( !batchMerges ) c.after = evalMerge(S, c.before, &c.ops);
+                    if( !batchMerges ) c.after = evalMerge(S, c.before, &c.ops, &c.vol, c.parts);
                     cands.push_back(c);
                 };
                 if( I.size() == 2 ) addMerge(I);
@@ -1813,6 +1933,8 @@ void repairCutMesh
                         if( nfBoundary[x.first] ) continue;
                         const label o = other(x.first, c);
                         if( std::find(I.begin(), I.end(), o) != I.end() || touched[o] ) continue;
+                        // (a small cell outside the layers joins a cell of the grid, never a layer cell)
+                        if( rs.smallCellsOnly && !(cellRef && o < label(cellRef->size()) && (*cellRef)[o] != 0) ) continue;
                         addMerge({c, o});
                         if( rs.groupMerges ) nbrs.push_back(o);
                     }
@@ -1853,7 +1975,7 @@ void repairCutMesh
                     scoreMergeCandidates(firstMerge, cands.size(), nThreads, [&](size_t i)
                     {
                         cand& c = cands[i];
-                        c.after = evalMerge(c.cells, c.before, &c.ops);
+                        c.after = evalMerge(c.cells, c.before, &c.ops, &c.vol, c.parts);
                     });
                 lapKind(1);
                 if( rs.moves )
@@ -1927,6 +2049,7 @@ void repairCutMesh
                 };
                 for( const label c : I )
                 {
+                    if( rs.smallCellsOnly ) continue;
                     // a cell that is only small (its faces and shape pass) is
                     // merged or left alone, never absorbed: absorbing moves the
                     // wall in by the size of the cell (pipe test, 2026-11-21:
@@ -2128,6 +2251,44 @@ void repairCutMesh
                 // faces, merges, moves, chain merges, a pyramid split, then
                 // absorbing), else the largest improvement
                 const cand* best = nullptr;
+                // The small cells outside the layers: only merges with one neighbour, and only those that
+                // leave the merged cell valid and its faces and shape within the bar below, or no worse than
+                // the worst the two cells have now. Of those that end the smallness, the one whose worst
+                // face scores best. Where every neighbour is as small (a cluster of slivers at a junction
+                // of walls), the largest merged cell: it is looked at again in the next round.
+                if( rs.smallCellsOnly )
+                {
+                    const cand* bestSmall = nullptr;
+                    for( const cand& x : cands )
+                    {
+                        if( x.kind != 0 || x.after.nInv > 0 || x.vol <= 0 ) continue;
+                        // how far under the limit the smallest of the two is. A cell under a fifth of
+                        // the limit (a flake between a cell and the wall, a corner the cut left) merges
+                        // whenever the result is within the targets but for the angle of its faces,
+                        // which may reach 85 degrees: a few faces between the target and that are
+                        // less harm to a solver than a cell a hundredth of its neighbours. A larger
+                        // one does no such harm as it is, and merges only where the result is as
+                        // good as the two cells are now, or within half the targets. (Up to the
+                        // targets: a pipe and a cylinder along the grid, without one cell under a
+                        // hundredth of a neighbour, went from 28 and 38 degrees to 60 and 53.)
+                        scalar under = 0;
+                        for( const label c : x.cells ) under = max(under, tooSmall(c));
+                        const bool tiny = under >= 5;
+                        const scalar bar = (tiny || x.before.nInv > 0) ? scalar(1) : scalar(0.5);
+                        if( !(x.after.mx <= bar || (x.before.nInv == 0 && x.after.mx <= x.before.mx)
+                           || (tiny && x.parts[0] <= 1 && x.parts[1] <= max(rs.maxNonOrtho, scalar(85)))) ) continue;
+                        scalar ref = 0;
+                        for( const label c : x.cells )
+                            ref = max(ref, smallRef(c, x.cells.size() == 2 ? x.cells[c == x.cells[0] ? 1 : 0] : label(-1)));
+                        if( x.vol >= rs.minVolumeFraction*ref )
+                        {
+                            if( !best || x.after.mx < best->after.mx ) best = &x;
+                        }
+                        else if( !bestSmall || x.vol > bestSmall->vol ) bestSmall = &x;
+                    }
+                    if( !best ) best = bestSmall;
+                }
+                if( !rs.smallCellsOnly )
                 for( const int kind : {3, 0, 1, 4, 5, 2} )
                 {
                     // (before absorbing: a wall face handed over that leaves its cells valid, see below)
@@ -2161,7 +2322,7 @@ void repairCutMesh
                 // targets keeps the sliver, and the merged cell fails again when a point moves. (Keeping
                 // such a cell from being absorbed while a merge left it valid was tried: all six merged
                 // cells of a wing's tip failed in a later round and were absorbed then, twice the size.)
-                if( !best )
+                if( !best && !rs.smallCellsOnly )
                 {
                     bool bigCell = false;
                     for( const cand& x : cands ) if( x.kind == 5 && x.cone && substantialWallCell(x.cells[0]) ) bigCell = true;
@@ -2169,7 +2330,7 @@ void repairCutMesh
                         for( const cand& x : cands )
                             if( !best && x.kind == 5 && x.cone && x.after.nInv == 0 && x.after.mx <= 1.25 && better(x.after, x.before) ) best = &x;
                 }
-                if( !best )
+                if( !best && !rs.smallCellsOnly )
                 {
                     scalar bestGain = 0;
                     for( const cand& x : cands )
@@ -2197,6 +2358,27 @@ void repairCutMesh
                     }
                     os  << "; best change (after - before) merge " << bk[0] << ", move " << bk[1] << ", absorb " << bk[2]
                         << ", combine faces " << bk[3] << ", chain merge " << bk[4] << ", pyramid split " << bk[5];
+                    if( rs.smallCellsOnly )
+                    {
+                        // the neighbours it could have joined, and what each merge would give
+                        label nLayerNb = 0, nBusy = 0;
+                        for( const label c : I )
+                            for( const auto& y : cf[c] )
+                            {
+                                if( nfBoundary[y.first] ) continue;
+                                const label o = other(y.first, c);
+                                if( !(cellRef && o < label(cellRef->size()) && (*cellRef)[o] != 0) ) ++nLayerNb;
+                                else if( touched[o] ) ++nBusy;
+                            }
+                        os  << "; " << nLayerNb << " faces to layer cells, " << nBusy << " to cells changed this round; merges tried:";
+                        for( const cand& x : cands )
+                        {
+                            if( x.kind != 0 ) continue;
+                            os  << " [with a cell of volume " << (x.cells.size() > 1 ? VV[x.cells[1]] : scalar(0))
+                                << ": merged volume " << x.vol << ", " << x.after.nInv << " invalid, score "
+                                << x.after.mx << " (before " << x.before.mx << ", " << x.before.nInv << " invalid)]";
+                        }
+                    }
                     report = os.str();
                 }
             D.found = best != nullptr;
@@ -2246,12 +2428,20 @@ void repairCutMesh
         std::vector<char> lookedAhead;
         std::vector<label> nearChange;                  // per cell: the stamp of the last change within four rings
         nearChangePtr = &nearChange;
-        if( nThreads > 1 && bad.size() >= 16 && !getenv("CFMESH_REPAIR_SERIAL") )
+        // (not for the small cells outside the layers: a look there tries a few merges of two
+        // cells and costs less than keeping account, after each of tens of thousands of merges,
+        // of the cells within four rings whose looks it has made stale. Rotor 37, 37 600 looks:
+        // 38 s with the looks made ahead on 6 threads, 5 s one after the other, the same merges.)
+        if( nThreads > 1 && bad.size() >= 16 && !rs.smallCellsOnly && !getenv("CFMESH_REPAIR_SERIAL") )
         {
             ahead.resize(bad.size());
             lookedAhead.assign(bad.size(), 0);
             nearChange.assign(nCells, label(-1));
         }
+        // items found with a cell changed in this round: such a cell stays so to the round's end,
+        // so the search for the next items to look at passes them by without reading them again
+        // (with tens of thousands of items close together that search took most of the time)
+        std::vector<char> outThisRound(bad.size(), 0);
         for( size_t badI = 0; badI < bad.size(); ++badI )
         {
             const std::pair<scalar, label>& b = bad[badI];
@@ -2261,7 +2451,8 @@ void repairCutMesh
             if( skip ) continue;
             // the neighbourhood's current score
             scalar before = 0;
-            for( const label c : I ) before = max(before, cellScore(c));
+            if( rs.smallCellsOnly ) { for( const label c : I ) before = max(before, min(tooSmall(c), 0.5*INVALID)); }
+            else for( const label c : I ) before = max(before, cellScore(c));
             if( before <= 1 ) continue;            // fixed by an earlier change
 
             // nothing to do for it at the last look, and nothing it read
@@ -2277,7 +2468,7 @@ void repairCutMesh
                         if( changedStamp[u] > it->second.stamp ) { same = false; break; }
                     if( same && !checkQuiet )
                     {
-                        if( unresolved.size() < 12 ) unresolved.push_back(it->second.report);
+                        if( label(unresolved.size()) < nUnresolvedShown ) unresolved.push_back(it->second.report);
                         ++nPassedOver;
                         continue;
                     }
@@ -2310,15 +2501,20 @@ void repairCutMesh
                     std::vector<label> batch{label(badI)};
                     std::vector<scalar> beforeOf{before};
                     ++nAgainFirst;
-                    for( size_t j = badI + 1; j < bad.size() && label(batch.size()) < most; ++j )
+                    // (in a bounded stretch of the list: with tens of thousands of items, most
+                    // of them looked at already or quiet, searching all of it each time took
+                    // most of the pass. Which items are looked at ahead changes no decision.)
+                    const size_t searchEnd = min(bad.size(), badI + 1 + size_t(max(label(256), 16*most)));
+                    for( size_t j = badI + 1; j < searchEnd && label(batch.size()) < most; ++j )
                     {
-                        if( stillGood(j) ) continue;
+                        if( outThisRound[j] || stillGood(j) ) continue;
                         const std::vector<label> J = cellsOf(bad[j]);
                         bool skipJ = false;
                         for( const label c : J ) if( touched[c] ) skipJ = true;
-                        if( skipJ ) continue;
+                        if( skipJ ) { outThisRound[j] = 1; continue; }
                         scalar bj = 0;
-                        for( const label c : J ) bj = max(bj, cellScore(c));
+                        if( rs.smallCellsOnly ) { for( const label c : J ) bj = max(bj, min(tooSmall(c), 0.5*INVALID)); }
+                        else for( const label c : J ) bj = max(bj, cellScore(c));
                         if( bj <= 1 || (!checkQuiet && isQuiet(keyOf(bad[j]))) ) continue;
                         batch.push_back(j);
                         beforeOf.push_back(bj);
@@ -2354,7 +2550,7 @@ void repairCutMesh
             const cand* best = D->found ? &D->best : nullptr;
             const std::string& report = D->report;
             const std::vector<label>& reach = D->reach;
-            if( !best && unresolved.size() < 12 ) unresolved.push_back(report);
+            if( !best && label(unresolved.size()) < nUnresolvedShown ) unresolved.push_back(report);
             if( !best )
             {
                 // last resort for an inverted tiny cell: drop it
@@ -2503,9 +2699,23 @@ void repairCutMesh
                 noteRemoved(c);
             }
             ++changes;
+            if( rs.smallCellsOnly && b.first >= 5 ) ++tinyChanges;
         }
         lap(tChanges);
         if( !changes ) break;
+        // The small cells outside the layers: nearly all merges are made in the first two or three
+        // rounds. After those a round finds one or two (a cell that grows one neighbour at a time and
+        // stays small) and costs as much as the first: every round rebuilds the lists of the whole mesh.
+        // A propeller on a fine grid, 1.8 million cells: 5792 merges in the first round, 537 in the
+        // second, 31 in the third, then 41 in 27 rounds of 3 s. So the rounds end with the first that
+        // makes under a hundredth of the first round's merges, unless it still merged a cell under a
+        // fifth of the limit: those are the cells a solver fails on, and they are worth a round each.
+        if( rs.smallCellsOnly )
+        {
+            if( roundTrace ) Info<< "REPAIRSMALL round " << round + 1 << " merges " << changes << " of them of a cell under a fifth of the limit " << tinyChanges << endl;
+            if( round == 0 ) firstRoundChanges = changes;
+            else if( !tinyChanges && 100*changes < firstRoundChanges ) smallDone = true;
+        }
         rebuild = false;
         // pyramid splits: a new point, a new cell and its side triangles
         // (owner: the old cell, the lower label; outward from it)
@@ -2665,7 +2875,7 @@ void repairCutMesh
         // small cells left: under a tenth of the largest neighbour (what an
         // explicit solver's time step feels), and under the asked fraction
         {
-            label nTenth = 0, nAsked = 0;
+            label nTenth = 0, nAsked = 0, nTiny = 0;
             scalar worst = GREAT;
             for( label c = 0; c < nCells; ++c )
             {
@@ -2676,7 +2886,8 @@ void repairCutMesh
                 const scalar ratio = VV[c]/v;
                 worst = min(worst, ratio);
                 if( ratio < 0.1 ) ++nTenth;
-                if
+                if( rs.smallCellsOnly ) { const scalar u = tooSmall(c); if( u > 1 ) ++nAsked; if( u >= 5 ) ++nTiny; }
+                else if
                 (
                     rs.minVolumeFraction > 0 && cellRef && c < label(cellRef->size())
                  && VV[c] < rs.minVolumeFraction*(*cellRef)[c]
@@ -2685,7 +2896,10 @@ void repairCutMesh
             Info<< "Cut cells: small cells: " << nTenth << " under a tenth of their largest neighbour's volume"
                 << " (smallest " << worst << ")";
             if( rs.minVolumeFraction > 0 && cellRef )
-                Info<< "; " << nAsked << " under the asked " << rs.minVolumeFraction << " of their grid cell";
+                Info<< "; " << nAsked << " under the asked " << rs.minVolumeFraction
+                    << (rs.smallCellsOnly ? " of their largest neighbour outside the layers" : " of their grid cell");
+            st.smallLeft = nAsked;
+            st.smallTinyLeft = nTiny;
             Info<< endl;
         }
         if( nFewFaces )

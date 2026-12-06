@@ -264,11 +264,16 @@ A repair stage then removes the faces checkMesh would reject: it combines faces,
 cells, moves free points, splits a pyramid off behind a small wall face and, last,
 absorbs a small wall cell into the wall. Every change is scored with checkMesh's own
 formulas. With boundary layers the repair runs again after the layers and after each
-quality pass.
+quality pass. A cell left with one neighbour and one wall face (a pyramid split off behind
+a wall face is one) has its wall face divided into triangles round the face's centre: a
+least-squares gradient needs three directions in a cell, and that cell had two.
 
 `legacyEnhanced` and `constraintPlanner` use snapped cells when `cutCell/enabled` is false
 or omitted, and cut cells when it is true. `legacy` supports only snapped cells.
-`offsetLayers` always uses cut cells at the outer edge of the layers.
+`offsetLayers` always uses cut cells at the outer edge of the layers. Once the layers
+stand, a cell outside them that the cut left under `boundaryLayers/minOuterCellFraction`
+(0.05) of its largest neighbour is merged with a neighbouring cell outside the layers;
+0 switches that off.
 
 Patches that were triangulated separately meet along open seams: edges that one
 triangle uses, as where a blade stands on a hub. Which side of the surface a grid point
