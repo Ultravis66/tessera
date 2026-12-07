@@ -93,13 +93,19 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
         // inlet, outlet) keeps its whole hair in that plane, whatever the
         // faces around it were given to: the side of the layer column is
         // part of the flat patch and must lie in its plane exactly
-        std::vector<label> flatOf(nCap, -1);
+        // (A point in two such planes, at the corner of an inlet and a periodic side over a hub,
+        // keeps its hair in both: on the line where they meet. Kept in the nearer one only, its
+        // foot was the nearest point of the line where the wall meets that plane, which on a hub
+        // that is not square to the inlet lies a little inside the domain: the corner column's
+        // side leaned 10 to 20 micrometres out of the inlet plane, its faces were no part of the
+        // inlet any more and became wall, as high as the layers, at every such corner.)
+        std::vector<label> flatOf(nCap, -1), flatOf2(nCap, -1);
         scalar thickMax = 0;
         forAll(layeredRegion, pI) thickMax = max(thickMax, thick[pI]);
         for( label i = 0; i < nCap; ++i )
         {
             const point& x = P[capPoints[i]];
-            scalar best = GREAT;
+            scalar best = GREAT, second = GREAT;
             for( label r = 0; r < nSurfPatches; ++r )
             {
                 if( !flatRegion[r] || layeredRegion[r] ) continue;
@@ -108,14 +114,33 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                 // in the plane: also near the patch itself, not its extension
                 point pw; scalar d2; label t2;
                 octree_.findNearestSurfacePointInRegion(pw, d2, t2, r, x);
-                if( t2 < 0 || d2 > 1e-8 + 100*d*d || d2 >= best ) continue;
-                best = d2; flatOf[i] = r;
+                if( t2 < 0 || d2 > 1e-8 + 100*d*d ) continue;
+                if( d2 < best )
+                {
+                    if( flatOf[i] >= 0 && mag(flatNormal[flatOf[i]] & flatNormal[r]) < 1 - 1e-6 ) { second = best; flatOf2[i] = flatOf[i]; }
+                    best = d2; flatOf[i] = r;
+                }
+                else if( d2 < second && mag(flatNormal[flatOf[i]] & flatNormal[r]) < 1 - 1e-6 ) { second = d2; flatOf2[i] = r; }
             }
             if( flatOf[i] >= 0 ) otherPatch[i] = flatOf[i];
         }
         auto intoPlane = [&](const label r, const point& x) -> point
         {
             return x - ((x - flatPoint[r]) & flatNormal[r])*flatNormal[r];
+        };
+        // onto the line where two planes meet
+        auto intoPlanes = [&](const label r1, const label r2, const point& x) -> point
+        {
+            const vector& n1 = flatNormal[r1]; const vector& n2 = flatNormal[r2];
+            const scalar c = n1 & n2, d1 = (x - flatPoint[r1]) & n1, d2 = (x - flatPoint[r2]) & n2;
+            const scalar den = 1 - c*c;
+            if( den < 1e-12 ) return x - d1*n1;
+            return x + ((c*d2 - d1)/den)*n1 + ((c*d1 - d2)/den)*n2;
+        };
+        // a cap point's place in its flat boundary, or boundaries
+        auto intoFlat = [&](const label i, const point& x) -> point
+        {
+            return flatOf2[i] >= 0 ? intoPlanes(flatOf[i], flatOf2[i], x) : intoPlane(flatOf[i], x);
         };
 
         // The boundary a hair is kept in is one its wall runs into (a hub
@@ -140,6 +165,47 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                     << " their hairs go to their own wall" << endl;
         }
 
+        // A point of the outer edge that lies on a wall itself: there the layers end. On the
+        // layered wall where its layers have thinned to nothing (beside a rim it shares with a wall
+        // that has none: surfaceData::rimLimit), or on a wall without layers next to the layered
+        // one. Such a point is its own foot: its hair has no length, and the columns at it close
+        // in a wedge. Found by where the point is, not by the faces it shares: a point of the outer
+        // edge shared with a face given to the wall without layers, but standing off that wall
+        // (beside a blade, below its tip, a tenth of the layers off the blade's side), was taken
+        // for one on it, and the wall face of its column stood off the wall with it. (Not a point
+        // that touches the wall across a gap from its own: as above.)
+        std::vector<char> onWall(nCap, 0);
+        std::vector<label> wallOf(nCap, -1);
+        {
+            boolList wallLike(surf.patches().size(), false);
+            forAll(wallLike, r) wallLike[r] = r < nSurfPatches && (layeredRegion[r] || gapPartner[r]);
+            label nOn = 0, nOff = 0;
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 256) reduction(+ : nOn, nOff)
+            # endif
+            for( label i = 0; i < nCap; ++i )
+            {
+                const point& x = P[capPoints[i]];
+                point q; scalar d2; label t2, r2;
+                octree_.findNearestSurfacePointWithin(q, d2, t2, r2, x, 1e-3*thickMax, &wallLike);
+                if( r2 >= 0 && r2 < nSurfPatches && !layeredRegion[r2] )
+                {
+                    point nl; scalar dd; label tt, region;
+                    octree_.findNearestSurfacePoint(nl, dd, tt, region, x, 10, true, &layeredRegion);
+                    if( region >= 0 && region < nSurfPatches && keepClear[region][r2] ) r2 = -1;
+                }
+                if( r2 >= 0 && r2 < nSurfPatches ) { onWall[i] = 1; wallOf[i] = r2; ++nOn; }
+                else if( otherPatch[i] >= 0 && flatOf[i] < 0 && !layeredRegion[otherPatch[i]] && gapPartner[otherPatch[i]] )
+                {
+                    otherPatch[i] = -1; ++nOff;
+                }
+            }
+            if( nOn || nOff )
+                Info<< "Offset layers: " << nOn << " points of the layers' outer edge lie on a wall (the layers end"
+                    << " there: each is its own foot); " << nOff << " share a face of a wall without layers but stand"
+                    << " off it, and keep their hair to the layered wall" << endl;
+        }
+
         auto onLayeredWall = [&](const point& x) -> point
         {
             point nl; scalar d2; label t2, region;
@@ -152,14 +218,15 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
         # endif
         for( label i = 0; i < nCap; ++i )
         {
+            if( onWall[i] ) { W[i] = P[capPoints[i]]; continue; }
             W[i] = onLayeredWall(P[capPoints[i]]);
             if( flatOf[i] >= 0 )
             {
                 // between the wall and the plane until the image settles on
                 // the line where they meet; it ends in the plane exactly
                 for( label it = 0; it < 12; ++it )
-                    W[i] = onLayeredWall(intoPlane(flatOf[i], W[i]));
-                W[i] = intoPlane(flatOf[i], W[i]);
+                    W[i] = onLayeredWall(intoFlat(i, W[i]));
+                W[i] = intoFlat(i, W[i]);
             }
             else if( otherPatch[i] >= 0 )
             {
@@ -216,7 +283,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                             if( u > -0.5 && u < 1.5 ) { W[i] = keA[e] + u*ab; done = true; }
                         }
                     }
-                    if( !done ) W[i] = intoPlane(flatOf[i], kv.second);
+                    if( !done ) W[i] = intoFlat(i, kv.second);
                 }
             }
             # ifdef USE_OMP
@@ -295,6 +362,13 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
         std::vector<char> noHair(nCap, 0);
         std::vector<label> rimWall(nCap, -1);          // the wall without layers a roll stands on
         label nRimFeet = 0;
+        for( label i = 0; i < nCap; ++i )
+            if( onWall[i] )
+            {
+                W[i] = P[capPoints[i]];
+                rimFoot[i] = 1; noHair[i] = 1; ++nRimFeet;
+                if( !layeredRegion[wallOf[i]] ) rimWall[i] = wallOf[i];
+            }
         {
             boolList bareWall(surf.patches().size(), false);
             bool any = false;
@@ -310,6 +384,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                 # endif
                 for( label i = 0; i < nCap; ++i )
                 {
+                    if( onWall[i] ) continue;
                     if( otherPatch[i] >= 0 )
                     {
                         if( bareWall[otherPatch[i]] )
@@ -476,8 +551,8 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                     if( flatOf[i] >= 0 )
                     {
                         for( label it = 0; it < 6; ++it )
-                            W[i] = onLayeredWall(intoPlane(flatOf[i], W[i]));
-                        W[i] = intoPlane(flatOf[i], W[i]);
+                            W[i] = onLayeredWall(intoFlat(i, W[i]));
+                        W[i] = intoFlat(i, W[i]);
                     }
                 }
             }
@@ -577,8 +652,8 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                     if( flatOf[i] >= 0 )
                     {
                         for( label it = 0; it < 6; ++it )
-                            W[i] = onLayeredWall(intoPlane(flatOf[i], W[i]));
-                        W[i] = intoPlane(flatOf[i], W[i]);
+                            W[i] = onLayeredWall(intoFlat(i, W[i]));
+                        W[i] = intoFlat(i, W[i]);
                     }
                 }
         }
@@ -603,8 +678,18 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
         // their mean on the wall, so the cell under the face ends in a point
         // there and has no wall face. (Two such faces were the last two
         // lumps of wall on a propeller's blade roots.)
-        label nPointed = 0;
+        // Faces next to each other treated so move each other's feet: a face between two of them is
+        // left with its feet at the points of its neighbours, in a line along the edge, a wall face
+        // without area and with three corners. No cell stands on that either (propeller, 8 layers
+        // 1.5 cells thick: one such cell, invalid, removed whole by the final repair, a lump of wall
+        // as high as the layers). The faces are gone over again until none has such an image; in
+        // the later rounds only an image without area, so that the feet of a whole row of faces
+        // along the edge do not run together one after the other.
+        label nPointed = 0, nPointedAgain = 0;
         if( layerJoinFailedColumns_ )
+        for( label pointRound = 0; pointRound < 10; ++pointRound )
+        {
+            label nThisRound = 0;
             for( label f = 0; f < nF0; ++f )
             {
                 if( !capFace[f] ) continue;
@@ -612,7 +697,20 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                 const scalar areaRatio = imageOf(nf[f], cs);
                 // (clearly so: an image that stands on end under its face, as on the rim of a thin disc,
                 // carries a valid cell and keeps its feet)
-                if( !(areaRatio < 0.06 || cs < -0.2) ) continue;
+                if( pointRound == 0 ? !(areaRatio < 0.06 || cs < -0.2) : !(areaRatio < 1e-3) ) continue;
+                if( pointRound > 0 )
+                {
+                    // feet in one or two points already: the cell ends in a point or an edge, and has no wall face
+                    std::vector<point> distinct;
+                    for( const label v : nf[f] )
+                    {
+                        const point& w = W[capIndex[v]];
+                        bool isNew = true;
+                        for( const point& d : distinct ) if( mag(d - w) <= 1e-9*surfSize ) { isNew = false; break; }
+                        if( isNew ) distinct.push_back(w);
+                    }
+                    if( distinct.size() < 3 ) continue;
+                }
                 bool onFan = true, plain = true;
                 point mean = Zero;
                 for( const label v : nf[f] )
@@ -635,8 +733,11 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                     oj << f << " areaRatio " << areaRatio << " cos " << cs << " capArea " << mag(a) << " at " << ctr.x() << ' ' << ctr.y() << ' ' << ctr.z() << "\n";
                 }
                 for( const label v : nf[f] ) W[capIndex[v]] = mean;
-                ++nPointed;
+                ++(pointRound == 0 ? nPointed : nPointedAgain);
+                ++nThisRound;
             }
+            if( !nThisRound ) break;
+        }
         // Inside a concave wall (a pipe) the columns widen towards the wall:
         // every wall face is larger than the grid face its column stands
         // on, and the wall is followed that much more coarsely. (Pipe of
@@ -795,6 +896,12 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
                 if( flatOf[i] >= 0 )
                 {
                     to -= (to & flatNormal[flatOf[i]])*flatNormal[flatOf[i]];
+                    if( flatOf2[i] >= 0 )
+                    {
+                        // (in two: along the line where they meet)
+                        vector u = flatNormal[flatOf[i]] ^ flatNormal[flatOf2[i]];
+                        if( mag(u) > VSMALL ) { u /= mag(u); to = (to & u)*u; }
+                    }
                     if( mag(to) < 1e-6 ) continue;
                     to /= mag(to);
                 }
@@ -1853,7 +1960,21 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
         {
             if( !capFace[f] || gRoot(f) != f ) continue;
             areaAll += capArea[f];
-            if( mode[f] == 2 ) { ++nNoColumn; areaNone += capArea[f]; continue; }
+            if( mode[f] == 2 )
+            {
+                ++nNoColumn; areaNone += capArea[f];
+                // (noted where the lump it leaves is tall against the face: the caller can thin the layers there)
+                point foot = Zero; scalar hair = 0;
+                for( const label v : nf[f] ) { const point& w = W[root(capIndex[v])]; foot += w; hair += mag(P[v] - w); }
+                foot /= scalar(nf[f].size()); hair /= scalar(nf[f].size());
+                if( std::getenv("CFMESH_ABSORB_DEBUG") )
+                    Info<< "NOCOLUMN foot " << foot << " hair " << hair << " sqrtArea " << std::sqrt(max(capArea[f], scalar(0)))
+                        << " members " << label(members[f].size()) << " why " << label(why[f]) << endl;
+                if( hair >= 0.1*std::sqrt(max(capArea[f], scalar(0))) )
+                    failedLayerSpots().push_back(layerRetreat{foot, hair,
+                        (nfPatch[f] >= 0 && nfPatch[f] < label(thick.size())) ? thick[nfPatch[f]] : scalar(0)});
+                continue;
+            }
             if( mode[f] == 3 ) { colBase[f] = nfOwn[f]; continue; }
             colBase[f] = nNewCells;
             if( mode[f] == 0 )
@@ -2357,7 +2478,8 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
             << nLayerCells << " cells) between the cut and the wall; " << nFanFaces
             << " cap faces around sharp convex edges had their hairs spread (" << nFanPoints
             << " points), " << nFlatLeft << " still have a wall face without area, "
-            << nTurnedLeft << " a wall face turned over (" << nPointed << " such faces had their feet put in one point); "
+            << nTurnedLeft << " a wall face turned over (" << nPointed << " such faces had their feet put in one point, and "
+            << nPointedAgain << " faces between them left with feet in a line); "
             << nCrossed << " columns have a hair pointing the wrong way" << endl;
         Info<< "Offset layers: " << nSliverFaces << " columns standing on under " << layerMinColumnFraction_
             << " of a grid face merged into a neighbour (" << nTakenApart << " merged groups taken apart again); "
@@ -2373,7 +2495,7 @@ void cutCellMesher::cutLayerColumns(const surfaceData& surface, cutMeshData& cut
             << nNoColumn << " faces (" << 100*areaNone/max(areaAll, VSMALL)
             << " %) got no column, the wall stands at the layers' outer edge there ("
             << nNoColumnOnBare << " of them over a wall without layers, and of its patch); "
-            << nRimFeet << " cap points of a roll over the rim of the layered walls stand on the wall next to them" << endl;
+            << nRimFeet << " points of the layers' outer edge at a rim of the layered walls stand on the wall next to them" << endl;
 
         // the opened faces are gone
         if( nOpen )

@@ -24,7 +24,8 @@ cutCellMesher::surfaceData::surfaceData(const cutCellMesher& mesher)
     sp(surf.points()),
     nTri(surf.size()),
     nSurfPatches(surf.patches().size()),
-    layerEdgeSlope_(mesher.layerEdgeSlope_)
+    layerEdgeSlope_(mesher.layerEdgeSlope_),
+    layerRimClear_(mesher.layerRimClear_)
 {}
 
 
@@ -85,6 +86,65 @@ bool cutCellMesher::surfaceData::seamFeature(const label tri, const label featur
     return seamEdge.count(edgeKey(t[feature - 1], t[feature % 3])) > 0;
 }
 
+// Where a sharp edge of the walls ends on the edge at which the surface
+// stops at an exactly cut flat boundary (a trailing edge that runs out
+// through a side plane), the surface continued "straight on" is not the plane
+// through the vertex normal: that normal is the mean of the two walls of the
+// edge, weighted by the corner angles of their triangles there, and for a
+// knife edge it can point anywhere between them. The plane square to it was a
+// flat wall across the wake behind the edge's end, as far out as the vertex
+// is the nearest point of the surface: with layers, an outer edge beyond the
+// plane standing two layer thicknesses to the side of a swept wing's trailing
+// edge, cap faces 10 to 18 mm from the wall in the cells astride the plane
+// with no column, and the wall 20 mm off there. Past such a vertex the two
+// walls continue each in its own plane, on its own side of the edge's line,
+// and the edge along that line: the distance is that to the nearer of the
+// two half planes (for a point beyond the line: to the line).
+bool cutCellMesher::surfaceData::seamWedgeAt
+(
+    const label tri, const label feature, const point& x, const boolList* only,
+    scalar& d, bool& fluid, vector* grad
+) const
+{
+    if( seamWedges.empty() || tri < 0 || feature < 4 ) return false;
+    const label v = surf[tri][feature - 4];
+    const auto it = seamWedges.find(v);
+    if( it == seamWedges.end() ) return false;
+    const seamWedge& w = it->second;
+    const vector r = x - sp[v];
+    const label T[2] = {w.t1, w.t2};
+    const vector* M[2] = {&w.m1, &w.m2};
+    scalar a[2];
+    d = GREAT;
+    vector dir = vector::zero;
+    for( label i = 0; i < 2; ++i )
+    {
+        a[i] = r & fn[T[i]];
+        if( only && !(*only)[surf[T[i]].region()] ) continue;
+        const scalar s = r & *M[i];
+        const scalar di = s <= 0 ? mag(a[i]) : std::sqrt(a[i]*a[i] + s*s);
+        if( di < d )
+        {
+            d = di;
+            // (from the nearest point of that wall to x)
+            dir = s <= 0 ? (a[i] >= 0 ? fn[T[i]] : vector(-fn[T[i]])) : vector(a[i]*fn[T[i]] + s*(*M[i]));
+        }
+    }
+    if( d >= GREAT ) return false;
+    // the second wall lies behind the first or on it (a plate): a convex
+    // edge, with x in the flow where either wall has it in front; at a
+    // concave edge, where both have
+    const bool convex = (w.m2 & fn[w.t1]) > -0.17;
+    fluid = convex ? (a[0] > 0 || a[1] > 0) : (a[0] > 0 && a[1] > 0);
+    if( grad )
+    {
+        const scalar l = mag(dir);
+        *grad = l > VSMALL ? vector(dir/l) : fn[T[0]];
+        if( !fluid ) *grad = -*grad;
+    }
+    return true;
+}
+
 // ---- bodies that overlap. Which side of the surface a point lies on
 // goes by the nearest triangle. Where two closed bodies overlap, part of
 // each body's surface lies inside the other, and a point inside body B
@@ -143,6 +203,12 @@ scalar cutCellMesher::surfaceData::rawSignedF(const point& p, point& nearest, la
     // cut exactly, the surface continues straight on: the value is the
     // distance to the plane of its last triangle. The cut then runs
     // smoothly up to and past the flat boundary, whose plane clips it.
+    // (where a sharp edge of the walls ends there: its two walls, see seamWedgeAt)
+    if( seamFeature(tri, feature) )
+    {
+        scalar dw; bool fluid;
+        if( seamWedgeAt(tri, feature, p, nullptr, dw, fluid) ) return fluid ? dw : -dw;
+    }
     if( seamFeature(tri, feature) && mag(pn) > VSMALL ) return s/mag(pn);
     // (next to a part of one body's surface that lies inside another body: not in the flow)
     if( hiddenActive && s >= 0 && maybeHidden[tri] && insideOtherBody(p, triComp[tri]) ) return -d;
@@ -276,7 +342,50 @@ scalar cutCellMesher::surfaceData::limitedThickness(const point& x, const point&
         octree_.findNearestSurfacePointWithin(q, d2, t2, r2, x, T/gapKappa, &keepClear[pl]);
         if( r2 >= 0 ) T = max(min(T, gapKappa*std::sqrt(d2)), 0.1*T);
     }
+    if( rtCell > 0 ) T = retreatLimit(foot, T, thick[pl]);
+    if( rmCell > 0 ) T = rimLimit(foot, T, thick[pl]);
     return edgeLimit(foot, T);
+}
+
+// Where the last mesh could not keep its layers they are a tenth as thick,
+// out to the height they had there, and grow from that by knifeEdgeSlope
+// times the distance beyond it.
+scalar cutCellMesher::surfaceData::retreatLimit(const point& foot, const scalar T, const scalar T0) const
+{
+    const vector g = (foot - rtOrigin)/rtCell;
+    const auto it = rtGrid.find(keKey(label(std::floor(g.x())), label(std::floor(g.y())), label(std::floor(g.z()))));
+    if( it == rtGrid.end() ) return T;
+    scalar best = T;
+    for( const label e : it->second )
+        best = min(best, max(max(0.1*T0, rtKeep[e]), layerEdgeSlope_*max(scalar(0), mag(foot - rtAt[e]) - rtDepth[e])));
+    return best;
+}
+
+// Towards an edge where the layered wall ends at a sharp convex edge with a
+// wall that has no layers, the layers thin to nothing: none within
+// rimClearCells cells of the edge (rmClear), growing from there by
+// knifeEdgeSlope times the distance. (boundaryLayers/rimClearCells 0: a
+// tenth at the edge itself, growing by that slope from it, as before.)
+scalar cutCellMesher::surfaceData::rimLimit(const point& foot, const scalar T, const scalar T0) const
+{
+    const vector g = (foot - rmOrigin)/rmCell;
+    const auto it = rmGrid.find(keKey(label(std::floor(g.x())), label(std::floor(g.y())), label(std::floor(g.z()))));
+    if( it == rmGrid.end() ) return T;
+    scalar best = T;
+    for( const label e : it->second )
+    {
+        const vector ab = rmB[e] - rmA[e];
+        const scalar u = max(scalar(0), min(scalar(1), ((foot - rmA[e]) & ab)/max(ab & ab, VSMALL)));
+        const scalar d = mag(foot - (rmA[e] + u*ab));
+        best = min(best, layerRimClear_ > 0 ? layerEdgeSlope_*max(scalar(0), d - rmClear[e])
+                                            : max(0.1*T0, layerEdgeSlope_*d));
+    }
+    return best;
+}
+
+bool cutCellMesher::surfaceData::thinnedOut(const point& foot, const label pl) const
+{
+    return rmCell > 0 && layerRimClear_ > 0 && rimLimit(foot, thick[pl], thick[pl]) <= noLayers(pl);
 }
 
 // distance to the nearest layered wall minus its layer thickness there,
@@ -284,16 +393,113 @@ scalar cutCellMesher::surfaceData::limitedThickness(const point& x, const point&
 // distance s to it; nearestL comes in as the nearest surface point.
 // thickL: the thickness used (the patch's, or less in a gap)
 scalar cutCellMesher::surfaceData::layerDistance(const point& x, const label tri, const scalar s,
-                                                point& nearestL, label& patchL, scalar* thickL) const
+                                                point& nearestL, label& patchL, scalar* thickL, label* nearL) const
 {
+    if( nearL ) *nearL = -1;
+    // Where the layers have thinned to nothing (beside the rim they share with a
+    // wall that has none) there is no outer edge: the wall is cut there, like
+    // one without layers, and the answer is that of no layered wall in reach.
+    auto none = [&](const label pl) -> scalar
+    {
+        if( nearL ) *nearL = pl;
+        if( thickL ) *thickL = 0;
+        patchL = -1;
+        return GREAT;
+    };
+    // A point outside the domain, beyond a flat boundary that is cut exactly,
+    // next to the edge where a layered wall stops at that boundary (its
+    // "seam"). The wall itself continues straight on there (rawSignedF: the
+    // distance to the plane of its last triangle), and the plane clips it.
+    // The layers were measured from the wall as it is, from the seam: their
+    // outer edge came round the seam down to the continued wall, and in every
+    // grid cell astride the plane it was cut on a slope from the full
+    // thickness inside to nothing outside. Layers thinner than asked all
+    // along the plane; and in a cell astride two planes, a face so far down
+    // that it no longer counted as a face of the outer edge, got no column
+    // and stayed a wall face with the sides of the columns round it standing
+    // open. (Rotor 37 with 3.5 mm cells at a shroud with layers of 0.45 mm:
+    // the outer edge 0.08 mm off the wall at the corner of the periodic
+    // plane and the outlet.) So, outside the domain only:
+    //   - where the wall meets the plane squarely or leans over the flow
+    //     towards it, the layers continue straight on with the wall, at
+    //     their thickness;
+    //   - where the wall leans away (an obtuse corner in the flow), the
+    //     value is that of the point of the plane straight below: the outer
+    //     edge comes up to the plane as inside and goes on unchanged.
+    // Inside the domain nothing changes: there the outer edge of an obtuse
+    // corner is the round about the seam, and the hairs of its points end on
+    // the seam. (Continued straight inside as well, that region grew from
+    // the round to a wedge as long as the thickness over the sine of the
+    // angle, with every foot still on the seam: where a blade leaves through
+    // a periodic side at 17 degrees, faces 1.5 mm from the wall without a
+    // column, where there had been one of 0.45 mm.)
+    auto pastSeam = [&](const label t, scalar& dW, point& foot, point& at) -> void
+    {
+        if( !nClipPlanes || t < 0 || t >= nTri ) return;
+        label feature = 0;
+        const labelledTri& tt = surf[t];
+        const point q = closestOnTriangle(x, sp[tt[0]], sp[tt[1]], sp[tt[2]], feature);
+        if( !seamFeature(t, feature) ) return;
+        vector pn = pseudoNormal(t, feature);
+        if( mag(pn) <= VSMALL ) return;
+        pn /= mag(pn);
+        // the flat boundaries through the seam there that x lies beyond
+        point xp = x; bool beyond = false, away = false;
+        for( label r = 0; r < nSurfPatches; ++r )
+        {
+            if( !clipRegion[r] ) continue;
+            if( mag((q - flatPoint[r]) & clipNormal[r]) > max(10*flatResidual[r], 1e-6*surfSize) ) continue;
+            const scalar out = -((xp - flatPoint[r]) & clipNormal[r]);
+            if( out <= clipTol ) continue;
+            beyond = true;
+            // (the wall's normal, into the flow, has a part into the domain across the plane: it leans away)
+            if( (pn & clipNormal[r]) > 1e-3 ) away = true;
+            xp += out*clipNormal[r];
+        }
+        if( !beyond ) return;
+        // A sharp edge of the layered walls ends there (seamWedgeAt): its
+        // two walls continue past the plane. As on the plane itself, where
+        // the nearest point of the walls from the point of the plane straight
+        // below lies inside the domain (the edge leans over the flow): the
+        // value there, and from there on as the continued walls have it.
+        // Where it lies on the seam (the edge leans away), the value there
+        // goes on unchanged, as for a wall that leans away.
+        {
+            scalar dx, dp; bool fluid;
+            if( seamWedgeAt(t, feature, x, &layeredRegion, dx, fluid) && seamWedgeAt(t, feature, xp, &layeredRegion, dp, fluid) )
+            {
+                point nl; scalar d2; label t2, region;
+                octree_.findNearestSurfacePointWithin(nl, d2, t2, region, xp, mag(xp - q)*(1 + 1e-9) + VSMALL, &layeredRegion);
+                const scalar dT = region >= 0 ? std::sqrt(d2) : mag(xp - q);
+                bool inside = region >= 0;
+                for( label r = 0; r < nSurfPatches && inside; ++r )
+                {
+                    if( !clipRegion[r] ) continue;
+                    if( mag((q - flatPoint[r]) & clipNormal[r]) > max(10*flatResidual[r], 1e-6*surfSize) ) continue;
+                    if( ((nl - flatPoint[r]) & clipNormal[r]) <= max(max(10*flatResidual[r], 1e-6*surfSize), 0.02*dT) ) inside = false;
+                }
+                if( inside ) { dW = max(scalar(0), dT + dx - dp); return; }
+                at = xp;
+                dW = dT;
+                foot = region >= 0 ? nl : q;
+                return;
+            }
+        }
+        if( !away ) { dW = mag((x - q) & pn); return; }
+        point nl; scalar d2; label t2, region;
+        octree_.findNearestSurfacePointWithin(nl, d2, t2, region, xp, mag(xp - q)*(1 + 1e-9) + VSMALL, &layeredRegion);
+        at = xp;
+        if( region >= 0 ) { dW = std::sqrt(d2); foot = nl; }
+        else { dW = mag(xp - q); foot = q; }
+    };
     if( tri >= 0 && layeredRegion[surf[tri].region()] )
     {
         patchL = surf[tri].region();
-        // (with flat boundaries cut exactly, s past the wall's edge is
-        // the distance to the wall continued straight on; the layers
-        // need the distance to the wall itself)
-        const scalar dW = nClipPlanes ? mag(x - nearestL) : mag(s);
-        const scalar T = limitedThickness(x, nearestL, dW, patchL);
+        scalar dW = nClipPlanes ? mag(x - nearestL) : mag(s);
+        point at = x;
+        pastSeam(tri, dW, nearestL, at);
+        const scalar T = limitedThickness(at, nearestL, dW, patchL);
+        if( T <= noLayers(patchL) ) return none(patchL);
         if( thickL ) *thickL = T;
         return dW - T;
     }
@@ -307,9 +513,13 @@ scalar cutCellMesher::surfaceData::layerDistance(const point& x, const label tri
     octree_.findNearestSurfacePointWithin(nearestL, d2, t2, region, x, range, &layeredRegion);
     patchL = region;
     if( region < 0 ) return GREAT;
-    const scalar T = limitedThickness(x, nearestL, std::sqrt(d2), region);
+    scalar dW = std::sqrt(d2);
+    point at = x;
+    pastSeam(t2, dW, nearestL, at);
+    const scalar T = limitedThickness(at, nearestL, dW, region);
+    if( T <= noLayers(region) ) return none(region);
     if( thickL ) *thickL = T;
-    return std::sqrt(d2) - T;
+    return dW - T;
 }
 
 
@@ -537,9 +747,69 @@ void cutCellMesher::cutSurfaceData(surfaceData& surface, gridData& grid)
                     seamVertex[label(kv.first >> 32)] = 1;
                     seamVertex[label(kv.first & 0xffffffffULL)] = 1;
                 }
+            // the sharp edges of the walls that end on a seam (seamWedgeAt):
+            // an edge between two triangles of the walls that turn by more
+            // than 20 degrees across it, with an end on a seam; at a vertex
+            // where several end, the sharpest
+            {
+                std::unordered_map<unsigned long long, std::pair<label, label>> wallsAt;
+                for( label t = 0; t < nTri; ++t )
+                {
+                    if( clipTri[t] ) continue;
+                    for( label k = 0; k < 3; ++k )
+                    {
+                        const label a = surf[t][k], b = surf[t][(k + 1) % 3];
+                        if( !seamVertex[a] && !seamVertex[b] ) continue;
+                        const unsigned long long key = edgeKey(a, b);
+                        if( seamEdge.count(key) ) continue;
+                        const auto ins = wallsAt.emplace(key, std::make_pair(t, label(-1)));
+                        if( !ins.second ) ins.first->second.second = ins.first->second.second == -1 ? t : label(-2);
+                    }
+                }
+                std::unordered_map<label, scalar> sharpest;
+                for( const auto& kv : wallsAt )
+                {
+                    const label t1 = kv.second.first, t2 = kv.second.second;
+                    if( t2 < 0 ) continue;
+                    const label ends[2] = {label(kv.first >> 32), label(kv.first & 0xffffffffULL)};
+                    for( label k = 0; k < 2; ++k )
+                    {
+                        const label v = ends[k], u = ends[1 - k];
+                        if( !seamVertex[v] ) continue;
+                        vector e = sp[u] - sp[v];
+                        if( mag(e) <= VSMALL ) continue;
+                        e /= mag(e);
+                        auto across = [&](const label t, vector& m) -> bool
+                        {
+                            label o = -1;
+                            for( label j = 0; j < 3; ++j ) if( surf[t][j] != v && surf[t][j] != u ) o = surf[t][j];
+                            if( o < 0 ) return false;
+                            vector r = sp[o] - sp[v];
+                            r -= (r & e)*e;
+                            if( mag(r) <= 1e-12*surfSize ) return false;
+                            m = -r/mag(r);
+                            return true;
+                        };
+                        surfaceData::seamWedge w;
+                        if( !across(t1, w.m1) || !across(t2, w.m2) ) continue;
+                        // (1: the two walls lie on each other, a plate; -1: one continues the other)
+                        const scalar c = w.m1 & w.m2;
+                        if( c <= -0.9397 ) continue;
+                        const auto sIt = sharpest.find(v);
+                        if( sIt != sharpest.end() && sIt->second >= c ) continue;
+                        sharpest[v] = c;
+                        w.t1 = t1; w.t2 = t2;
+                        surface.seamWedges[v] = w;
+                    }
+                }
+            }
             surface.buildNormals();
         }
-        Info<< "Cut cells: " << nClipPlanes << " flat boundaries are cut exactly by their plane" << endl;
+        Info<< "Cut cells: " << nClipPlanes << " flat boundaries are cut exactly by their plane";
+        if( !surface.seamWedges.empty() )
+            Info<< "; " << label(surface.seamWedges.size()) << " sharp edges of the other patches end on one"
+                << " (their two walls are continued past it, each in its own plane)";
+        Info<< endl;
     }
 
     // ---- layers in a gap. A layer of constant thickness closes a gap that

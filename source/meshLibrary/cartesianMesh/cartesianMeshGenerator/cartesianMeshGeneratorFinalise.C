@@ -43,6 +43,10 @@ License
 #include "runSummary.H"
 #include "cartesianMeshGeneratorHelpers.H"
 #include "cutCellMesher.H"
+#include "threadBudget.H"
+
+#include <unordered_map>
+#include <vector>
 
 namespace Foam
 {
@@ -64,6 +68,129 @@ void cartesianMeshGenerator::finaliseMesh()
     reportLayerCoverage();
     // cut cells: last local repair of faces that would fail checkMesh
     cutCellFinalRepair();
+}
+
+
+// ---------------------------------------------------------------------------
+// Wall check: how far the finished boundary stands from the input surface.
+// A point of a sound wall face lies on the surface: it is a point where the
+// surface cut a grid edge, or the foot of a layer column. A point off it is
+// wall that no step put there on purpose: a cell absorbed into the wall, a
+// face of the layers' outer edge that got no column or was not taken for one.
+// checkMesh sees none of this, and each cause found so far was found by eye;
+// so the mesher measures the result itself, whatever the cause, says what it
+// found, and (offset layers) hands every place where the wall stands off by
+// more than 0.15 of the layer thickness to the retreat, which thins the
+// layers there and meshes again.
+// Measured: every point of a wall face against all walls of the surface (a
+// face may reach across the junction of two patches, a blade's foot on a hub,
+// with every point on the surface: those are counted apart, by the distance
+// from their own patch); every point of a face on a flat boundary that is cut
+// exactly against that boundary.
+// ---------------------------------------------------------------------------
+namespace
+{
+void wallCheck
+(
+    const polyMeshGen& mesh, const meshOctree& octree,
+    const std::vector<std::vector<label>>& regions,
+    const boolList& wallRegions,
+    const dictionary& thickness, const bool feedRetreat
+)
+{
+    scopeTimer timer_("cartesianMeshGenerator::wallCheck");
+    const pointFieldPMG& points = mesh.points();
+    const faceListPMG& faces = mesh.faces();
+    const PtrList<boundaryPatch>& bnd = mesh.boundaries();
+    scalar farthest = 0; point farAt(vector::zero); label farPatch = -1;
+    label nMeasured = 0, nOff = 0, nBridge = 0, nSpots = 0;
+    std::vector<label> offOf(bnd.size(), 0);
+    std::vector<scalar> farOf(bnd.size(), 0);
+    forAll(bnd, p)
+    {
+        if( size_t(p) >= regions.size() || regions[p].empty() ) continue;
+        bool isWall = false;
+        for( const label r : regions[p] ) if( r < wallRegions.size() && wallRegions[r] ) isWall = true;
+        const label start = bnd[p].patchStart(), n = bnd[p].patchSize();
+        // the patch's points, each measured once
+        std::unordered_map<label, label> at;
+        std::vector<label> pts;
+        for( label f = start; f < start + n; ++f )
+            forAll(faces[f], i)
+                if( at.emplace(faces[f][i], label(pts.size())).second ) pts.push_back(faces[f][i]);
+        std::vector<scalar> dist(pts.size(), 0), distOwn(pts.size(), 0);
+        std::vector<point> foot(pts.size());
+        boolList ownRegions(wallRegions.size(), false);
+        for( const label r : regions[p] ) if( r < ownRegions.size() ) ownRegions[r] = true;
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 256)
+        # endif
+        for( label i = 0; i < label(pts.size()); ++i )
+        {
+            const point x = points[pts[i]];
+            // one search for a point on its own patch (nearly every point);
+            // a second, among the patch's own triangles, only where the
+            // nearest wall is another patch's
+            point q; scalar d2; label t, r = -1;
+            octree.findNearestSurfacePoint(q, d2, t, r, x, 10, true, isWall ? &wallRegions : &ownRegions);
+            if( r < 0 ) { foot[i] = x; continue; }
+            dist[i] = std::sqrt(d2);
+            distOwn[i] = dist[i];
+            foot[i] = q;
+            if( isWall && !ownRegions[r] )
+            {
+                point qo; scalar o2; label to, ro = -1;
+                octree.findNearestSurfacePoint(qo, o2, to, ro, x, 10, false, &ownRegions);
+                if( ro >= 0 ) distOwn[i] = std::sqrt(o2);
+            }
+        }
+        const scalar T = thickness.lookupOrDefault<scalar>(bnd[p].patchName(), 0);
+        for( label f = start; f < start + n; ++f )
+        {
+            const face& fc = faces[f];
+            if( fc.size() < 3 ) continue;
+            scalar d = 0, dOwn = 0; label worst = at[fc[0]];
+            forAll(fc, i)
+            {
+                const label k = at[fc[i]];
+                if( dist[k] > d ) { d = dist[k]; worst = k; }
+                dOwn = max(dOwn, distOwn[k]);
+            }
+            vector a(vector::zero);
+            for( label i = 1; i + 1 < fc.size(); ++i )
+                a += 0.5*((points[fc[i]] - points[fc[0]]) ^ (points[fc[i + 1]] - points[fc[0]]));
+            const scalar size = std::sqrt(mag(a));
+            ++nMeasured;
+            if( d > farthest ) { farthest = d; farAt = points[pts[worst]]; farPatch = p; }
+            farOf[p] = max(farOf[p], d);
+            if( d > 0.05*size ) { ++nOff; ++offOf[p]; }
+            else if( dOwn > 0.05*size ) ++nBridge;
+            if( feedRetreat && T > 0 && d > 0.15*T )
+            {
+                cutCellMesher::failedLayerSpots().push_back(cutCellMesher::layerRetreat{foot[worst], d, T});
+                ++nSpots;
+            }
+        }
+    }
+    if( !nMeasured ) return;
+    Info<< "Wall check: of " << nMeasured << " boundary faces " << nOff
+        << " have a point farther from the input surface than a twentieth of the face's own size";
+    if( farPatch >= 0 )
+        Info<< "; the farthest point stands " << farthest << " m off, at " << farAt << " on " << bnd[farPatch].patchName();
+    Info<< endl;
+    if( nOff )
+    {
+        Info<< "Wall check: by patch (faces, farthest point):";
+        forAll(bnd, p) if( offOf[p] ) Info<< " " << bnd[p].patchName() << " " << offOf[p] << " " << farOf[p];
+        Info<< endl;
+    }
+    if( nBridge )
+        Info<< "Wall check: " << nBridge << " more faces lie on the surface with every point, but reach from their own patch onto"
+            << " another (across the junction of two walls, which the mesh does not follow sharply there)" << endl;
+    if( nSpots )
+        Info<< "Wall check: " << nSpots << " faces stand off a wall with offset layers by more than 0.15 of the layers'"
+            << " thickness there (places for the layers to retreat from)" << endl;
+}
 }
 
 
@@ -105,8 +232,8 @@ bool cartesianMeshGenerator::cutCellFinalRepair()
     // generated subpatches. An unmapped destination cannot authorise a removal.
     std::vector<std::vector<label>> regions;
     cutCellMesher::wallDistanceTest withinDistance;
-    if( cutSettings.found("maxWallRepairDistance") && octreePtr_
-     && &octreePtr_->surface() == surfacePtr_ )
+    const bool haveSource = octreePtr_ && &octreePtr_->surface() == surfacePtr_;
+    if( haveSource )
     {
         regions.resize(mesh_.boundaries().size());
         const auto& patches = octreePtr_->surface().patches();
@@ -118,6 +245,9 @@ bool cartesianMeshGenerator::cutCellFinalRepair()
             forAll(mesh_.boundaries(), p)
                 if( mesh_.boundaries()[p].patchName() == target ) regions[p].push_back(r);
         }
+    }
+    if( haveSource && cutSettings.found("maxWallRepairDistance") )
+    {
         withinDistance = [&](const point& x, label patch, scalar tolerance)
         {
             if( patch < 0 || size_t(patch) >= regions.size() ) return false;
@@ -126,11 +256,33 @@ bool cartesianMeshGenerator::cutCellFinalRepair()
             return false;
         };
     }
-    return cutCellMesher::finalRepair
+    const bool repaired = cutCellMesher::finalRepair
     (
         mesh_, cutSettings,
         thickness.size() ? &thickness : nullptr, finalHeightPatches_, withinDistance
     );
+    // schema-path: cutSettings = /cutCell
+    if( haveSource && cutSettings.lookupOrDefault<bool>("wallCheck", true) )
+        wallCheck
+        (
+            mesh_, *octreePtr_, regions,
+            cutCellMesher::lastCutRegions().size() == octreePtr_->surface().patches().size()
+          ? cutCellMesher::lastCutRegions()
+          : boolList(octreePtr_->surface().patches().size(), true),
+            thickness,
+            cutCellMesher::offsetLayers(meshDict_) && thickness.size()
+         && cutSettings.lookupOrDefault<bool>("wallCheckRetreat", true)
+        );
+    // the size of the grid cells at each place the layers could not be kept
+    // (the retreat refines there where thinning gains nothing)
+    if( haveSource )
+        for( cutCellMesher::layerRetreat& s : cutCellMesher::failedLayerSpots() )
+        {
+            if( s.h > 0 ) continue;
+            const label leaf = octreePtr_->findLeafContainingVertex(s.at);
+            if( leaf >= 0 ) s.h = octreePtr_->returnLeaf(leaf).size(octreePtr_->rootBox());
+        }
+    return repaired;
 }
 
 

@@ -265,3 +265,268 @@ layers, the first cell included, are thinner than asked.
 Not done: the wall cell size is not kept out to the layers' outer edge (walls asked at 10 mm
 gave columns 16 mm wide under the 34 mm stack: the refinement round a layered wall should reach
 as far as its layers); the repair still makes one change per neighbourhood per round.
+
+## Lumps, third round (2026-12-06): columns absorbed by the final repair, and the retreat
+
+Seen by eye on a propeller with a stack of 4.8 mm (8 layers from 0.2 mm at ratio 1.3) on 3.1 mm
+cells, no edge refinement, none of the settings above: eight lumps of wall as high as the layers.
+241 wall points lay off the surface, up to 4.87 mm. Seven of the eight were single-cell columns
+that the final repair had "absorbed into the wall" (a wall face without area, or skewed 6 to 11
+against a limit of 4); the eighth was the one face that "got no column". On Rotor 37 with a tip
+that has no layers the same thing happens about 1 100 times along the tip rim, where the blade
+layers roll over the edge onto the tip (tip area 16 % too large), at the published sizes as well
+as at coarser ones, and in the mesh of November too: it is not new, the meshes that looked right
+used the settings of the sections above (layers on the tip, `maxGapFraction 0.14`,
+`knifeEdgeThickness 0.5`) or a stack thinner than the cells.
+
+What was changed (all on by default, no setting needed):
+
+- The final repair counts a whole layer column as a large cell (`cutCellRepair.H`, where a cell
+  becomes a candidate for being absorbed): a column whose depth reaches the pit limit is absorbed
+  only when no other change mends it. Propeller: 7 absorbed columns to 3.
+- The "feet put in one point" rule is repeated (`cutLayerColumns.H`). Putting the feet of a face
+  in one point leaves the faces beside it with their feet in a line, a wall face without area
+  that the first pass did not see. Later rounds take those (area under a thousandth of the cap
+  face, feet in three or more distinct points). Propeller: 3 to 2.
+- The retreat, `boundaryLayers/retreatFromFailedColumns` (default 1 round then, 2 since the fourth round below, 0 off). Both kinds of
+  place (a column absorbed by the final repair, a cap face that got no column) are noted with
+  their height, if that is at least a quarter of the cells round them. If there are any, the mesh
+  is made once more with the layers a tenth as thick at those places, growing back by
+  `knifeEdgeSlope` times the distance beyond one layer height (`surfaceData::retreatLimit`,
+  applied in `limitedThickness`, so the cut, the feet and the columns all see it). A lump as high
+  as the layers becomes a dent a tenth as deep. Propeller: 2 to 0, wall points more than 1 mm off
+  142 to 1 (largest 4.87 to 1.35 mm), 60 to 98 s. Rotor 37 at the published sizes with its
+  settings unchanged: points more than 0.1 mm off 5 405 to 276, tip area +15.8 to +0.36 %, cells
+  absorbed 1 072 to 117, 67 to 215 s (one extra pass, and one more for quality). With layers on
+  the tip as well: 127 points.
+
+Not mended by this: with `knifeEdgeThickness 0.5` on that propeller the second pass still absorbs
+8 cells, one of them a whole column (one round is the default; more rounds are allowed, up to 3).
+Near a place the layers retreat from, the first cell is thinner than asked.
+
+What the retreat costs, seen on the same meshes. Where the place is a knife edge thinner than the
+cells, the layers were what made the edge thick enough for the cut; thinned to a tenth, the edge
+is cut back as it is without layers (propeller: one trailing edge 3 mm short over one cell, at
+0.781 -0.049 0.071, where the 4.9 mm lump stood). And the cells there are a tenth the size: at
+Rotor 37's tip rim one tetrahedron 0.02 mm across was left with three faces on one neighbour and
+one on another, singular for a least-squares gradient; the final repair now merges such a cell
+(`cutCellFinalRepair.H`, "cells with one or two neighbours and no wall face"). A milder retreat
+(a quarter instead of a tenth) was not tried; it is the first thing to try if the cut-back edge
+or the small cells are a problem.
+
+The holes seen on the same day through the blades of a coarse Rotor 37 (2 mm cells on blades 0.7
+to 1.5 mm thick) are not a layer fallback: see `cutCell/thinPartCells`. The refinement of thin
+parts measured only patches of type wall, and an STL has no types, so nothing was refined.
+
+## Lumps, fourth round (2026-12-06, later): what the retreat left
+
+Seen by eye on the meshes of the third round: one lump at a propeller blade tip, lumps along one
+blade's tip rim on Rotor 37, and two "inverted-looking" pockets where blade 2 passes through
+periodic plane 2. Each had its own cause, and none was cured by more of the same retreat.
+
+- **Layers that end at a sharp rim** (`cutDistanceField.H`, the block after the knife edges;
+  `surfaceData::rimLimit`). Where a layered wall ends at a sharp convex edge (the knife-edge
+  angle) with a wall without layers, the layers rolled over the rim onto the bare wall, and the
+  grid cells beside the roll (9 to 28 inner faces each, one of them invalid) were absorbed. The
+  retreat took those places one by one and never finished: 648 places noted on Rotor 37 at the
+  published sizes. Now the layers thin towards such an edge from the first pass, to a tenth at
+  the edge, growing by `knifeEdgeSlope` times the distance. The edges are found on the surface:
+  an edge of a layered triangle with no layered triangle on its other side, a triangle of a
+  patch without layers within 0.3 of the layer thickness of its midpoint, the two normals at the
+  knife-edge angle or more, and convex. First pass: whole columns absorbed 484 to 38, places
+  noted 648 to 12, tallest lump along the rim 0.17 to 0.075 mm (0.045 mm is the thinned stack
+  itself).
+- **A retreat at a knife edge keeps half a cell** (`rtKeep`, set where the retreat places are
+  read). The propeller's last lump: the retreat thinned the layers to 0.48 mm at a knife-sharp
+  blade tip in 3.1 mm cells, the cut then could not take the layers' outer edge round the knife,
+  clipped the tip and left a lump of 1.35 mm. With half a cell kept there the lump is gone and
+  no place is left after the first round; the largest offset is 0.21 mm, where two sliver
+  cells of under a millimetre were absorbed.
+- **Two rounds by default.** On Rotor 37 at the published sizes one place on a blade's trailing
+  edge is thinned in the first round, and a new one appears 1.35 mm along the same edge, where
+  the layers come back to full thickness (a face of the layers' outer edge 0.08 mm across with
+  its normal along the edge, a step in that edge). The second round takes it and nothing
+  follows; a third round changed nothing. A round is made only while a place is left, so the
+  other meshes cost the same as with one.
+- **Where the layers end at a flat boundary, thin parts need two cells** (the thin-part step of
+  the octree creator). Blade 2 is 0.72 mm thick in 1 mm cells where it meets the periodic plane:
+  1.62 cells with its layers, over the limit of 1.5, so it was not refined. The face of the
+  layers' outer edge in the cell at the plane (a quad of 0.77 mm) is not a cap face and gets no
+  column, and the sides of the columns beside it stand open: two pockets, at 0.22097 -0.03883
+  0.00371 and 0.22193 -0.03870 0.00375. A layered triangle within its own reach (two cells) of
+  a triangle of a patch without layers now uses 2 instead of 1.5. Both pockets gone; 1.4 to
+  3.2 % more cells on Rotor 37, none on the propeller.
+
+- **A column is told by its reach** (`pitDepthOf` in `cutCellRepair.H`). The third round's rule
+  that a whole column is absorbed only when nothing else mends it measured the cell's height
+  along the normal of its wall faces. The cell of a fan wrapped round a knife edge (13 inner
+  faces, one wall face of a tenth of a cell at one end, skewed 7) is flat along that normal and
+  was absorbed in every pass, unnoted: a lump 0.45 mm high across blade 3's leading edge at
+  0.20695 -0.00242 0.00167, in the mesh of the third round too. A cell whose points lie as far from its
+  wall faces' points as three quarters of the layer thickness (the column limit before it is
+  capped by the wall face's width) now counts with that distance as its height. A split behind
+  the wall face takes the cell instead. Measured against the capped limit, slivers with a small
+  wall face at the propeller's tip counted as columns too; the uncapped limit leaves them alone. Rotor 37 at the published sizes: no wall point
+  more than 0.1 mm off the surface is left.
+
+Tried and not kept:
+
+- More retreat rounds as the cure for the rim and for the propeller tip: the failure moves along
+  the edge (propeller lump 1.35 to 0.84 mm after two more passes).
+- A tenth at knife edges, and the knife-edge thinning settings on the propeller
+  (`knifeEdgeThinFrom 1`, `knifeEdgeThickness 0.5`): 13 and 9 lumps of up to 3 mm instead of one.
+- Counting a face as a cap face by its points on a clip plane (`facePatches`): the pocket at the
+  periodic plane became a dent 0.26 mm into the blade.
+- The factor 2 for every layered wall: the regression propeller went from 515 000 to 860 000
+  cells with no measurable gain.
+- `knifeEdgeFansOblique` on Rotor 37 with layers on the tip: three quality passes, largest
+  non-orthogonality 87.6, 18 000 faces over 70 degrees, more places off the surface.
+
+Left: with layers on the tip, five single cells (0.12 to 0.2 mm) are absorbed along blade 4's
+knife-sharp leading edge, where it slants through the grid near periodic plane 1 (0.22445 0.03833
+0.00314 and four more); each wraps the edge beside the fan, and pair, triple and star merges,
+moves and splits all leave one invalid face. And at the corners of the domain (shroud or hub,
+periodic plane, inlet or outlet) of the coarse mesh seven places stand 0.45 mm off (four points
+each), five open column sides in 3.5 mm cells; they were there before the third round.
+
+## Lumps, fifth round (2026-12-06, night): the wall is measured, and layers can end at nothing
+
+The fourth round's "no wall point more than 0.1 mm off" came from a script that measured each
+wall point against the whole surface. A point in or next to a flat boundary is at no distance
+from that boundary, so the script was blind exactly where the defects were: the eye found a band
+of steps along the tip rim, lumps at blade tips beside a periodic side, and odd cells at the
+corners of the domain. The lesson is the first item.
+
+The rule behind all of it: **a fallback gives up layers, never the wall's position**, and the
+mesher finds its own failures by their effect, not by a list of causes.
+
+- **The wall check** (`wallCheck` in `cartesianMeshGeneratorFinalise.C`; `cutCell/wallCheck`,
+  `cutCell/wallCheckRetreat`). Every point of a wall face against the walls only (the patches
+  that were in the last cut's distance field), every point of a face of a flat boundary against
+  that boundary. A face counts when a point is farther off than a twentieth of the face's own
+  size; faces on the surface that reach onto another patch are counted apart ("bridging").
+  With offset layers, a face more than 0.15 of the layer thickness off is handed to the
+  retreat like a face without a column. One search per point, a second only where the nearest
+  wall is another patch's: 1 s for three calls on the propeller (per face and per patch it took
+  55 s a call). The scripts that go with it: `offlist2.py` (places), `offkind.py` (steps along
+  the wall, open column sides across it).
+- **Beyond a flat boundary the layered wall goes straight on** (`surfaceData::layerDistance`).
+  The layers were measured from the wall as it is, so beyond an exactly cut plane their outer
+  edge came round the wall's end ("seam") and was cut on a slope in every cell astride the
+  plane. Outside the domain only, next to the seam, the distance is now taken from the wall
+  continued in the plane of its last triangle. Inside the domain the same rule was tried and
+  dropped: it moved the outer edge where a wall really ends.
+- **Where a sharp edge ends on a flat boundary, the wall goes on as its two sides**
+  (`surfaceData::seamWedgeAt`, `seamWedges`). "The plane of its last triangle" has no meaning
+  at the vertex where a trailing edge runs out through a side plane: the normal there is the
+  mean of the two walls of the edge, weighted by the corner angles of their triangles, and
+  the plane square to it is a flat wall across the wake. The rule above, new in this round,
+  put the layers' outer edge beyond the plane on that wall: `swept_wing_fans_in_blocks` got
+  cap faces 10 to 18 mm from the wall in the cells astride the plane, three without a column,
+  the wall 20 mm off after the first pass and 6 mm off in the final mesh, where the released
+  build has 1.5 mm. The regression passed (the goldens hold volume and areas); the boundary
+  audit against the released build found it. Past such a vertex the two walls of the edge now
+  continue each in its own plane, on its own side of the edge's line, and the edge along that
+  line; the distance is that to the nearer half plane, or to the line. The same in the wall's
+  own distance (`rawSignedF`, where the old plane was harmless as long as the vertex normal
+  lay between the walls, and a spurious sheet of wall when the weights put it elsewhere) and
+  in the push of grid points off the surface. For the layers the value goes on from the
+  plane: where the nearest wall point seen from the plane lies inside the domain (the edge
+  leans over the flow) by the continued walls, otherwise unchanged along the plane's normal,
+  as for a smooth wall that leans away. The wing: one pass, no face off the wall, no retreat.
+  Rotor 37 has 12 such edge ends and its meshes are unchanged by it.
+- **A face of the outer edge is told by the walls** (`facePatches`, the test by points). The
+  nearest surface point of a point in a periodic plane is in that plane, at no distance, so a
+  face across a blade's tip edge where the blade runs out through the side was never taken
+  for the outer edge. The search now skips flat boundaries that are cut exactly.
+- **A hair in two planes stays on their line** (`flatOf2`, `intoPlanes` in
+  `cutLayerColumns.H`). At the corner of an inlet and a periodic side over a hub the hair was
+  kept in the nearer plane only; its foot lay 10 to 20 micrometres inside the domain, the
+  column's side left the other plane and became wall, as high as the layers, at every such
+  corner. The seven corner places of the coarse mesh (0.45 mm) are gone.
+- **Layers end at nothing before a rim without layers** (`rimLimit`, `thinnedOut`,
+  `boundaryLayers/rimClearCells`). With the fourth round's taper to a tenth (45 micrometres on
+  Rotor 37) the layers' turn over the rim is far smaller than a cell. Faces reaching from the
+  outer edge beside the blade onto the tip were taken for tip wall; the junction point of
+  outer edge and tip sat on a lip 45 micrometres beyond the blade; points of the outer edge
+  that shared such a face were taken to be on the tip and became their own feet, so the wall
+  faces of their columns stood 45 micrometres off and the sides of the last columns stood
+  open. Coarse mesh: 3 372 steps, 6 769 open column sides, 12 830 faces off in all, against
+  103 on the mesh with layers on the tip. A tenth is not an end the grid can follow; nothing
+  is. Four pieces:
+  1. the thickness is `knifeEdgeSlope` times the distance beyond `rimClearCells` cells from
+     the rim, and nothing within;
+  2. where it is under a thousandth of the patch's thickness the wall is cut like a wall
+     without layers (`layerDistance` answers "no layered wall", the level set is the raw
+     distance);
+  3. a boundary face with some points on the outer edge and the rest on a wall (within a
+     thousandth of the thickness) is a face of the outer edge, and such a point is its own
+     foot: the column is a wedge that closes on the wall. A point that only shares a face of a
+     wall without layers and stands off it keeps its hair to the layered wall;
+  4. no patch-junction point on a cut line that starts or ends on a thinned-out wall
+     (`regionAt` answers -1), so the rim is cut straight across.
+  Without piece 4 the first attempt was worse than the taper (17 521 faces off, 60 places):
+  the junction of blade side and tip was recovered as a sharp edge, 266 cells wrapped round it
+  had a small wall face seen from behind and were absorbed whole, and 2 725 junction points
+  left on the straight cut line divided the faces in which the layers end. With all four:
+  12 830 to 293 faces off (coarse), 13 015 to 274 (published sizes); cut repair 379 merges and
+  21 absorbed cells to 1 and none; faces without a column 416 to 9. The price: the rim is a
+  bevel of up to a cell (bridging faces 913 to 2 892), and a strip of about two cells beside
+  it has no layers.
+- **Where thinning cannot help, refine** (`nextLayerRetreat`, `layerRefineSpots`,
+  `boundaryLayers/retreatRefinement`). A place at a sharp convex edge whose lump is no more
+  than 0.6 of the cell there already has the layers at half a cell; thinning gives the same
+  mesh. Its cells are refined one level within three cells, through the same refinement
+  spheres the quality loop uses, in the same round. Rotor 37 with layers on the tip: the
+  leading-edge places of the fourth round's "left" list (single cells wrapped round the edge,
+  0.125 mm) come out at 0.063 mm. A place that fails again after thinning is refined only
+  while a round is left after that one.
+
+Tried and not kept:
+
+- The repair's wall-distance veto (`cutCell/maxWallRepairDistance`) as a default: at 0.1 mm
+  it removes the absorbed cells on the mesh with layers on the tip, and the coarse mesh fails
+  its check (cells that are invalid and may not be absorbed stay invalid). A veto has no
+  answer of its own; the retreat and the refinement are that answer.
+- Refining every place that fails again, in any round: a trailing edge 0.27 mm thick in 1 mm
+  cells, refined in the last round, came out 0.43 mm off where the lump had been 0.27 mm (new
+  faces without a column in the finer cells, and no round left to thin them); with three
+  rounds, 0.45 mm at another place on the same edge. Such a part is thinner than its cells
+  along its whole length and needs them in the settings: with blade 3 and 4 at 0.25 mm the
+  place is gone (2.37 million cells for 1.40), and so it is with one refinement sphere of
+  1.5 mm at the place, there from the first pass (no more cells: 1 397 221 for 1 397 408);
+  in both meshes another place is then the largest, 0.157 mm on blade 4.
+- Preferring a merge or a move slightly above the targets to an absorb that moves the wall:
+  of the five cells absorbed on a leading edge only one has a valid alternative at all.
+- A rim floor below a tenth without the wedge end; junction points at a bare rim (above).
+
+Left:
+
+- Rotor 37, one place on every mesh (two on the coarse one), at 0.18485 0.03259 0.03733:
+  0.27 mm off the wall (0.40 and 0.35 mm coarse). Blade 3 runs out through periodic side 1
+  there at 18 degrees, a millimetre above the hub, 0.27 mm thick, in cells of 1 mm, with no
+  edge refinement (the edge file covers the blade in the middle of the passage only). The
+  place lies in the periodic plane: the sliver of flow between blade and plane has no column,
+  and the side of the column next to it is wall. A point of the outer edge in a flat boundary
+  keeps its hair in that plane, so at 18 degrees the hair is 3.3 times the thickness long and
+  leans 72 degrees; the column is made as one cell, and where the retreat has thinned the
+  layers beside it (at `knifeEdgeSlope`, steeper than the plane rises) the outer edge runs
+  down towards the seam, the hairs of its two points in the plane meet there, and the cell
+  is pinched. Each round moves the place a cell along. Finer cells there end it (above). What
+  would end it at any size: columns square to the wall and cut by the plane like every other
+  cell (layers built before the planes clip), or one wedge cell between the last such column
+  and the plane; or, short of that, layers that keep under the plane where a wall leans over
+  it by more than 45 degrees (thin to nothing towards the seam, as at a rim), at the price of
+  a strip without layers along such a junction. The last was thought through and not built:
+  where the bare strip meets the layers of a second wall in a corner (the hub), the level set
+  goes by the nearest wall alone, and feet, faces and hairs all take a layered patch to be
+  layered everywhere.
+- The propeller: five places 0.15 to 0.21 mm off in 3.1 mm cells, sliver cells with a face at
+  81.5 degrees removed by the final repair; under 0.15 of the layer thickness, so not handed
+  to the retreat.
+- A rim between a layered wall and one without layers is bevelled, not sharp. A sharp one
+  needs the cells wrapped round the edge split in two along it, as `cutEdgeCells.H` does in a
+  mesh without layers; the wedge end of the layers would then meet a sharp edge.
+- The same step would make the last fallback exact everywhere: a place where the layers
+  cannot be kept would become, locally, the mesh without layers. Today a retreat place keeps
+  a tenth of the thickness (half a cell at a sharp edge), and a lump of that height can stay.

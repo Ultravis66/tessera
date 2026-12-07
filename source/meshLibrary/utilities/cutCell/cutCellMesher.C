@@ -403,6 +403,10 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
     layerEdgeThickness_ = bl.lookupOrDefault<scalar>("knifeEdgeThickness", 0);
     layerEdgeThinFrom_ = bl.lookupOrDefault<scalar>("knifeEdgeThinFrom", 2);
     layerEdgeSlope_ = bl.lookupOrDefault<scalar>("knifeEdgeSlope", 0.5);
+    layerRimClear_ = bl.lookupOrDefault<scalar>("rimClearCells", 1.75);
+    if( layerRimClear_ < 0 )
+        FatalErrorInFunction << "boundaryLayers/rimClearCells must not be negative (it is "
+            << layerRimClear_ << ")" << exit(FatalError);
     layerEdgeAngleDeg_ = bl.lookupOrDefault<scalar>("knifeEdgeAngle", 70);
     layerEdgeFans_ = bl.lookupOrDefault<bool>("knifeEdgeFans", true);
     layerEdgeFansOblique_ = layerEdgeFans_ && bl.lookupOrDefault<bool>("knifeEdgeFansOblique", false);
@@ -418,6 +422,11 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
     layerFootSweeps_ = bl.lookupOrDefault<label>("footSmoothingSweeps", 20);
     layerFootMaxTurn_ = bl.lookupOrDefault<scalar>("footSmoothingMaxTurn", 0.3);
     layerOpenFailedColumns_ = bl.lookupOrDefault<bool>("openFailedColumns", false);
+    layerRetreatRounds() = bl.lookupOrDefault<label>("retreatFromFailedColumns", 2);
+    if( layerRetreatRounds() < 0 || layerRetreatRounds() > 3 )
+        FatalErrorInFunction << "boundaryLayers/retreatFromFailedColumns must lie between 0 and 3 (it is "
+            << layerRetreatRounds() << ")" << exit(FatalError);
+    layerRetreatRefine() = bl.lookupOrDefault<bool>("retreatRefinement", true);
     layerCapByPoints_ = bl.lookupOrDefault<bool>("outerEdgeFacesByPoints", true);
     // (also with the fans in blocks, except right beside a block: see cutLayerColumns.H)
     layerJoinFailedColumns_ = bl.lookupOrDefault<bool>("joinFailedColumns", true);
@@ -449,6 +458,7 @@ cutCellMesher::cutCellMesher
     layerEdgeThinFrom_(2),
     layerEdgeSlope_(0.5),
     layerEdgeAngleDeg_(70),
+    layerRimClear_(1.75),
     layerEdgeFans_(false),
     layerEdgeFansOblique_(false),
     layerEdgeFansFrom_(1.2),
@@ -516,8 +526,149 @@ cutCellMesher::gridData::gridData(polyMeshGen& mesh)
 #include "cutLayerColumns.H"
 
 
+std::vector<cutCellMesher::layerRetreat>& cutCellMesher::failedLayerSpots()
+{
+    static std::vector<layerRetreat> spots;
+    return spots;
+}
+
+std::vector<cutCellMesher::layerRetreat>& cutCellMesher::layerRetreatSpots()
+{
+    static std::vector<layerRetreat> spots;
+    return spots;
+}
+
+std::vector<cutCellMesher::layerRetreat>& cutCellMesher::layerRefineSpots()
+{
+    static std::vector<layerRetreat> spots;
+    return spots;
+}
+
+std::vector<std::pair<point, point>>& cutCellMesher::lastKnifeEdges()
+{
+    static std::vector<std::pair<point, point>> edges;
+    return edges;
+}
+
+bool& cutCellMesher::layerRetreatRefine()
+{
+    static bool refine = true;
+    return refine;
+}
+
+label& cutCellMesher::layerRetreatRounds()
+{
+    static label rounds = 1;
+    return rounds;
+}
+
+label& cutCellMesher::layerRetreatLeft()
+{
+    static label left = 0;
+    return left;
+}
+
+List<bool>& cutCellMesher::lastCutRegions()
+{
+    static List<bool> regions;
+    return regions;
+}
+
+label cutCellMesher::nextLayerRetreat()
+{
+    // A place is taken unless the layers are at their thinnest there already
+    // (a lump of the tenth of the asked thickness they keep: nothing more to
+    // gain), or a place taken before lies within half the lump's own height.
+    // (The rule was "within half the height of either", and then "a lump
+    // under a fifth of the asked thickness": on a propeller a face without a
+    // column 0.8 mm high, 3 mm from a place first noted with 2.5 mm and on
+    // the slope of its thinning, was passed over both times and its lump
+    // stayed.)
+    //
+    // Thinning is not the answer everywhere. At a sharp convex edge the
+    // layers keep half a cell (thinner, the grid cuts the edge off), so
+    // where they are that thin already the next mesh comes out as this one
+    // did: the same face without a column, the same cell absorbed, the same
+    // lump half a cell high. The cells are too coarse for the edge there,
+    // and the caller refines them one level instead (layerRefineSpots), as
+    // the quality loop does at a skewed face: the lump can then be half as
+    // high at most, and the cut meets the edge with other cells. (Rotor 37,
+    // layers on every wall, a leading edge 0.14 mm thick in cells of
+    // 0.25 mm: two places 0.125 mm off the wall left after two rounds of
+    // thinning, none above 0.063 mm with the cells refined there.)
+    // A place that fails again although the layers were thinned towards it
+    // is refined as well, but only while a round is left after that one:
+    // finer cells meet the wall anew, and what fails in them for the first
+    // time needs a round of thinning. (The same mesh, a trailing edge
+    // 0.27 mm thick in cells of 1 mm where it runs into the hub at a
+    // periodic side: refined in the last round, new faces without a column
+    // stood 0.43 mm off, where the lump had been 0.27 mm.)
+    static label roundsDone = 0;
+    std::vector<layerRetreat>& failed = failedLayerSpots();
+    std::vector<layerRetreat>& spots = layerRetreatSpots();
+    std::vector<layerRetreat>& refine = layerRefineSpots();
+    refine.clear();
+    const std::vector<std::pair<point, point>>& edges = lastKnifeEdges();
+    auto atSharpEdge = [&](const point& x, const scalar tol) -> bool
+    {
+        for( const auto& e : edges )
+        {
+            const vector ab = e.second - e.first;
+            const scalar u = max(scalar(0), min(scalar(1), ((x - e.first) & ab)/max(ab & ab, VSMALL)));
+            if( magSqr(x - (e.first + u*ab)) < tol*tol ) return true;
+        }
+        return false;
+    };
+    const bool dbg = std::getenv("CFMESH_ABSORB_DEBUG");
+    const bool roundLeft = roundsDone < layerRetreatRounds();
+    const size_t nBefore = spots.size();
+    std::vector<layerRetreat> left;
+    label nNew = 0;
+    for( const layerRetreat& f : failed )
+    {
+        if( f.full > 0 && f.depth <= 0.15*f.full )
+        {
+            if( dbg ) Info<< "RETREAT floor " << f.at << " depth " << f.depth << " full " << f.full << endl;
+            continue;
+        }
+        // thinned towards already when this mesh was made / taken in this round
+        bool had = false, have = false;
+        for( size_t i = 0; i < spots.size(); ++i )
+            if( mag(spots[i].at - f.at) < 0.5*f.depth ) { (i < nBefore ? had : have) = true; }
+        const bool thinnest = f.h > 0 && f.depth <= 0.6*f.h && atSharpEdge(f.at, f.depth + f.h);
+        if( dbg )
+            Info<< "RETREAT " << (had ? "again " : have ? "have " : "new ") << f.at << " depth " << f.depth << " full " << f.full
+                << " h " << f.h << (thinnest ? " (as thin as the cells allow)" : "") << endl;
+        bool taken = false;
+        if( (thinnest || (had && roundsDone + 1 < layerRetreatRounds())) && layerRetreatRefine() && f.h > 0 && roundLeft )
+        {
+            bool near = false;
+            for( const layerRetreat& r : refine ) if( mag(r.at - f.at) < 2*max(r.h, f.h) ) { near = true; break; }
+            if( !near ) refine.push_back(f);
+            taken = true;
+        }
+        if( !had && !have )
+        {
+            if( roundLeft ) { spots.push_back(f); ++nNew; taken = true; }
+        }
+        else if( have ) taken = true;
+        if( !taken )
+        {
+            bool near = false;
+            for( const layerRetreat& l : left ) if( mag(l.at - f.at) < max(f.depth, l.depth) ) { near = true; break; }
+            if( !near ) left.push_back(f);
+        }
+    }
+    failed.clear();
+    layerRetreatLeft() = label(left.size());
+    if( nNew || !refine.empty() ) ++roundsDone;
+    return nNew + label(refine.size());
+}
+
 void cutCellMesher::cut(const bool physicalCoordinates)
 {
+    failedLayerSpots().clear();
+    lastKnifeEdges().clear();
     if( Pstream::parRun() )
         FatalErrorInFunction
             << "cut cells run in serial (OpenMP) only; run cartesianMesh without mpirun"
@@ -533,6 +684,7 @@ void cutCellMesher::cut(const bool physicalCoordinates)
     sectionTimer cutPart_;
     cutPart_.next("cut cells: surface data");
     cutSurfaceData(surface, grid);
+    lastCutRegions() = surface.cutRegion;
 
     cutPart_.next("cut cells: distance field");
     cutDistanceField(surface, grid);

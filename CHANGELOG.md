@@ -40,6 +40,123 @@
   the wall keep their shape. The log line "Final repair: N cells with one neighbour and one
   wall face had that face divided" gives the count. Of the 29 regression cases only
   `propeller_offset_layers` has such a cell.
+- Offset layers: lumps of wall as high as the layers (seen as the wall coming through the
+  boundary layer) are mended, with no setting to choose. Such a lump is left where a column of
+  layer cells is removed by the final repair ("absorbed into the wall"), or where a face of
+  the layers' outer edge gets no column; a stack thicker than the cells, and layers that roll
+  over an edge onto a wall without layers, make them. Three changes. The final repair counts
+  a whole column as a large cell and removes it only when nothing else mends it; a cell
+  that reaches as far from its wall faces as the layers are thick is such a column whatever
+  the direction (the cell of a fan wrapped round a blade's leading edge stands on a small
+  wall face at one end and is flat along that face's normal: removed, it left a lump 0.45 mm
+  high across the edge). The rule
+  that puts the feet of a face in one point is repeated for the faces it leaves with their
+  feet in a line. And where a column still could not be built or kept, the place is noted
+  and the mesh is made once more with the layers a tenth as thick there, growing back with
+  the distance (`boundaryLayers/retreatFromFailedColumns`, new, up to 2 extra rounds by
+  default, 0 switches it off; a round is made only while such a place is left). A place at
+  a knife edge keeps half a cell of layers: thinner than that the cut cannot take the
+  layers' outer edge round the knife and clips it (with a tenth there, a propeller tip came
+  out 3 mm short beside a lump of 1.35 mm). The second round is for a place that appears
+  where the thinned layers come back to full thickness, a millimetre along the same edge
+  (Rotor 37, one place, 45 s). Measured with and without: a propeller with a stack of 4.8 mm
+  on 3.1 mm cells, 8 lumps up to 4.87 mm to none (wall points more than 1 mm off the surface
+  142 to 0, the largest offset 0.21 mm), 60 to 102 s. Near such a place the layers, the
+  first cell included, are thinner than asked. Of the regression cases only
+  `box_fans_in_blocks` changes (two columns were removed there: largest wall offset 51 to
+  6.3 mm, area error +0.69 to +0.03 %).
+- Offset layers: where a layered wall ends at a sharp convex edge with a wall that has no
+  layers (the sides of a blade at a tip without layers), the layers thin to nothing and stop
+  short of that edge (`boundaryLayers/rimClearCells`, new, default 1.75 cells; from there
+  they grow by `knifeEdgeSlope` times the distance). Layers cannot end at such an edge at a
+  height: their outer edge would have to turn the corner within less than a cell. Before,
+  they rolled over the rim onto the bare wall and the cells beside the roll were removed by
+  the final repair, about 1 100 of them along the tip rim of Rotor 37 (tip 15.8 % too
+  large); thinned to a tenth at the rim instead, the last faces of the outer edge reached
+  across the rim, were taken for wall where they stood, 45 micrometres off, and the sides of
+  the last columns stood open: a band of steps along the whole rim. Now, where the layers
+  have thinned to nothing the wall is cut like a wall without layers; a face with some
+  points on the layers' outer edge and the rest on a wall is the end of the layers, and its
+  column a wedge that closes on the wall; and no patch-junction points are made on cut lines
+  that start or end on such a wall, so the rim is cut straight across (a bevel of up to a
+  cell, as at every edge between walls without layers in a mesh with offset layers).
+  Rotor 37 with a tip that has no layers, boundary faces with a point farther from the
+  surface than a twentieth of their own size: 12 830 to 293 of 169 000 (coarse), 13 015 to
+  274 of 205 000 (published sizes); cells removed by the cut repair 21 to none. Layers on
+  the tip as well (`"blade_.*"`) remain the better recipe for the tip gap: they turn the
+  rim, and the rim stays sharp.
+- The mesher measures its own wall (`cutCell/wallCheck`, new, on). When the mesh is
+  finished, every point of every boundary face is measured against the input surface, and
+  the log says how many faces have a point farther off than a twentieth of the face's own
+  size, the farthest point with its place, and the count by patch; faces that lie on the
+  surface but reach across the junction of two walls are counted apart. checkMesh passes a
+  mesh whose wall stands off the surface, and every cause so far was found by eye. With
+  offset layers, each place where the wall stands off by more than 0.15 of the layer
+  thickness is handed to the retreat, whatever put it there (`cutCell/wallCheckRetreat`,
+  new, on). About a second on a mesh of 1.8 million cells.
+- Offset layers at the corners of the domain (a wall, an inlet or outlet and a periodic
+  side meeting): three causes of wall faces as high as the layers there are gone. Beyond a
+  flat boundary that is cut exactly the layers are measured from the wall continued
+  straight on, not round the edge where the wall stops, so their outer edge no longer
+  slopes down to nothing in the cells astride the plane. A face of the outer edge is told
+  by the wall nearest each of its points, not by a flat boundary the point happens to lie
+  in. And a hair in two flat boundaries at once (inlet and periodic side over a hub) stays
+  on the line where they meet; kept in the nearer one only, the corner column leaned 10 to
+  20 micrometres out of the other plane and its side became wall. Rotor 37, places more
+  than 0.1 mm off the walls: 21 to 2 on the coarse mesh, 8 to 1 with layers on the tip,
+  4 to 1 at the published sizes (with the two entries above and the one below).
+- Cut cells: where a sharp edge of the walls ends on a flat boundary that is cut exactly (a
+  trailing edge that runs out through a side plane), the surface is continued past the plane
+  as the two walls of that edge, each in its own plane, and the edge along its own line. It
+  was continued as one plane, square to the normal at the edge's last vertex, which is a mean
+  of the two walls: a flat wall across the wake. For the wall's own cut that did no harm
+  as long as the normal lay between the two walls; with the layers continued past the plane
+  (above) a swept wing between two side planes had the wall 20 mm off at its trailing edge
+  after the first pass and 6 mm off in the final mesh, where 2.0.0 has 1.5 mm. That case
+  now needs one pass and has no boundary face off the surface in the wall check (boundary
+  audit: lower side 1.5 mm at most, as in 2.0.0; upper side 1.0 mm, 1.4 in 2.0.0). The log
+  line "N flat boundaries are cut exactly" says how many such edge ends there are. Rotor 37
+  has 12; its meshes do not change.
+- Offset layers: where thinning cannot help, the retreat refines the cells instead
+  (`boundaryLayers/retreatRefinement`, new, on). At a sharp convex edge the layers keep half
+  a cell; a place that fails there with the layers that thin already gets its cells refined
+  one level within three cells of it, in the same round. Rotor 37 with layers on every
+  wall: two places on a leading edge 0.14 mm thick in 0.25 mm cells went from 0.125 mm off
+  the wall to 0.063 mm, for 1.0 % more cells and no extra round. What is left on Rotor 37
+  is one place (two on the coarse mesh), where a blade 0.27 mm thick runs out through a
+  periodic side at 18 degrees, a millimetre above the hub, in cells of 1 mm: 0.27 mm off
+  (0.40 mm coarse). The mesher warns of that part ("on a part thinner than the cells
+  there"); refining it spot by spot moves the failure along the edge, so it is left to the
+  settings (a refinement sphere of 1.5 mm with 0.25 mm cells there ends it).
+- Cut cells: the refinement of thin parts (`cutCell/thinPartCells`) now acts on a surface
+  read from an STL. It measured only patches of type wall; an STL carries no types, so
+  nothing was refined, and a part thinner than the cells came out with holes on a mesh that
+  passes every check. A patch that gets offset layers now counts as a wall, and a layered
+  wall is refined where the part with its layers is under 1.5 times the asked number of
+  cells (near edges, gaps and flat boundaries the layers are thinner than asked), and under
+  2 times where its layers end, that is within that reach of a wall or flat boundary
+  without layers. There a part of 1.6 cells still failed: a blade 0.72 mm thick in 1 mm
+  cells left two pockets in the wall beside the periodic plane it passes through (the face
+  of the layers' outer edge in the cell at the plane got no column), now none, for 1.4 to
+  3.2 % more cells on Rotor 37. Asking 2 times everywhere made a propeller 67 % larger for
+  no gain. Measured
+  with and without on Rotor 37 from an STL with 2 mm cells on blades 0.7 to 1.5 mm thick:
+  holes through the blades 6 to none, faces of the two periodic planes tilted at the blades
+  0.14 and 0.21 % of their area to 0.003 and 0.015 %, blade faces tilted 5.0 and 2.4 % to
+  0.18 and 0.14 %, 840 000 to 987 000 cells; at half those sizes (no holes before) 6 % more
+  cells. A plate 0.03 thick in cells of 0.1 with three layers: area 29.6 % short to 0.45 %
+  (new regression case `thin_plate_offset_layers_stl`). The robustness suite's layered paths
+  go from 54 to 56 of 56 good. Not covered: walls of an STL that get no layers; the mesher
+  still warns there, and the warning now says that with offset layers only smaller cells
+  keep such a part (`cutCell/cutThinParts` does not act together with them).
+- Final repair: a cell with one or two neighbours and no wall face is merged into the
+  neighbour it has most faces with, if it is under a tenth of that neighbour and the faces
+  it hands over stay within the angle limit. Like the cell with one neighbour and one wall
+  face above, it gives a least-squares gradient two directions where it needs three. One
+  such cell came up, a tetrahedron 0.02 mm across at the tip rim of Rotor 37 where the
+  layers had been thinned (three faces on one cell, the fourth on another); no regression
+  case has one. A line "cells with one or two neighbours and no wall face were merged"
+  gives the count, and says so if one could not be merged.
 
 ## 2.0.0 (first release of Tessera), 2026-12-04
 

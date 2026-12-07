@@ -746,6 +746,12 @@ void cutCellMesher::cutPlanesAndRepair
     // to the face centre
     // (cap: with offset layers, the faces on a layer's outer edge; they take
     // the patch of their wall)
+    point capDebugAt(Zero); scalar capDebugR = 0;
+    if( const char* e = std::getenv("CFMESH_CAP_DEBUG") )
+    {
+        double x = 0, y = 0, z = 0, r = 0;
+        if( std::sscanf(e, "%lf %lf %lf %lf", &x, &y, &z, &r) == 4 ) { capDebugAt = point(x, y, z); capDebugR = r; }
+    }
     auto facePatches = [&](std::vector<label>& patch, std::vector<char>* cap = nullptr)
     {
         patch.assign(nf.size(), -1);
@@ -830,33 +836,76 @@ void cutCellMesher::cutPlanesAndRepair
             {
                 const scalar dSurf = std::sqrt(d2);
                 label pl = -1;
-                const scalar b = surface.layerDistance(ctr, tri, dSurf, nr, pl);
+                label nearL = -1;
+                const scalar b = surface.layerDistance(ctr, tri, dSurf, nr, pl, nullptr, &nearL);
+                const bool capDbg = capDebugR > 0 && mag(ctr - capDebugAt) < capDebugR;
+                if( capDbg )
+                {
+                    # ifdef USE_OMP
+                    # pragma omp critical
+                    # endif
+                    {
+                        Info<< "CAPDEBUG face " << f << " centre " << ctr << " area " << mag(a) << " region " << region << " pl " << pl
+                            << " nearL " << nearL << " dSurf " << dSurf << " b " << b << " nearest " << nr << " points";
+                        for( const label v : nf[f] ) Info<< " " << P[v];
+                        Info<< endl;
+                    }
+                }
                 if( pl >= 0 && mag(b) < dSurf )
                 {
                     patch[f] = pl;
                     if( cap ) (*cap)[f] = 1;
                 }
-                else if( layerCapByPoints_ && pl >= 0 && dSurf > VSMALL )
+                else if( layerCapByPoints_ && (pl >= 0 || nearL >= 0) && dSurf > VSMALL )
                 {
                     // A face across a thin edge: its points lie on the layers' outer edge on the two sides of
                     // the edge, its centre near the edge itself, nearer the wall than the outer edge. Judged
                     // by its centre it was a wall face, standing the layers' thickness off the wall with nothing
                     // under it (a propeller's blade edges on cells coarser than the layers: hollow lumps of
                     // wall beyond the edge). Every point nearer the outer edge than the wall: a face of that edge.
+                    // (The wall nearest each point, not an exactly cut flat boundary the point lies on: a
+                    // point in the plane of a periodic side is at no distance from that side, and a face
+                    // across a blade's tip edge where the blade runs out through the side was never taken.)
+                    // And a face where the layers end: some of its points on the outer edge, the rest on a
+                    // wall (the layered wall itself where its layers have thinned to nothing, or a wall
+                    // without layers next to it). It is the outer edge too, coming down to the wall: its
+                    // column is a wedge that closes there (cutLayerColumns: a point on a wall is its own
+                    // foot). Left a wall face, it stood off the wall at its points on the outer edge, and
+                    // the sides of the columns next to it stood open. Not across a gap, from the outer
+                    // edge of one wall to the wall facing it: that face closes the gap either way.
+                    const scalar onWall = 1e-3*surface.maxThick;
                     bool all = true;
+                    label nEdge = 0, pEdge = -1;
+                    std::vector<label> walls;
                     for( const label v : nf[f] )
                     {
                         point nv; scalar dv2; label tv, rv;
-                        octree_.findNearestSurfacePoint(nv, dv2, tv, rv, P[v], 10, false, nullptr);
+                        octree_.findNearestSurfacePoint(nv, dv2, tv, rv, P[v], 10, false, nClipPlanes ? &cutRegion : nullptr);
                         if( rv < 0 ) { all = false; break; }
                         const scalar dv = std::sqrt(dv2);
                         label pv = -1;
                         const scalar bv = surface.layerDistance(P[v], tv, dv, nv, pv);
-                        if( pv < 0 || mag(bv) >= dv ) { all = false; break; }
+                        if( capDbg )
+                        {
+                            # ifdef USE_OMP
+                            # pragma omp critical
+                            # endif
+                            Info<< "CAPDEBUG  face " << f << " point " << P[v] << " region " << rv << " dv " << dv << " pv " << pv << " bv " << bv << endl;
+                        }
+                        if( pv >= 0 && mag(bv) < dv ) { ++nEdge; if( pEdge < 0 ) pEdge = pv; }
+                        else if( dv <= onWall && rv < nSurfPatches && (layeredRegion[rv] || surface.gapPartner[rv]) )
+                        {
+                            if( std::find(walls.begin(), walls.end(), rv) == walls.end() ) walls.push_back(rv);
+                        }
+                        else { all = false; if( !capDbg ) break; }
                     }
-                    if( all )
+                    if( all && nEdge > 0 )
+                        for( const label rv : walls )
+                            if( !layeredRegion[rv] && (surface.keepClear[pEdge][rv] || surface.keepClear[rv][pEdge]) )
+                                all = false;
+                    if( all && nEdge > 0 )
                     {
-                        patch[f] = pl;
+                        patch[f] = (walls.empty() && pl >= 0) ? pl : pEdge;
                         if( cap ) (*cap)[f] = 1;
                     }
                 }

@@ -40,9 +40,20 @@ label cutCellMesher::surfaceData::regionAt(const point& x) const
     if( offsetLayers && region >= 0 )
     {
         const scalar dSurf = std::sqrt(d2);
-        label pl = -1;
-        const scalar b = layerDistance(x, tri, dSurf, nr, pl);
+        label pl = -1, nearL = -1;
+        const scalar b = layerDistance(x, tri, dSurf, nr, pl, nullptr, &nearL);
         if( pl >= 0 && mag(b) < dSurf ) return nSurfPatches;
+        // On a layered wall where its layers have thinned to nothing (beside the rim it shares
+        // with a wall that has none): no region, so no junction point is made on a cut line that
+        // starts or ends there. Towards the layers' outer edge a junction point would stand on
+        // the straight cut line, off the wall and off the outer edge, and divide the face in which
+        // the layers end (the two halves: a wall face off the wall, and a column with its side
+        // open). Towards the bare wall it would put the rim back as a sharp edge; the cell
+        // wrapped round it then has a wall face it sees from behind, merging does not help, and
+        // the repair absorbed such cells whole (Rotor 37 with a bare tip: 266 cells, each a pit
+        // one cell deep). Without layers to carry it, the rim is cut straight across, as a sharp
+        // edge inside a patch is.
+        if( nearL >= 0 && nearL == region ) return -1;
     }
     return region;
 }

@@ -329,6 +329,126 @@ bool cutCellMesher::finalRepairImpl
         << ", max non-orthogonality " << st.maxOrtho << ", max aspect ratio " << st.maxAspect << endl;
     for( const auto& a : st.absorbedAt )
         Info<< "Final repair: absorbed cell at " << a.first << ", size " << a.second << endl;
+    if( !st.columnsAbsorbed.empty() )
+    {
+        Info<< "Final repair: " << label(st.columnsAbsorbed.size()) << " of the absorbed cells were whole layer columns"
+            << " (each leaves a lump of wall as high as the layers)" << endl;
+        for( size_t i = 0; i < st.columnsAbsorbed.size(); ++i )
+            failedLayerSpots().push_back(layerRetreat{st.columnsAbsorbed[i].first, st.columnsAbsorbed[i].second,
+                i < st.columnsAbsorbedFull.size() ? st.columnsAbsorbedFull[i] : scalar(0)});
+    }
+
+    // ---- cells with one or two neighbours and no wall face. The directions
+    // a least-squares gradient has in such a cell are those to its
+    // neighbours' centres, one or two, and it needs three: the same singular
+    // matrix as below, without a wall face to divide. (Rotor 37 with the
+    // layers thinned to a tenth at the tip rim: one tetrahedron 0.02 mm
+    // across in 1.2 million cells, three of its faces on one cell and the
+    // fourth on another.) Such a cell is merged into the neighbour it has
+    // most faces with, if it is under a tenth of that neighbour and the
+    // faces it hands over stand within the angle limit between their new
+    // cells.
+    label nFewNbMerged = 0, nFewNbLeft = 0;
+    if( !keepBoundaryFaces )
+    {
+        std::vector<label> nbA(nCells, -1), nbB(nCells, -1), nToA(nCells, 0), nToB(nCells, 0);
+        std::vector<char> more(nCells, 0);          // a third neighbour, or a boundary face
+        auto note = [&](const label c, const label n)
+        {
+            if( more[c] ) return;
+            if( nbA[c] < 0 || nbA[c] == n ) { nbA[c] = n; ++nToA[c]; }
+            else if( nbB[c] < 0 || nbB[c] == n ) { nbB[c] = n; ++nToB[c]; }
+            else more[c] = 1;
+        };
+        for( size_t f = 0; f < nf.size(); ++f )
+        {
+            const label o = nfOwn[f];
+            if( o < 0 || o >= nCells ) continue;
+            if( nfBoundary[f] ) { more[o] = 1; continue; }
+            const label n = nfNei[f];
+            if( n < 0 || n >= nCells ) continue;
+            note(o, n); note(n, o);
+        }
+        std::vector<label> few;
+        std::unordered_map<label, std::vector<label>> facesOf;
+        for( label c = 0; c < nCells; ++c )
+            if( !more[c] && nbA[c] >= 0 )
+            {
+                few.push_back(c); facesOf[c]; facesOf[nbA[c]];
+                if( nbB[c] >= 0 ) facesOf[nbB[c]];
+            }
+        if( !few.empty() )
+        {
+            for( size_t f = 0; f < nf.size(); ++f )
+            {
+                auto it = facesOf.find(nfOwn[f]);
+                if( it != facesOf.end() ) it->second.push_back(label(f));
+                if( nfBoundary[f] ) continue;
+                it = facesOf.find(nfNei[f]);
+                if( it != facesOf.end() ) it->second.push_back(label(f));
+            }
+            auto geom = [&](const label c, point& centre, scalar& vol)
+            {
+                const std::vector<label>& fs = facesOf[c];
+                point est = point::zero;
+                for( const label f : fs ) { vector a; point fc; polyGeometry(nf[f], P, a, fc); est += fc; }
+                est /= scalar(max(label(fs.size()), label(1)));
+                scalar V = 0; vector sVC = vector::zero;
+                for( const label f : fs )
+                {
+                    vector a; point fc;
+                    polyGeometry(nf[f], P, a, fc);
+                    const scalar v = (nfOwn[f] == c ? scalar(1) : scalar(-1))*(a & (fc - est));
+                    V += v; sVC += v*(0.75*fc + 0.25*est);
+                }
+                centre = mag(V) > VSMALL ? point(sVC/V) : est;
+                vol = V/3.0;
+            };
+            const scalar cosLimit = std::cos(min(max(rs.maxNonOrtho, scalar(60)), scalar(85))*constant::mathematical::pi/180.0);
+            std::vector<label> into(nCells);
+            for( label c = 0; c < nCells; ++c ) into[c] = c;
+            std::vector<char> used(nCells, 0);
+            for( const label c : few )
+            {
+                const label to = (nbB[c] < 0 || nToA[c] >= nToB[c]) ? nbA[c] : nbB[c];
+                const label other = nbB[c] < 0 ? label(-1) : (to == nbA[c] ? nbB[c] : nbA[c]);
+                bool ok = !used[c] && !used[to] && (other < 0 || !used[other]);
+                point Cc, Ci, Co; scalar Vc = 0, Vi = 0, Vo = 0;
+                if( ok ) { geom(c, Cc, Vc); geom(to, Ci, Vi); ok = Vi > 0 && Vc < 0.1*Vi; }
+                if( ok && other >= 0 )
+                {
+                    geom(other, Co, Vo);
+                    const vector d = Co - Ci;
+                    for( const label f : facesOf[c] )
+                    {
+                        if( (nfOwn[f] == c ? nfNei[f] : nfOwn[f]) != other ) continue;
+                        vector a; point fc;
+                        polyGeometry(nf[f], P, a, fc);
+                        if( nfOwn[f] != c ) a = -a;             // out of the cell, towards the other neighbour
+                        if( (a & d) < cosLimit*mag(a)*mag(d) ) { ok = false; break; }
+                    }
+                }
+                if( !ok ) { ++nFewNbLeft; continue; }
+                into[c] = to; used[c] = used[to] = 1;
+                if( other >= 0 ) used[other] = 1;
+                ++nFewNbMerged;
+            }
+            if( nFewNbMerged )
+            {
+                std::vector<label> newId(nCells, -1);
+                label n = 0;
+                for( label c = 0; c < nCells; ++c ) if( into[c] == c ) newId[c] = n++;
+                for( label c = 0; c < nCells; ++c ) if( into[c] != c ) newId[c] = newId[into[c]];
+                remapCells(nf, nfOwn, nfNei, nfBoundary, nCells, newId, n, &nfPatch);
+            }
+        }
+        if( nFewNbMerged || nFewNbLeft )
+            Info<< "Final repair: " << nFewNbMerged << " cells with one or two neighbours and no wall face were merged into"
+                << " the neighbour they have most faces with (a least-squares gradient is singular in such a cell)"
+                << (nFewNbLeft ? "; " : "") << (nFewNbLeft ? Foam::name(nFewNbLeft) : word::null)
+                << (nFewNbLeft ? " such cells are left, a merge would not be valid there: use a Gauss gradient scheme on this mesh" : "")
+                << endl;
+    }
 
     // ---- cells whose neighbours lie in one plane. A cell all of whose
     // inner faces go to one neighbour, with one wall face (what a pyramid
@@ -446,7 +566,7 @@ bool cutCellMesher::finalRepairImpl
     if
     (
         st.merges + st.groupMerges + st.chainMerges + st.moves + st.combined
-      + st.absorbed + st.dropped + st.isolated + st.splits + nFanCells == 0
+      + st.absorbed + st.dropped + st.isolated + st.splits + nFanCells + nFewNbMerged == 0
     )
         return false;                       // nothing changed
     // A rejected trial leaves the kept mesh intact. Cell merges use the

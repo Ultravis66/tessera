@@ -213,6 +213,10 @@ private:
     scalar layerEdgeSlope_;
     scalar layerEdgeAngleDeg_;
 
+    //- offset layers that end at a sharp convex edge with a wall that has none (a rim): how many
+    //- cells beside the edge the wall is left without layers (0: a tenth of the layers at the edge)
+    scalar layerRimClear_;
+
     //- offset layers: an O-grid fan of wedge columns round such edges
     bool layerEdgeFans_;
 
@@ -354,6 +358,35 @@ public:
 
     //- repair settings from the cutCell dictionary
     static repairSettings readRepair(const dictionary& settings);
+
+    //- Offset layers that could not be kept: a place on the wall and the
+    //- height of the layers there. failedLayerSpots: collected while a mesh
+    //- is made (a face of the layers' outer edge that got no column, a whole
+    //- column absorbed by the final repair; either leaves a lump of wall as
+    //- high as the layers). layerRetreatSpots: where the next cut thins the
+    //- layers (to a tenth, growing by knifeEdgeSlope times the distance
+    //- beyond one such height). nextLayerRetreat moves the first into the
+    //- second and returns how many places were added (0: none, or the
+    //- rounds boundaryLayers/retreatFromFailedColumns allows are used up),
+    //- for the caller to mesh again.
+    //- layerRefineSpots: the places of the last round where thinning gains
+    //- nothing, for the caller to refine the cells at instead (see
+    //- nextLayerRetreat); lastKnifeEdges: the sharp convex edges of the
+    //- layered walls the last cut found, which tell such a place.
+    struct layerRetreat { point at; scalar depth; scalar full; scalar h = 0; };     // (full: the layers' thickness asked for on that wall, 0 if not known; h: the size of the grid cells there, 0 if not known)
+    static std::vector<layerRetreat>& failedLayerSpots();
+    static std::vector<layerRetreat>& layerRetreatSpots();
+    static std::vector<layerRetreat>& layerRefineSpots();
+    static std::vector<std::pair<point, point>>& lastKnifeEdges();
+    static bool& layerRetreatRefine();          // boundaryLayers/retreatRefinement
+    static label& layerRetreatRounds();         // rounds allowed (from the settings)
+    static label& layerRetreatLeft();           // places noted by the last mesh that no round was left for
+    static label nextLayerRetreat();
+
+    //- the patches of the surface that were in the distance field of the last
+    //- cut (the walls and every other boundary that is not a flat one cut
+    //- exactly), for the wall check of the finished mesh
+    static List<bool>& lastCutRegions();
 
     //- the same local repair on a finished mesh (after the boundary
     //- layers): merges, interior point moves, absorbing wall cells; patches

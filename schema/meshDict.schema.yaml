@@ -53,8 +53,8 @@
   typical: A half to a quarter of maxCellSize; leave empty when you set sizes per patch.
   help: Cells touching the surface are refined to this size everywhere.
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:169
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:172
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:175
 - key: boundaryCellSizeRefinementThickness
   path: /
   type: scalar
@@ -70,8 +70,8 @@
   cons: Cell count grows quickly with the distance.
   typical: Two to four times boundaryCellSize.
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:208
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:213
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:211
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:216
 - key: boundaryLayers
   path: /
   type: dict
@@ -108,14 +108,14 @@
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:863
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:866
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:969
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:385
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:388
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:409
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:412
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:433
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:436
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:472
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:475
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:537
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:540
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:561
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:564
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:585
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:588
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:624
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:627
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:113
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:116
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:1931
@@ -172,8 +172,8 @@
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:398
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:73
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:76
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:93
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:94
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:100
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:96
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:97
   - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/boundaryLayerOptimisation/boundaryLayerOptimisation.C:167
   - source/meshLibrary/utilities/smoothers/geometry/meshOptimizer/boundaryLayerOptimisation/boundaryLayerOptimisation.C:169
@@ -222,7 +222,7 @@
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:344
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:345
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:776
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:101
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:228
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorOptimise.C:73
   - source/meshLibrary/utilities/boundaryLayers/boundaryLayers/boundaryLayers.C:910
   - source/meshLibrary/utilities/boundaryLayers/boundaryLayers/boundaryLayers.C:912
@@ -233,9 +233,9 @@
   - source/meshLibrary/utilities/cutCell/cutCellMesher.C:394
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:68
   - source/meshLibrary/utilities/meshQualitySettings/meshQualitySettings.H:70
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:583
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:87
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:89
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:586
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:90
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:92
 - key: decomposePolyhedraIntoTetsAndPyrs
   path: /
   type: bool
@@ -387,9 +387,9 @@
   readAt:
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeAutomaticRefinement/meshOctreeAutomaticRefinement.C:158
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeAutomaticRefinement/meshOctreeAutomaticRefinement.C:160
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:382
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:384
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:386
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:385
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:387
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:389
 - key: maxCellSize
   path: /
   type: scalar
@@ -422,7 +422,7 @@
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorAdjustOctreeToSurface.C:276
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorAdjustOctreeToSurface.C:473
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorAdjustOctreeToSurface.C:709
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:66
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:69
 - key: meshQuality
   path: /
   type: dict
@@ -546,10 +546,10 @@
     localRefinement.
   typical: Leave empty.
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:224
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:228
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:230
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:260
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:227
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:231
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:233
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:263
 - key: removeCellsIntersectingPatches
   path: /
   type: dict
@@ -611,7 +611,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:105
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:108
 - key: subsetCellSize
   path: /
   type: dict
@@ -622,10 +622,10 @@
     localRefinement. Not covered by the settings check.
   typical: Leave empty.
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:305
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:309
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:311
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:333
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:308
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:312
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:314
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:336
 - key: surfaceFile
   path: /
   type: word
@@ -1034,8 +1034,8 @@
     reports, without changing the mesh.
   cons: Adds output only. Part of the Rotor37 switch set.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:416
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:425
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:568
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:577
 - key: cfmitchV11CCommitProvenNormalRejected
   path: /boundaryLayers
   type: bool
@@ -1048,8 +1048,8 @@
   pros: Fewer split faces on the periodic patches.
   cons: Part of the Rotor37 switch set; do not change it alone on that case.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:440
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:449
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:592
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:601
 - key: cfmitchV52aFrontCensus
   path: /boundaryLayers
   type: bool
@@ -1135,8 +1135,8 @@
   cons: Part of the Rotor37 switch set; do not change it alone on that case.
   typical: On in the Rotor37 set.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:392
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:401
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:544
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:553
 - key: concaveEdgeAngle
   path: /boundaryLayers
   label: Concave edge angle
@@ -1157,7 +1157,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:425
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:434
 - key: concaveSeamReach
   path: /boundaryLayers
   label: Concave seam reach
@@ -1181,7 +1181,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:426
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:435
 - key: constraintPlanner
   path: /boundaryLayers
   type: dict
@@ -1322,7 +1322,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:424
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:433
 - key: footSmoothingMaxTurn
   path: /boundaryLayers
   label: Largest move of a column's foot
@@ -1347,7 +1347,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:419
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:423
 - key: footSmoothingSweeps
   path: /boundaryLayers
   label: Even out the layer columns' feet
@@ -1377,7 +1377,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:418
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:422
 - key: gapLoserRing1MaxLayers
   path: /boundaryLayers
   type: label
@@ -1501,7 +1501,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:423
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:432
 - key: knifeEdgeAngle
   path: /boundaryLayers
   label: Sharp edge from
@@ -1521,7 +1521,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:406
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:410
 - key: knifeEdgeFanSideFraction
   path: /boundaryLayers
   label: Fans in blocks - join narrow columns beside the fan
@@ -1542,7 +1542,7 @@
     little more coarsely. A lens with a curved rim neither gains nor loses (46, 45).
   typical: 0.5; range 0 to 1.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:410
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:414
 - key: knifeEdgeFans
   path: /boundaryLayers
   label: Fans round sharp edges
@@ -1582,7 +1582,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:407
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:411
 - key: knifeEdgeFansFrom
   path: /boundaryLayers
   label: Block fans from this layer thickness
@@ -1604,7 +1604,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:409
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:413
 - key: knifeEdgeFansOblique
   path: /boundaryLayers
   label: Fans round oblique and curved sharp edges
@@ -1640,7 +1640,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:408
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:412
 - key: knifeEdgeSlope
   path: /boundaryLayers
   label: Growth of the layers away from a sharp edge
@@ -1903,7 +1903,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:411
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:415
 - key: minColumnAreaFraction
   path: /boundaryLayers
   label: Smallest layer column
@@ -1926,7 +1926,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:413
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:417
 - key: minOuterCellFraction
   path: /boundaryLayers
   label: Smallest cell outside the layers
@@ -1963,7 +1963,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:414
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:418
 - key: nLayers
   path: /boundaryLayers
   type: label
@@ -2028,7 +2028,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:420
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:424
 - key: optimisationParameters
   path: /boundaryLayers
   type: dict
@@ -2104,7 +2104,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:421
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:430
 - key: patchBoundaryLayers
   path: /boundaryLayers
   type: dict
@@ -2171,8 +2171,8 @@
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:477
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:480
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:629
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:632
   - source/meshLibrary/utilities/boundaryLayers/BLRepairPlan/PatchRoleMap.H:79
   - source/meshLibrary/utilities/boundaryLayers/BLRepairPlan/PatchRoleMap.H:82
 - key: periodicNeutralTaperFloor
@@ -2265,6 +2265,126 @@
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:558
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:560
+- key: retreatFromFailedColumns
+  path: /boundaryLayers
+  label: Thin the layers where they could not be kept
+  type: label
+  default: 2
+  range:
+    min: 0
+    max: 3
+  tier: advanced
+  tab: Boundary layers
+  summary: Offset layers only - where a column of layer cells could not be built or kept,
+    the mesh is made once more with the layers thinned towards that place, so that no lump
+    of wall as high as the layers is left there.
+  use: Offset layers - leave at the default. Where the layers cannot be built (round a thin
+    edge, at the rim of a wall without layers) the mesher thins them there and meshes once
+    more instead of leaving a lump of wall.
+  pros: The wall of the mesh stays on the surface - no lumps as high as the layers at blade
+    edges, tips and roots.
+  cons: One more meshing pass when such places are found, a second when one is still left
+    after that (about twice the time on a propeller, three times on Rotor 37, where a quality
+    pass followed). The layers are thinner than asked within about three layer thicknesses
+    of each place.
+  typical: 2; 0 to switch off.
+  help: 'A face of the layers'' outer edge under which neither layers nor one cell fit stays
+    a wall face where it is, and a whole column that the final repair cannot mend is removed
+    - either way the wall of the mesh stands at the layers'' outer edge there, a lump as high
+    as the layers and a cell or two across (what is seen as the wall coming through the boundary
+    layer). Those places are noted, and where the lump is tall against the cells round it
+    the mesh is made again with the layers a tenth as thick there, growing back by knifeEdgeSlope
+    times the distance beyond one layer thickness. At a knife edge the layers keep half a
+    cell - thinner than that the cut cannot take the layers'' outer edge round the knife and
+    clips it. The value is how many such extra rounds are allowed; a round costs one more
+    meshing pass and is made only while such a place is left. The second round is for a place
+    that appears where the thinned layers come back to full thickness, a millimetre along
+    the same edge (Rotor 37 at the published sizes - one place, 45 s); a third was never needed.
+    Measured with and without - a propeller with layers 4.8 mm thick on 3.1 mm cells, wall
+    points more than 1 mm off the surface from 142 to none (8 lumps to none, the largest offset
+    left 0.21 mm), 60 to 102 s; Rotor 37 with a tip that has no layers, together with the
+    thinning towards the rim of the tip (see rimClearCells), wall points more than 0.1 mm
+    off from 5405 to none, the tip''s area from 15.8 percent too large to 0.3 percent short,
+    67 to 236 s. Near such a place the layers, the first cell included, are thinner than asked.
+    0 keeps the mesh of the first round.
+
+    '
+  readAt:
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:425
+- key: retreatRefinement
+  path: /boundaryLayers
+  label: Refine the cells where thinning cannot help
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  summary: Offset layers only, with retreatFromFailedColumns - at a sharp convex edge where
+    the layers are already as thin as the cells allow, a place where they could not be kept
+    gets its cells refined one level, since thinning gains nothing there.
+  use: Leave on.
+  pros: The last lumps at sharp edges halve without an extra round.
+  cons: A few hundred more cells at each such place; a local step in cell size on the wall.
+  typical: yes.
+  help: 'At a sharp convex edge the layers keep half a cell (thinner than that the grid cuts
+    the edge off). Where a column fails or a cell is removed at such an edge with the layers
+    that thin already, a round of thinning gives the same mesh and the same lump, half a cell
+    high. The cells are too coarse for the edge there, so they are refined one level within
+    three cells of the place, as the quality loop does at a skewed face - the lump can then
+    be half as high at most, and the cut meets the edge with other cells. It rides on the
+    rounds of retreatFromFailedColumns and adds none. A place that fails again although the
+    layers were thinned towards it is refined as well, but only while a round is left after
+    that one (so only with retreatFromFailedColumns 3) - finer cells meet the wall anew, and
+    what fails in them for the first time needs a round of thinning. Measured on Rotor 37
+    with layers on every wall, a leading edge 0.14 mm thick in cells of 0.25 mm - two places
+    0.125 mm off the wall left after two rounds of thinning, none above 0.063 mm with the
+    cells refined there; boundary faces with a point off the surface 103 to 82, 1.0 percent
+    more cells. Not a cure for a part that is thinner than its cells along its whole length
+    (the warning "on a part thinner than the cells there") - refined spot by spot, the failure
+    moves along the part (the same mesh, a trailing edge 0.27 mm thick in cells of 1 mm where
+    it runs into the hub at a periodic side - refined in the last round, 0.43 mm off the wall
+    where the lump had been 0.27 mm; refined over three rounds, 0.45 mm at another place).
+    Refine such a part in the settings.
+
+    '
+  readAt:
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:429
+- key: rimClearCells
+  path: /boundaryLayers
+  label: Where the layers stop before a rim without layers
+  type: scalar
+  default: 1.75
+  range:
+    min: 0
+  tier: advanced
+  tab: Boundary layers
+  summary: Offset layers only - where a wall with layers meets a wall without them at a sharp
+    convex edge (the side of a blade at a tip without layers), the layers thin to nothing
+    and stop this many cells short of the edge.
+  use: Leave at the default.
+  pros: The wall beside the rim lies on the surface; no cells are removed there.
+  cons: No layers in the last cells before the rim, and the rim is bevelled, not sharp.
+  typical: 1.75.
+  help: 'Layers cannot end at such an edge at a height - their outer edge would have to turn
+    the corner within less than a cell, which the grid cannot follow. They used to thin to
+    a tenth there (45 micrometres on Rotor 37), and the last faces of the outer edge reached
+    across the rim onto the wall without layers. Those faces were taken for wall where they
+    stood, and the sides of the last columns stood open - a band of steps along the whole
+    rim. Now the layers thin to nothing, growing by knifeEdgeSlope times the distance from
+    where they stop, and stop this many cells short of the rim. Where they have thinned to
+    nothing the wall is cut like a wall without layers; the last columns are wedges that close
+    on the wall; and the rim itself is cut straight across by the grid, a bevel of up to a
+    cell, as every edge between walls without layers is in a mesh with offset layers. Measured
+    on Rotor 37 with a tip that has no layers - boundary faces with a point farther from the
+    surface than a twentieth of their own size, 12 830 to 293 of 169 000 (coarse) and 13 015
+    to 274 of 205 000 (published sizes); cells removed by the cut repair 21 to none, faces
+    of the outer edge without a column 416 to 9, columns made as one cell 3 549 to 1 981.
+    A strip beside the rim, this many cells wide plus two layer thicknesses of ramp, has no
+    layers or thin ones. For a crisp rim with layers up to it, give the other wall layers
+    as well - they then turn the edge together. 0 gives the tenth at the rim as before.
+
+    '
+  readAt:
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:406
 - key: tallLayerColumn
   path: /boundaryLayers
   label: Thick-stack columns from
@@ -2291,7 +2411,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:412
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:416
 - key: targetLayerThickness
   path: /boundaryLayers
   label: Target total layer thickness
@@ -2877,8 +2997,8 @@
   summary: Periodic patches; layers end at them.
   use: Rotor passages - the two periodic sides. Layers end at them so both sides can match.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:482
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:484
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:634
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:636
   - source/meshLibrary/utilities/boundaryLayers/BLRepairPlan/BLJunctionClassifier.H:136
 - key: shroud
   path: /boundaryLayers/patchRoles
@@ -2918,7 +3038,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:469
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:479
 - key: absorbInvalidFraction
   path: /cutCell
   type: scalar
@@ -2930,7 +3050,7 @@
     checkMesh whatever else is done.
   typical: 1.0
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:470
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:480
 - key: absorbLayerColumns
   path: /cutCell
   label: Let the repair absorb whole layer columns
@@ -2989,7 +3109,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:444
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:453
 - key: dropFraction
   path: /cutCell
   type: scalar
@@ -3002,7 +3122,7 @@
     are dropped as a last resort.
   typical: 0.1.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:468
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:478
 - key: enabled
   path: /cutCell
   label: Use cut cells
@@ -3088,7 +3208,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:443
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:452
 - key: finalAbsorbFraction
   path: /cutCell
   type: scalar
@@ -3178,7 +3298,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:446
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:455
 - key: maxWallRepairDistance
   path: /cutCell
   label: Maximum replacement wall distance
@@ -3196,8 +3316,8 @@
     tight cap can leave quality failures. Snapping and layer construction can still move the
     finished wall.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:108
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:479
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:249
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:489
 - key: minCellVolumeFraction
   path: /cutCell
   label: Smallest cut cell
@@ -3237,7 +3357,7 @@
     '
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:142
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:476
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:486
 - key: optimiseVolume
   path: /cutCell
   type: bool
@@ -3337,9 +3457,9 @@
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:102
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:229
   - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:139
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:445
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:454
 - key: recoveryMaxDistance
   path: /cutCell
   label: Recovered wall distance tolerance
@@ -3367,7 +3487,7 @@
   use: Leave on. It lets the repair merge three or more cells where merging two does not pass.
   typical: On.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:474
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:484
 - key: repairMaxAspectRatio
   path: /cutCell
   type: scalar
@@ -3382,7 +3502,7 @@
     ratio of the cell's area components along the axes); merging the sliver with its neighbour
     in the layer stack fixes it locally.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:471
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:481
 - key: repairMaxNonOrtho
   path: /cutCell
   type: scalar
@@ -3394,7 +3514,7 @@
   use: The non-orthogonality (degrees) the repair aims for.
   typical: 80 (checkMesh fails at 90).
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:467
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:477
 - key: repairMaxSkewness
   path: /cutCell
   type: scalar
@@ -3407,7 +3527,7 @@
   cons: Lower targets mean more merging and more irregular cells.
   typical: 3.5 (checkMesh fails above 4).
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:466
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:476
 - key: repairMoves
   path: /cutCell
   type: bool
@@ -3418,7 +3538,7 @@
   use: Leave on. It lets the repair move grid points that are not on the surface.
   typical: On.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:473
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:483
 - key: repairRounds
   path: /cutCell
   type: int
@@ -3432,7 +3552,7 @@
   help: While faces that would fail checkMesh remain, the repair carries on for up to four
     times this many rounds.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:472
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:482
 - key: slideLayersAtEndPlanes
   path: /cutCell
   type: bool
@@ -3466,7 +3586,7 @@
   help: Keeps every cut at least that thick (no slivers, no pinched cells). 0.1 to 0.3 all
     pass on Rotor37.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:440
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:449
 - key: splitAtPatchJunctions
   path: /cutCell
   label: Recover sharp edges
@@ -3499,7 +3619,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:442
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:451
 - key: thinPartCells
   path: /cutCell
   label: Refine parts thinner than (cells)
@@ -3524,15 +3644,25 @@
     cells, by at most thinPartLevels levels. 1 refines what the cut cannot see at all; 2 asks
     for two cells through every part. A wall with offset layers is cut at the layers'' outer
     edge, so there the part counts with its layers on both sides, and is rarely thin (refining
-    a wing''s trailing edge under its layers made the mesh worse). Only patches of type wall
-    are measured. Measured 2026-11-22 on the propeller without layers (blades 1 to 4 mm, cells
-    6.25 mm; 3.6 percent of the wall area is thinner than a cell), levels 0, 1 and 2 - blade
-    faces tilted more than 30 degrees 2.2, 1.0 and 0.6 percent of the area; blade area 2.1,
-    0.95 and 0.45 percent short; 219 000, 309 000 and 460 000 cells; 21, 33 and 53 s.
+    a wing''s trailing edge under its layers made the mesh worse); such a wall is refined
+    where the part with its layers is under one and a half times this many cells, because
+    near edges, gaps and flat boundaries the layers are thinner than asked, and under twice
+    this many where its layers end (within that reach of a wall or flat boundary without layers
+    - a blade of 1.6 cells with its layers left two pockets in the wall beside the periodic
+    plane it passes through; twice everywhere made a propeller 67 percent larger for no gain).
+    Measured are the patches of type wall and the patches that get offset layers (an STL carries
+    no types - before 2026-12-06 nothing was refined on a surface read from one; Rotor 37
+    from an STL with 2 mm cells on blades 0.7 to 1.5 mm thick then had six holes through its
+    blades, now none, for 17 percent more cells). Walls of an STL without layers are not measured
+    - give them the type wall in a surface file that has types (fms), or refine them by hand.
+    Measured 2026-11-22 on the propeller without layers (blades 1 to 4 mm, cells 6.25 mm;
+    3.6 percent of the wall area is thinner than a cell), levels 0, 1 and 2 - blade faces
+    tilted more than 30 degrees 2.2, 1.0 and 0.6 percent of the area; blade area 2.1, 0.95
+    and 0.45 percent short; 219 000, 309 000 and 460 000 cells; 21, 33 and 53 s.
 
     '
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:585
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:588
 - key: thinPartLevels
   path: /cutCell
   label: Thin-part refinement levels
@@ -3552,7 +3682,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:584
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:587
 - key: uniteFacePieces
   path: /cutCell
   label: Unite the pieces of a face first
@@ -3622,6 +3752,62 @@
   readAt:
   - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:123
   - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:125
+- key: wallCheck
+  path: /cutCell
+  label: Wall check
+  type: bool
+  default: true
+  tier: advanced
+  tab: Cut cells
+  summary: Cut cells only - when the mesh is finished, the mesher measures how far every boundary
+    face stands from the input surface and says so in the log.
+  use: Leave on, and read the line - a mesh can pass every check with its wall in the wrong
+    place.
+  pros: The one number that says whether the wall of the mesh is the wall of the surface.
+  cons: A second or two on a mesh of a million cells.
+  typical: yes.
+  help: 'A point of a sound wall face lies on the surface - it is a point where the surface
+    cut a grid edge, or the foot of a layer column. A point that stands off it is wall that
+    no step put there on purpose - a cell absorbed into the wall by a repair, a face of the
+    layers'' outer edge that got no column (what is seen as the wall coming through the boundary
+    layer). checkMesh passes such a mesh. The log line "Wall check" gives the number of boundary
+    faces with a point farther from the surface than a twentieth of the face''s own size,
+    the farthest point with its place, and the count by patch. Each wall face is measured
+    against all walls of the surface; faces that lie on the surface with every point but reach
+    from their own patch onto the next (across the junction of two walls that the mesh does
+    not follow sharply) are counted apart. A flat boundary that is cut exactly is measured
+    against itself.
+
+    '
+  readAt:
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:265
+- key: wallCheckRetreat
+  path: /cutCell
+  label: Thin the layers where the wall check finds the wall off the surface
+  type: bool
+  default: true
+  tier: advanced
+  tab: Cut cells
+  summary: Offset layers only - every place where the wall check finds the wall off the surface
+    by more than 0.15 of the layer thickness is handed to boundaryLayers/retreatFromFailedColumns,
+    whatever put it there.
+  use: Leave on.
+  pros: The layers give way wherever the wall would otherwise be moved, not only where a known
+    failure is recognised.
+  cons: More places thinned, and more often a second or third mesh, than with the known causes
+    alone.
+  typical: yes.
+  help: 'The retreat thins the layers towards the places where they could not be kept and
+    makes the mesh again. It used to learn of those places from the steps that fail in a known
+    way (a face of the outer edge without a column, a whole column absorbed). With this on
+    it also learns of them from the finished mesh itself - any wall face that stands off the
+    surface by more than 0.15 of the layers'' thickness on its wall - so a cause nobody has
+    met before is treated like the known ones. It takes no more rounds than retreatFromFailedColumns
+    allows.
+
+    '
+  readAt:
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:274
 - key: additionalRefinementLevels
   path: /edgeMeshRefinement/<name>
   type: label
@@ -3848,8 +4034,8 @@
   pros: Stays consistent if maxCellSize is changed later.
   help: Use instead of cellSize.
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:412
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:417
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:415
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:420
 - key: cellSize
   path: /localRefinement/<name>
   type: scalar
@@ -3869,8 +4055,8 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:420
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:423
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:426
 - key: minCellSize
   path: /localRefinement/<name>
   type: scalar
@@ -3908,8 +4094,8 @@
   cons: Cell count grows quickly with thickness.
   typical: 3 to 10 of the patch's cells; more than the total layer thickness.
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:443
   - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:446
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:449
 - key: enabled
   path: /meshQuality
   type: bool
@@ -4261,7 +4447,7 @@
   use: The older way to set a size on a patch. localRefinement does the same and also takes
     a thickness.
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:245
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:248
 - key: defaultName
   path: /renameBoundary
   type: word
@@ -4349,7 +4535,7 @@
   summary: Cell size at this surface subset.
   use: The older way to set a size on a surface subset of an .fms file.
   readAt:
-  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:323
+  - source/meshLibrary/utilities/octrees/meshOctree/meshOctreeCreator/meshOctreeCreatorCreateOctreeBoxes.C:326
 - key: additionalRefinementLevels
   path: /surfaceMeshRefinement/<name>
   type: label

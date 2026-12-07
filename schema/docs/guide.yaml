@@ -718,6 +718,11 @@
   pros: No layer cells a thousandth of their neighbours.
   cons: The merged columns are polyhedral.
   typical: 0.1; 0 to switch off.
+"/boundaryLayers retreatFromFailedColumns":
+  use: Offset layers - leave at the default. Where the layers cannot be built (round a thin edge, at the rim of a wall without layers) the mesher thins them there and meshes once more instead of leaving a lump of wall.
+  pros: The wall of the mesh stays on the surface - no lumps as high as the layers at blade edges, tips and roots.
+  cons: One more meshing pass when such places are found, a second when one is still left after that (about twice the time on a propeller, three times on Rotor 37, where a quality pass followed). The layers are thinner than asked within about three layer thicknesses of each place.
+  typical: 2; 0 to switch off.
 "/boundaryLayers minOuterCellFraction":
   use: Offset layers - leave at the default. It merges the slivers the cut leaves at the layers' outer edge into a neighbouring cell.
   pros: Far fewer cells a hundredth of their neighbours next to the layers, where a flow solution can blow up; fewer faces over 70 degrees on curved bodies.

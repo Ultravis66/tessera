@@ -34,6 +34,7 @@ struct cutCellMesher::surfaceData
     const label nTri;
     const label nSurfPatches;
     const scalar layerEdgeSlope_;
+    const scalar layerRimClear_;
 
     // ---- orientation: per triangle its flip against its piece (connected
     // across shared edges) and its piece; per piece whether it is closed and
@@ -53,6 +54,12 @@ struct cutCellMesher::surfaceData
     std::vector<char> seamVertex;
     std::vector<char> clipRegion;
     std::vector<vector> clipNormal;                 // into the domain
+    // a sharp edge of the walls that ends on such an edge (in the vertex this
+    // is stored for): its two triangles t1, t2 and, for each, the direction
+    // in its plane, square to the edge, that leads across the edge away from
+    // the triangle
+    struct seamWedge { label t1, t2; vector m1, m2; };
+    std::unordered_map<label, seamWedge> seamWedges;
     scalar surfSize = 0;
     scalar clipTol = 0;
 
@@ -179,6 +186,12 @@ struct cutCellMesher::surfaceData
     //- is that feature on the edge where the distance field's surface stops
     //- at an exactly cut flat boundary?
     bool seamFeature(const label tri, const label feature) const;
+    //- where a sharp edge of the walls ends in that feature: the distance of
+    //- x to the two walls of the edge continued past its end (only: to those
+    //- of these patches), whether x is in the flow by them, and the direction
+    //- in which the signed distance grows
+    bool seamWedgeAt(const label tri, const label feature, const point& x, const boolList* only,
+                     scalar& d, bool& fluid, vector* grad = nullptr) const;
     //- is x inside a closed body other than piece own?
     bool insideOtherBody(const point& x, const label own) const;
     //- signed distance by the surface alone (+ along the pseudo-normal)
@@ -193,6 +206,36 @@ struct cutCellMesher::surfaceData
     scalar fanAngle(const label e, const point& x) const;
     //- the place of x along the line of edge e
     scalar lineParam(const label e, const point& x) const;
+    // ---- places the layers retreat from (cutCellMesher::layerRetreatSpots):
+    // in a hash grid of the size of their reach
+    std::vector<point> rtAt;
+    std::vector<scalar> rtDepth;
+    std::vector<scalar> rtKeep;         // (the thickness kept there, if more than a tenth: at a knife edge)
+    std::unordered_map<unsigned long long, std::vector<label>> rtGrid;
+    scalar rtCell = 0;
+    point rtOrigin = vector::zero;
+    //- the layer thickness T at a foot, thinned towards those places (T0: the patch's whole thickness)
+    scalar retreatLimit(const point& foot, const scalar T, const scalar T0) const;
+    // ---- rims: the edges where a layered wall ends at a sharp convex edge with a wall that has no
+    // layers (cutDistanceField.H), in a hash grid of the size of their reach
+    std::vector<point> rmA, rmB;
+    std::vector<scalar> rmClear;        // (how far beside the edge the wall is left without layers: rimClearCells cells there)
+    std::unordered_map<unsigned long long, std::vector<label>> rmGrid;
+    scalar rmCell = 0;
+    point rmOrigin = vector::zero;
+    //- the layer thickness T at a foot, thinned towards those edges (T0: the patch's whole thickness)
+    scalar rimLimit(const point& foot, const scalar T, const scalar T0) const;
+    //- whether the layers of patch pl have thinned to nothing at a foot (beside such an edge): the wall
+    //- is cut there like one without layers
+    bool thinnedOut(const point& foot, const label pl) const;
+    //- whether the layers at a foot are thinner than asked on purpose: towards a rim, or a place they retreat from
+    bool thinnedOnPurpose(const point& foot, const label pl) const
+    {
+        const scalar T = thick[pl];
+        return (rtCell > 0 && retreatLimit(foot, T, T) < T) || (rmCell > 0 && rimLimit(foot, T, T) < T);
+    }
+    //- the thickness below which layers count as thinned to nothing
+    scalar noLayers(const label pl) const { return 1e-3*thick[pl]; }
     //- the key of a cell of the edges' hash grid
     unsigned long long keKey(const label i, const label j, const label k) const;
     //- the layer thickness T at a foot, thinned towards a knife edge
@@ -203,9 +246,11 @@ struct cutCellMesher::surfaceData
     void knifeLinesAt(const point& foot, const scalar tol, std::vector<std::pair<label, scalar>>& out) const;
     //- the layer thickness of patch pl at x (less in a gap and at a knife edge)
     scalar limitedThickness(const point& x, const point& foot, const scalar dL, const label pl) const;
-    //- distance to the nearest layered wall minus its layer thickness there
+    //- distance to the nearest layered wall minus its layer thickness there (patchL: that wall's
+    //- patch, or -1 if none is within reach or its layers have thinned to nothing there; nearL: the
+    //- patch in that last case too)
     scalar layerDistance(const point& x, const label tri, const scalar s,
-                         point& nearestL, label& patchL, scalar* thickL = nullptr) const;
+                         point& nearestL, label& patchL, scalar* thickL = nullptr, label* nearL = nullptr) const;
 
     // ---- queries (cutLinePoints.H)
     //- the region of the cut surface nearest x: a patch, or nSurfPatches for

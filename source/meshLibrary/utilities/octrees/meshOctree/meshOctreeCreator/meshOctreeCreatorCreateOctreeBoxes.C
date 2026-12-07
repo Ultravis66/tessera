@@ -33,6 +33,9 @@ Description
 #include "meshOctreeAutomaticRefinement.H"
 #include "gapFill.H"
 #include "cutCellMesher.H"
+#include "helperFunctions.H"
+#include <unordered_map>
+#include <vector>
 
 # ifdef USE_OMP
 #include <omp.h>
@@ -588,20 +591,113 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
             const pointField& pts = surface.points();
             scalarField radius(surface.size(), 0);
             List<direction> level(surface.size(), globalRefLevel_);
+            //- which patches are walls: those the surface file says are, and
+            //- those that get offset layers. An STL carries no types, every
+            //- patch of it reads as "patch", and this step then never ran
+            //- (Rotor 37 from an STL, 2 mm cells on blades 0.7 to 1.5 mm
+            //- thick: six holes through the blades, with nothing refined).
+            scalarField layerThick(surface.patches().size(), 0);
+            forAll(layerThick, r)
+                layerThick[r] = cutCellMesher::offsetLayerThickness(*meshDictPtr_, surface, surface.patches()[r].name());
             forAll(surface, triI)
             {
                 forAll(surfRefLevel_[triI], i)
                     level[triI] = Foam::max(level[triI], surfRefLevel_[triI][i].first);
                 const label r = surface[triI].region();
+                //- A layered wall is measured against one and a half times
+                //- the asked number of cells: near edges, gaps and flat
+                //- boundaries its layers are thinner than asked, so the part
+                //- with its layers is thinner than the sum used below (the
+                //- same blades at 1 cell: one hole left, where a blade 1.6 mm
+                //- thick with 0.45 mm of layers a side runs into a periodic
+                //- plane through 2 mm cells; at 1.5 cells none, and the faces
+                //- of the periodic planes tilted at the blades from 0.14 and
+                //- 0.21 % of their area to 0.003 and 0.015 %).
                 if( r >= 0 && r < surface.patches().size()
-                 && surface.patches()[r].geometricType() == "wall" )
-                    radius[triI] = across*maxSize/Foam::pow(2, label(level[triI]) - label(globalRefLevel_));
+                 && (surface.patches()[r].geometricType() == "wall" || layerThick[r] > 0) )
+                    radius[triI] = (layerThick[r] > 0 ? 1.5 : 1.0)*across*maxSize
+                        /Foam::pow(2, label(level[triI]) - label(globalRefLevel_));
+            }
+            //- Where the layers end, a layered wall is measured against
+            //- twice the asked number: within that distance of a patch
+            //- without layers (a flat boundary, a wall that has none). The
+            //- layers' outer edge closes round the end of the wall there,
+            //- just past a flat boundary that is cut exactly, and that
+            //- takes cells to follow in every direction. (The blades above
+            //- in 1 mm cells, 0.72 mm thick where one meets a periodic
+            //- plane, 1.62 cells with its layers: the face of the outer
+            //- edge in the cell at the plane came down to the wall inside
+            //- the blade's section and got no layers, two pockets 0.45 mm
+            //- deep and a cell wide beside the plane. With 2 cells there,
+            //- none. Twice everywhere cost a propeller 67 % more cells
+            //- for nothing that could be measured.)
+            {
+                DynamicList<label> bare;
+                forAll(surface, triI)
+                {
+                    const label r = surface[triI].region();
+                    if( r >= 0 && r < surface.patches().size() && layerThick[r] <= 0 ) bare.append(triI);
+                }
+                //- (the patches without layers in a hash grid of the size
+                //- of the largest reach; a triangle that spans more than 8
+                //- of its cells, a side of a box, is looked at every time)
+                scalar g = 0;
+                forAll(surface, triI)
+                    if( radius[triI] > 0 && layerThick[surface[triI].region()] > 0 ) g = Foam::max(g, radius[triI]*2.0/1.5);
+                if( bare.size() && g > 0 )
+                {
+                    point origin = pts[0];
+                    forAll(pts, i) origin = Foam::min(origin, pts[i]);
+                    auto key = [&](const label a, const label b, const label c) -> unsigned long long
+                    {
+                        return (static_cast<unsigned long long>(a & 0x1fffff) << 42)
+                             | (static_cast<unsigned long long>(b & 0x1fffff) << 21)
+                             |  static_cast<unsigned long long>(c & 0x1fffff);
+                    };
+                    std::unordered_map<unsigned long long, std::vector<label>> grid;
+                    std::vector<label> large;
+                    forAll(bare, i)
+                    {
+                        const labelledTri& t = surface[bare[i]];
+                        const vector lo = (Foam::min(pts[t[0]], Foam::min(pts[t[1]], pts[t[2]])) - origin)/g;
+                        const vector hi = (Foam::max(pts[t[0]], Foam::max(pts[t[1]], pts[t[2]])) - origin)/g;
+                        const label i0 = label(std::floor(lo.x())), i1 = label(std::floor(hi.x()));
+                        const label j0 = label(std::floor(lo.y())), j1 = label(std::floor(hi.y()));
+                        const label k0 = label(std::floor(lo.z())), k1 = label(std::floor(hi.z()));
+                        if( i1 - i0 > 8 || j1 - j0 > 8 || k1 - k0 > 8 ) { large.push_back(bare[i]); continue; }
+                        for( label a = i0; a <= i1; ++a )
+                            for( label b = j0; b <= j1; ++b )
+                                for( label c = k0; c <= k1; ++c )
+                                    grid[key(a, b, c)].push_back(bare[i]);
+                    }
+                    # ifdef USE_OMP
+                    # pragma omp parallel for schedule(dynamic, 64)
+                    # endif
+                    forAll(surface, triI)
+                    {
+                        const label r = surface[triI].region();
+                        if( radius[triI] <= 0 || layerThick[r] <= 0 ) continue;
+                        const scalar reach = radius[triI]*2.0/1.5;
+                        const point c = (pts[surface[triI][0]] + pts[surface[triI][1]] + pts[surface[triI][2]])/3.0;
+                        bool near = false;
+                        const vector q = (c - origin)/g;
+                        for( label a = label(std::floor(q.x())) - 1; a <= label(std::floor(q.x())) + 1 && !near; ++a )
+                            for( label b = label(std::floor(q.y())) - 1; b <= label(std::floor(q.y())) + 1 && !near; ++b )
+                                for( label cc = label(std::floor(q.z())) - 1; cc <= label(std::floor(q.z())) + 1 && !near; ++cc )
+                                {
+                                    const auto it = grid.find(key(a, b, cc));
+                                    if( it == grid.end() ) continue;
+                                    for( const label tb : it->second )
+                                        if( mag(help::nearestPointOnTheTriangle(tb, surface, c) - c) <= reach ) { near = true; break; }
+                                }
+                        for( size_t i = 0; i < large.size() && !near; ++i )
+                            near = mag(help::nearestPointOnTheTriangle(large[i], surface, c) - c) <= reach;
+                        if( near ) radius[triI] = reach;
+                    }
+                }
             }
             scalarField thick = gapFill::triangleThickness(surface, radius);
             {
-                scalarField layerThick(surface.patches().size(), 0);
-                forAll(layerThick, r)
-                    layerThick[r] = cutCellMesher::offsetLayerThickness(*meshDictPtr_, surface, surface.patches()[r].name());
                 forAll(surface, triI)
                     if( radius[triI] > 0 && thick[triI] < GREAT )
                         thick[triI] += 2*layerThick[surface[triI].region()];
@@ -631,7 +727,8 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
             if( nTri )
                 Info<< "Cut cells: thin parts: " << nTri << " wall triangles (" << 100*areaThin/Foam::max(areaWall, VSMALL)
                     << " % of the wall area) lie on a part or gap thinner than " << across
-                    << " cells (thinnest " << tMin << "); refined there by up to " << lMax
+                    << " cells (a wall with offset layers: thinner than " << 1.5*across
+                    << " cells with its layers, " << 2*across << " where its layers end; thinnest " << tMin << "); refined there by up to " << lMax
                     << " levels (cutCell/thinPartLevels " << maxLevels << ", 0 switches this off)" << endl;
         }
     }

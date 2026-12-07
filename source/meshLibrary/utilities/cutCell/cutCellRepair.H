@@ -57,6 +57,8 @@ struct repairStats
     scalar maxAspect = 0;
     label badAspect = 0;
     std::vector<std::pair<point, scalar>> absorbedAt;
+    std::vector<std::pair<point, scalar>> columnsAbsorbed;      // whole layer columns absorbed: where they stood on the wall, and their height
+    std::vector<scalar> columnsAbsorbedFull;                    // with each: the layers' thickness asked for on that wall
 };
 
 //- renumber cells (newId -1: removed, equal ids: merged); faces inside a
@@ -1028,6 +1030,7 @@ void repairCutMesh
             }
             const scalar m = mag(nw);
             if( limit <= 0 || m <= VSMALL ) { limit = 0; return 0; }
+            const scalar full = limit;
             // no deeper than twice the width of the wall it stands on
             limit = min(limit, 2*std::sqrt(m));
             nw /= m;
@@ -1038,7 +1041,32 @@ void repairCutMesh
                     const scalar d = nw & P[v];
                     lo = min(lo, d); hi = max(hi, d);
                 }
-            return base + hi - lo;
+            // and how far the cell reaches from its wall faces, whatever the
+            // direction: the cell of a fan wrapped round a knife edge stands
+            // on a small wall face at one end and is flat along that face's
+            // normal, yet absorbed it leaves the layers' outer edge as wall
+            // all round the edge. (Rotor 37, a blade's leading edge: such a
+            // cell 0.19 mm across, its wall face skewed 7; absorbed, a lump
+            // 0.45 mm high across the edge, where a split behind the wall
+            // face left everything within the targets.) Only a cell that
+            // reaches as far as the layers are thick: measured against the
+            // width of the wall face instead, slivers at a propeller's tip
+            // counted as columns and were kept, 0.2 mm off the surface.
+            scalar reach = 0;
+            for( const auto& y : cf[x] )
+            {
+                if( nfBoundary[y.first] ) continue;
+                for( const label v : nf[y.first] )
+                {
+                    scalar d2 = GREAT;
+                    for( const auto& z : cf[x] )
+                        if( nfBoundary[z.first] )
+                            for( const label w : nf[z.first] ) d2 = min(d2, magSqr(P[v] - P[w]));
+                    if( d2 < GREAT ) reach = max(reach, d2);
+                }
+            }
+            reach = std::sqrt(reach);
+            return base + (reach >= full ? max(hi - lo, reach) : hi - lo);
         };
         // absorbing cell x into the wall
         auto evalAbsorb = [&](const label x, const scalar fraction, rscore& before) -> rscore
@@ -2067,6 +2095,18 @@ void repairCutMesh
                     // wall-preserving alternatives against the local cell size
                     // before selecting a removal that would expose grid faces.
                     x.big = substantialWallCell(c);
+                    // A whole layer column counts as such a cell whatever its volume: its pit is as
+                    // deep as the layers (a column pinched to a small wall face is a tenth of its
+                    // neighbours and still leaves a lump of wall the height of the stack. Propeller,
+                    // 8 layers 4.8 mm thick on 3.1 mm cells: 7 such columns absorbed, each a lump
+                    // 4.8 mm high and 6 mm across; a split behind the wall face or a merge left 4 of
+                    // them within 1.1 of the targets.)
+                    if( !x.big && !rs.columnDepth.empty() && nfPatch )
+                    {
+                        scalar limit = 0;
+                        const scalar depth = pitDepthOf(c, limit);
+                        if( limit > 0 && depth >= limit ) x.big = true;
+                    }
                     // such a cell that passes the mesh check as it is (its faces are only above the
                     // targets) stays: absorbed, it leaves a pit of its own size in the wall, which
                     // is worse than a face a tenth over the target
@@ -2649,6 +2689,26 @@ void repairCutMesh
                         for( const auto& y : cf[c] )
                             for( const label v : nf[y.first] ) pitDepth[v] = max(pitDepth[v], depth);
                     }
+                    // a column (its pit as deep as the layers, or deeper than wide), tall against the cells round it: the lump
+                    // its pit leaves shows (noted for the caller, which can thin the layers there)
+                    if( limit > 0 && depth >= limit )
+                    {
+                        scalar aw = 0, full = 0;
+                        point at = Zero;
+                        for( const auto& y : cf[c] )
+                        {
+                            if( !nfBoundary[y.first] ) continue;
+                            const scalar a = max(mag(fA[y.first]), VSMALL);
+                            at += a*fC[y.first]; aw += a;
+                            const label pI = (*nfPatch)[y.first];
+                            if( pI >= 0 && pI < label(rs.columnDepth.size()) ) full = max(full, rs.columnDepth[pI]/0.75);
+                        }
+                        if( aw > 0 && depth >= 0.1*std::cbrt(max(largestNeighbourVol(c), scalar(0))) )
+                        {
+                            st.columnsAbsorbed.push_back(std::make_pair(at/aw, depth));
+                            st.columnsAbsorbedFull.push_back(full);
+                        }
+                    }
                 }
                 if( std::getenv("CFMESH_ABSORB_DEBUG") )
                 {
@@ -2688,7 +2748,7 @@ void repairCutMesh
                         << " of largest neighbour " << VV[c]/max(largestNeighbourVol(c), VSMALL)
                         << "; faces " << nb << " internal + " << nw << " wall, wall share of area " << aw/max(at, VSMALL)
                         << "; invalid faces " << nInv << ", worst skew " << worstSkew << ", worst angle " << worstAngle
-                        << "; score before " << best->before.value(INVALID) << "; best after: merge " << bk[0] << " move " << bk[1]
+                        << "; column " << label(best->big) << "; score before " << best->before.value(INVALID) << "; best after: merge " << bk[0] << " move " << bk[1]
                         << " absorb " << bk[2] << " combine " << bk[3] << " chain " << bk[4] << " split " << bk[5] << endl;
                 }
                 removeCell(c); touch(c); ++st.absorbed;

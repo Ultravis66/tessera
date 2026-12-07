@@ -1,7 +1,7 @@
 # meshDict settings reference
 
 Generated from `schema/meshDict.schema.yaml` by `tools/schema/make_reference.py`;
-do not edit by hand. 240 settings. `<name>` stands for a patch or object name.
+do not edit by hand. 245 settings. `<name>` stands for a patch or object name.
 For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 
 ## Geometry
@@ -137,6 +137,9 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/patchRoles` | dict |  |  | Which patches are blade, hub, shroud, periodic or inlet/outlet - for rotor and stator cases. |
 | `boundaryLayers/postBLSnap` | bool |  |  | Re-project drifted wall points onto the surface before the layers are split. |
 | `boundaryLayers/postBLSnapTolerance` | scalar | m | 1e-06 | Distance from the surface above which a point is re-projected. |
+| `boundaryLayers/retreatFromFailedColumns` | label |  | 2 | Offset layers only - where a column of layer cells could not be built or kept, the mesh is made once more with the layers thinned towards that place, so that no lump of wall as high as the layers is left there. |
+| `boundaryLayers/retreatRefinement` | bool |  | True | Offset layers only, with retreatFromFailedColumns - at a sharp convex edge where the layers are already as thin as the cells allow, a place where they could not be kept gets its cells refined one level, since thinning gains nothing there. |
+| `boundaryLayers/rimClearCells` | scalar |  | 1.75 | Offset layers only - where a wall with layers meets a wall without them at a sharp convex edge (the side of a blade at a tip without layers), the layers thin to nothing and stop this many cells short of the edge. |
 | `boundaryLayers/tallLayerColumn` | scalar |  | 3 | Offset layers only - a column of a stack at least this many grid cells thick keeps its layers where a shorter one would be made as one cell (0 - never). |
 | `boundaryLayers/targetLayerThickness` | scalar | m | 0 | Requested wall-normal distance from the wall to the outer face of the entire layer stack in 3D Legacy enhanced, Constraint planner and Offset layers. |
 | `boundaryLayers/terminationPatches` | wordList |  |  | Patches where layers on neighbouring walls must end. |
@@ -288,3 +291,5 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `cutCell/uniteSmallFaceAngle` | scalar |  | 30 | With uniteSmallFacesOn - a small face is united only with a face of its cell within this angle of it (degrees), so a barrel face is never united with an end face. |
 | `cutCell/uniteSmallFaceFraction` | scalar |  | 0.25 | With uniteSmallFacesOn - a face is small when it has less than this share of the area its cell has on the patch. |
 | `cutCell/uniteSmallFacesOn` | wordList |  |  | Cut cells only - on the patches named (names or patterns), a cell's small boundary faces are united with a larger face of the same cell and patch before the final repair. A curved surface given as flat facets cuts a cell's boundary into strips along the facets' edges, and at a rim the pieces are tilted against each other; on a sliding interface (a non-conformal couple) such small faces are covered badly by the faces of the other side. |
+| `cutCell/wallCheck` | bool |  | True | Cut cells only - when the mesh is finished, the mesher measures how far every boundary face stands from the input surface and says so in the log. |
+| `cutCell/wallCheckRetreat` | bool |  | True | Offset layers only - every place where the wall check finds the wall off the surface by more than 0.15 of the layer thickness is handed to boundaryLayers/retreatFromFailedColumns, whatever put it there. |

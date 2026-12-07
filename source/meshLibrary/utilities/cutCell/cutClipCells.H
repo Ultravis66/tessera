@@ -68,7 +68,10 @@ void cutCellMesher::cutClipCells(const surfaceData& surface, const gridData& gri
         // behind a layered wall the value continues from the layer side
         // (minus the thickness at the wall, not zero): a value near zero
         // there would pass for the crossing
-        if( sd <= 0 ) return (tri >= 0 && layeredRegion[surf[tri].region()]) ? sd - thick[surf[tri].region()] : sd;
+        // (not where the layers have thinned to nothing: the wall itself is the crossing there)
+        if( sd <= 0 )
+            return (tri >= 0 && layeredRegion[surf[tri].region()] && !surface.thinnedOut(nr, surf[tri].region()))
+                 ? sd - thick[surf[tri].region()] : sd;
         label pl = -1;
         const scalar b = surface.layerDistance(x, tri, sd, nr, pl);
         return pl >= 0 ? min(sd, b) : sd;

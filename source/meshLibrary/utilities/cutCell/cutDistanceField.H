@@ -143,6 +143,9 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
         {
             if( nearTri[p] < 0 ) continue;
             const vector d = points[p] - nearestP[p];
+            scalar dw; bool fluid;
+            if( surface.seamFeature(nearTri[p], nearFeature[p])
+             && surface.seamWedgeAt(nearTri[p], nearFeature[p], points[p], nullptr, dw, fluid) ) { raw[p] = fluid ? dw : -dw; continue; }
             raw[p] = ((d & surface.pseudoNormal(nearTri[p], nearFeature[p])) >= 0) ? mag(d) : -mag(d);
         }
     }
@@ -658,10 +661,16 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
                     << " (there the part is " << thickSum[A]/areaThin[A] << " thick on average and the cells "
                     << cellSum[A]/areaThin[A] << "). The cut cannot follow a part thinner than a cell: it comes out"
                     << " blunt or stepped, and a part well under a cell thick can vanish from the mesh altogether"
-                    << (cutThinParts_ ? " (cutThinParts is on: such parts are cut against the triangles and kept)."
-                                      : ". Use cells of half that thickness or less there (localRefinement on the patch, or"
-                                        " edgeMeshRefinement along its thin edges), or set cutCell/cutThinParts yes (experimental),"
-                                        " which keeps parts thinner than a cell.")
+                    << (cutThinParts_ && !offsetLayers
+                            ? " (cutThinParts is on: such parts are cut against the triangles and kept)."
+                        : offsetLayers
+                            ? ". Use cells of half that thickness or less there (localRefinement on the patch, or"
+                              " edgeMeshRefinement along its thin edges): with offset layers nothing else keeps such a"
+                              " part (cutCell/cutThinParts does not act together with them), and where it vanishes"
+                              " the flow passes through the part."
+                            : ". Use cells of half that thickness or less there (localRefinement on the patch, or"
+                              " edgeMeshRefinement along its thin edges), or set cutCell/cutThinParts yes (experimental),"
+                              " which keeps parts thinner than a cell.")
                     << endl;
     }
 
@@ -862,6 +871,96 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
             }
         }
         keLimit = nLimiting > 0;
+        // ---- rims: a layered wall that ends at a sharp convex edge with a wall that has no layers (the
+        // side of a blade against its tip). The layers roll over such an edge onto the bare wall. At
+        // their whole thickness that roll is a poor end: its cells are wedges that stand on the edge,
+        // and each grid cell beside it takes a side face of every layer of several columns (13 to 28
+        // faces); the final repair absorbs those cells, and each leaves a lump of wall as high as the
+        // layers there. Thinning the layers at the places that failed and meshing again (the retreat)
+        // moved the lumps along the rim: Rotor 37 with a tip gap, 669 places thinned, 69 columns and
+        // as many grid cells absorbed in the mesh after. So the layers thin towards the whole rim
+        // from the start, as they do towards the places they retreat from: a tenth of their thickness
+        // at the edge, growing by knifeEdgeSlope times the distance from it. The bare wall is found
+        // by its distance, not by shared points: two surfaces that meet need not share any.
+        // A tenth is still an end the grid cannot follow: on cells three to ten times that size the
+        // faces across the rim ran from the layers' outer edge, a tenth of the layers off the side,
+        // straight onto the bare wall. They were wall faces standing off the wall, with the sides of
+        // the last columns open beside them (Rotor 37 with a bare tip: 12 800 boundary faces with a
+        // point off the surface, all along the two tip rims; 100 with layers on the tip). So the
+        // layers thin to nothing instead and stop short of the rim: for rimClearCells cells beside
+        // it the wall has none and is cut like the bare wall next to it, the rim between them
+        // sharp, and from there the layers grow by the same slope. Their last columns are wedges
+        // that close on the layered wall itself (cutLayerColumns: a point of the outer edge that
+        // lies on a wall is its own foot).
+        {
+            boolList bare(layeredRegion.size());
+            forAll(bare, r) bare[r] = !layeredRegion[r];
+            std::vector<label> nRimOf(nSurfPatches, 0);
+            for( label t = 0; t < nTri; ++t )
+            {
+                const label A = surf[t].region();
+                if( A < 0 || A >= nSurfPatches || !layeredRegion[A] || mag(fn[t]) < VSMALL || thick[A] <= 0 ) continue;
+                for( label k = 0; k < 3; ++k )
+                {
+                    const label a = surf[t][k], b = surf[t][(k + 1) % 3];
+                    const auto it = firstTri.find(edgeKey(a, b));
+                    if( it == firstTri.end() || it->second < 0 ) continue;      // (layered on both sides)
+                    vector tng = sp[b] - sp[a];
+                    if( mag(tng) < VSMALL ) continue;
+                    tng /= mag(tng);
+                    const point m = 0.5*(sp[a] + sp[b]);
+                    const label leaf = octree_.findLeafContainingVertex(m);
+                    if( leaf < 0 ) continue;
+                    const scalar h = octree_.returnLeaf(leaf).size(octree_.rootBox());
+                    point q; scalar d2; label t2, B;
+                    octree_.findNearestSurfacePointWithin(q, d2, t2, B, m, 0.3*min(thick[A], h), &bare);
+                    if( B < 0 || B >= nSurfPatches || t2 < 0 || t2 >= nTri || mag(fn[t2]) < VSMALL ) continue;
+                    const vector n1 = fn[t]/mag(fn[t]), n2 = fn[t2]/mag(fn[t2]);
+                    if( (n1 & n2) > cosMax ) continue;
+                    // convex: each wall falls away behind the other
+                    vector s1 = (sp[surf[t][0]] + sp[surf[t][1]] + sp[surf[t][2]])/3.0 - m;
+                    vector s2 = (sp[surf[t2][0]] + sp[surf[t2][1]] + sp[surf[t2][2]])/3.0 - m;
+                    s1 -= (s1 & tng)*tng; s2 -= (s2 & tng)*tng;
+                    if( mag(s1) < VSMALL || mag(s2) < VSMALL ) continue;
+                    if( (n2 & s1) > -0.17*mag(s1) || (n1 & s2) > -0.17*mag(s2) ) continue;
+                    surface.rmA.push_back(sp[a]); surface.rmB.push_back(sp[b]);
+                    surface.rmClear.push_back(layerRimClear_*h);
+                    ++nRimOf[B];
+                }
+            }
+            if( !surface.rmA.empty() )
+            {
+                scalar widest = 0;
+                for( const scalar w : surface.rmClear ) widest = max(widest, w);
+                surface.rmCell = widest + maxThick/max(layerEdgeSlope_, scalar(0.05));
+                surface.rmOrigin = sp[0];
+                forAll(sp, i) surface.rmOrigin = min(surface.rmOrigin, sp[i]);
+                surface.rmOrigin -= vector(2*surface.rmCell, 2*surface.rmCell, 2*surface.rmCell);
+                for( label e = 0; e < label(surface.rmA.size()); ++e )
+                {
+                    const vector lo = (min(surface.rmA[e], surface.rmB[e]) - surface.rmOrigin)/surface.rmCell - vector(1, 1, 1);
+                    const vector hi = (max(surface.rmA[e], surface.rmB[e]) - surface.rmOrigin)/surface.rmCell + vector(1, 1, 1);
+                    for( label i = label(std::floor(lo.x())); i <= label(std::floor(hi.x())); ++i )
+                        for( label j = label(std::floor(lo.y())); j <= label(std::floor(hi.y())); ++j )
+                            for( label kk = label(std::floor(lo.z())); kk <= label(std::floor(hi.z())); ++kk )
+                                surface.rmGrid[surface.keKey(i, j, kk)].push_back(e);
+                }
+                for( label r = 0; r < nSurfPatches; ++r )
+                    if( nRimOf[r] )
+                    {
+                        Info<< "Offset layers: the layers end at a sharp convex edge with " << surf.patches()[r].name()
+                            << ", which has none (" << nRimOf[r] << " edges of the surface): ";
+                        if( layerRimClear_ > 0 )
+                            Info<< "they thin to nothing towards that edge and stop " << layerRimClear_ << " cells short of it"
+                                << " (boundaryLayers/rimClearCells), growing by " << layerEdgeSlope_ << " x the distance from"
+                                << " there. Give " << surf.patches()[r].name() << " boundary layers as well to carry them"
+                                << " round the edge" << endl;
+                        else
+                            Info<< "they thin towards that edge, to a tenth of their thickness there, growing by "
+                                << layerEdgeSlope_ << " x the distance from it" << endl;
+                    }
+            }
+        }
         // ---- seams: a layered wall's open rim that ends on another layered wall. Two surfaces that
         // meet without sharing points (a blade standing on a hub whose triangles do not match the
         // blade's: Rotor 37) have no edge of the triangulation between them, so the loop above does
@@ -1109,6 +1208,8 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
         }
         if( !keA.empty() )
         {
+            // (kept for the retreat: at such an edge thinning has a floor, see nextLayerRetreat)
+            for( label e = 0; e < label(keA.size()); ++e ) lastKnifeEdges().push_back(std::make_pair(keA[e], keB[e]));
             keCell = maxThick/max(layerEdgeSlope_, scalar(0.05));
             keOrigin = sp[0];
             forAll(sp, i) keOrigin = min(keOrigin, sp[i]);
@@ -1138,9 +1239,49 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
         }
     }
 
+    // ---- places where the mesh made before this one could not keep its layers (see retreatLimit).
+    // (After the knife edges: at such an edge the layers keep half a cell. Thinner than that the grid
+    // does not follow the layers' outer edge round the edge any more and cuts the edge off: a
+    // propeller's blade tip, a knife edge in cells of 3.1 mm, with the layers thinned to a tenth
+    // (0.48 mm) lost its last 0.7 mm and kept a lump 1.35 mm high beside the cut.)
+    if( offsetLayers && maxThick > 0 && !layerRetreatSpots().empty() )
+    {
+        const std::vector<layerRetreat>& spots = layerRetreatSpots();
+        scalar deepest = 0;
+        for( const layerRetreat& s : spots ) deepest = max(deepest, s.depth);
+        surface.rtCell = deepest + maxThick/max(layerEdgeSlope_, scalar(0.05));
+        surface.rtOrigin = sp[0];
+        forAll(sp, i) surface.rtOrigin = min(surface.rtOrigin, sp[i]);
+        surface.rtOrigin -= vector(2*surface.rtCell, 2*surface.rtCell, 2*surface.rtCell);
+        label nAtEdge = 0;
+        for( const layerRetreat& s : spots )
+        {
+            const label e = label(surface.rtAt.size());
+            scalar keep = 0;
+            const label leaf = octree_.findLeafContainingVertex(s.at);
+            if( leaf >= 0 )
+            {
+                const scalar h = octree_.returnLeaf(leaf).size(octree_.rootBox());
+                if( surface.knifeEdgeAt(s.at, min(surface.keCell, s.depth + h)) >= 0 ) { keep = 0.5*h; ++nAtEdge; }
+            }
+            surface.rtAt.push_back(s.at); surface.rtDepth.push_back(s.depth); surface.rtKeep.push_back(keep);
+            const vector g = (s.at - surface.rtOrigin)/surface.rtCell;
+            for( label i = label(std::floor(g.x())) - 1; i <= label(std::floor(g.x())) + 1; ++i )
+                for( label j = label(std::floor(g.y())) - 1; j <= label(std::floor(g.y())) + 1; ++j )
+                    for( label k = label(std::floor(g.z())) - 1; k <= label(std::floor(g.z())) + 1; ++k )
+                        surface.rtGrid[surface.keKey(i, j, k)].push_back(e);
+        }
+        Info<< "Offset layers: the layers thin towards " << label(spots.size())
+            << " places where the mesh made before this one could not keep them (a face of their outer edge"
+            << " without a column, or a whole column absorbed by the final repair), to a tenth of their thickness there";
+        if( nAtEdge ) Info<< " (" << nAtEdge << " of them at a sharp convex edge: to half a cell, if that is more)";
+        Info<< endl;
+    }
+
     // ---- offset layers: inside the layer thickness of a layered wall the
     // point counts as outside, so the cut runs along the layers' outer edge
     std::vector<scalar> offsetOf(offsetLayers ? nPoints : 0, 0);
+    std::vector<char> thinOnPurpose(offsetLayers ? nPoints : 0, 0);     // (towards a rim or a place of retreat: not warned about)
     label nOffsetPoints = 0;
     if( offsetLayers )
     {
@@ -1153,8 +1294,10 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
             if( phi[p] <= 0 )
             {
                 // behind a layered wall: continue the layer side's value
+                // (not where its layers have thinned to nothing: the wall is cut there, and a point
+                // just behind it is pushed off it below like a point behind any other wall)
                 const label r = surf[nearTri[p]].region();
-                if( layeredRegion[r] ) { phi[p] -= thick[r]; offsetOf[p] = -1; }
+                if( layeredRegion[r] && !surface.thinnedOut(nearestP[p], r) ) { phi[p] -= thick[r]; offsetOf[p] = -1; }
                 continue;
             }
             point nl = nearestP[p]; label pl = -1; scalar tl = 0;
@@ -1164,6 +1307,7 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
                 phi[p] = b;
                 nearestP[p] = nl;
                 offsetOf[p] = tl;
+                thinOnPurpose[p] = surface.thinnedOnPurpose(nl, pl);
                 ++nOffsetPoints;
             }
         }
@@ -1173,7 +1317,7 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
         // are no larger than about the layer thickness
         scalar worst = 0; label nCoarse = 0;
         for( label p = 0; p < nPoints; ++p )
-            if( offsetOf[p] > 0 && mag(phi[p]) < hP[p] )      // (points within a cell of the layers' outer edge: the cells it cuts)
+            if( offsetOf[p] > 0 && !thinOnPurpose[p] && mag(phi[p]) < hP[p] )      // (points within a cell of the layers' outer edge: the cells it cuts)
             {
                 const scalar r = hP[p]/offsetOf[p];
                 worst = max(worst, r);
@@ -1204,6 +1348,8 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
             if( offsetLayers && offsetOf[p] > 0 ) continue;
             vector nHat = surface.pseudoNormal(nearTri[p], nearFeature[p]);
             nHat /= max(mag(nHat), VSMALL);
+            // (where a sharp edge of the walls ends there: away from its two walls continued)
+            { scalar dw; bool fluid; vector g; if( surface.seamWedgeAt(nearTri[p], nearFeature[p], points[p], nullptr, dw, fluid, &g) ) nHat = g; }
             const scalar sideE = phi[p] >= 0 ? 1 : -1;
             points[p] += (sideE*lim - phi[p])*nHat;
             phi[p] = sideE*lim;

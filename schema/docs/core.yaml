@@ -1132,6 +1132,94 @@
     of 3e-11). Columns below this share join the neighbour they share the longest edge with and
     use its cells. A merged group that cannot carry layers is taken apart again, and a sliver on
     its own becomes a single cell. 0 switches the merging off.
+"/boundaryLayers retreatFromFailedColumns":
+  type: label
+  default: 2
+  range: {min: 0, max: 3}
+  tier: advanced
+  tab: Boundary layers
+  label: Thin the layers where they could not be kept
+  summary: Offset layers only - where a column of layer cells could not be built or kept, the mesh is made once more with the layers thinned towards that place, so that no lump of wall as high as the layers is left there.
+  help: >
+    A face of the layers' outer edge under which neither layers nor one cell fit stays a wall
+    face where it is, and a whole column that the final repair cannot mend is removed - either
+    way the wall of the mesh stands at the layers' outer edge there, a lump as high as the
+    layers and a cell or two across (what is seen as the wall coming through the boundary
+    layer). Those places are noted, and where the lump is tall against the cells round it the
+    mesh is made again with the layers a tenth as thick there, growing back by knifeEdgeSlope
+    times the distance beyond one layer thickness. At a knife edge the layers keep half a
+    cell - thinner than that the cut cannot take the layers' outer edge round the knife and
+    clips it. The value is how many such extra rounds are allowed; a round costs one more
+    meshing pass and is made only while such a place is left. The second round is for a place
+    that appears where the thinned layers come back to full thickness, a millimetre along the
+    same edge (Rotor 37 at the published sizes - one place, 45 s); a third was never needed.
+    Measured with and without - a propeller with layers 4.8 mm thick on 3.1 mm cells, wall
+    points more than 1 mm off the surface from 142 to none (8 lumps to none, the largest
+    offset left 0.21 mm), 60 to 102 s; Rotor 37 with a tip that has no layers, together with
+    the thinning towards the rim of the tip (see rimClearCells), wall points more than
+    0.1 mm off from 5405 to none, the tip's area from 15.8 percent too large to 0.3 percent
+    short, 67 to 236 s. Near such a place the layers, the first cell included, are
+    thinner than asked. 0 keeps the mesh of the first round.
+"/boundaryLayers retreatRefinement":
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  label: Refine the cells where thinning cannot help
+  summary: Offset layers only, with retreatFromFailedColumns - at a sharp convex edge where the layers are already as thin as the cells allow, a place where they could not be kept gets its cells refined one level, since thinning gains nothing there.
+  help: >
+    At a sharp convex edge the layers keep half a cell (thinner than that the grid cuts the edge
+    off). Where a column fails or a cell is removed at such an edge with the layers that thin
+    already, a round of thinning gives the same mesh and the same lump, half a cell high. The
+    cells are too coarse for the edge there, so they are refined one level within three cells of
+    the place, as the quality loop does at a skewed face - the lump can then be half as high at
+    most, and the cut meets the edge with other cells. It rides on the rounds of
+    retreatFromFailedColumns and adds none. A place that fails again although the layers were
+    thinned towards it is refined as well, but only while a round is left after that one (so
+    only with retreatFromFailedColumns 3) - finer cells meet the wall anew, and what fails in
+    them for the first time needs a round of thinning. Measured on Rotor 37 with layers on every
+    wall, a leading edge 0.14 mm thick in cells of 0.25 mm - two places 0.125 mm off the wall
+    left after two rounds of thinning, none above 0.063 mm with the cells refined there; boundary
+    faces with a point off the surface 103 to 82, 1.0 percent more cells. Not a cure for a part
+    that is thinner than its cells along its whole length (the warning "on a part thinner than
+    the cells there") - refined spot by spot, the failure moves along the part (the same mesh, a
+    trailing edge 0.27 mm thick in cells of 1 mm where it runs into the hub at a periodic side -
+    refined in the last round, 0.43 mm off the wall where the lump had been 0.27 mm; refined
+    over three rounds, 0.45 mm at another place). Refine such a part in the settings.
+  use: Leave on.
+  pros: The last lumps at sharp edges halve without an extra round.
+  cons: A few hundred more cells at each such place; a local step in cell size on the wall.
+  typical: yes.
+"/boundaryLayers rimClearCells":
+  type: scalar
+  default: 1.75
+  range: {min: 0}
+  tier: advanced
+  tab: Boundary layers
+  label: Where the layers stop before a rim without layers
+  summary: Offset layers only - where a wall with layers meets a wall without them at a sharp convex edge (the side of a blade at a tip without layers), the layers thin to nothing and stop this many cells short of the edge.
+  help: >
+    Layers cannot end at such an edge at a height - their outer edge would have to turn the
+    corner within less than a cell, which the grid cannot follow. They used to thin to a tenth
+    there (45 micrometres on Rotor 37), and the last faces of the outer edge reached across the
+    rim onto the wall without layers. Those faces were taken for wall where they stood, and the
+    sides of the last columns stood open - a band of steps along the whole rim. Now the layers
+    thin to nothing, growing by knifeEdgeSlope times the distance from where they stop, and stop
+    this many cells short of the rim. Where they have thinned to nothing the wall is cut like a
+    wall without layers; the last columns are wedges that close on the wall; and the rim itself
+    is cut straight across by the grid, a bevel of up to a cell, as every edge between walls
+    without layers is in a mesh with offset layers. Measured on Rotor 37 with a tip that has no
+    layers - boundary faces with a point farther from the surface than a twentieth of their own
+    size, 12 830 to 293 of 169 000 (coarse) and 13 015 to 274 of 205 000 (published sizes);
+    cells removed by the cut repair 21 to none, faces of the outer edge without a column 416 to
+    9, columns made as one cell 3 549 to 1 981. A strip beside the rim, this many cells wide
+    plus two layer thicknesses of ramp, has no layers or thin ones. For a crisp rim with layers
+    up to it, give the other wall layers as well - they then turn the edge together. 0 gives the
+    tenth at the rim as before.
+  use: Leave at the default.
+  pros: The wall beside the rim lies on the surface; no cells are removed there.
+  cons: No layers in the last cells before the rim, and the rim is bevelled, not sharp.
+  typical: 1.75.
 "/boundaryLayers minOuterCellFraction":
   type: scalar
   default: 0.05
@@ -1154,3 +1242,43 @@
     small one from 1553 to 498, its faces over 70 degrees from 753 to 256; a pipe along the
     grid, no merge at all. Adds a tenth to a fifth to the meshing time where there are
     thousands of such cells. 0 switches it off.
+"/cutCell wallCheck":
+  type: bool
+  default: true
+  tier: advanced
+  tab: Cut cells
+  label: Wall check
+  summary: Cut cells only - when the mesh is finished, the mesher measures how far every boundary face stands from the input surface and says so in the log.
+  help: >
+    A point of a sound wall face lies on the surface - it is a point where the surface cut a grid
+    edge, or the foot of a layer column. A point that stands off it is wall that no step put there
+    on purpose - a cell absorbed into the wall by a repair, a face of the layers' outer edge that
+    got no column (what is seen as the wall coming through the boundary layer). checkMesh passes
+    such a mesh. The log line "Wall check" gives the number of boundary faces with a point farther
+    from the surface than a twentieth of the face's own size, the farthest point with its place,
+    and the count by patch. Each wall face is measured against all walls of the surface; faces that
+    lie on the surface with every point but reach from their own patch onto the next (across the
+    junction of two walls that the mesh does not follow sharply) are counted apart. A flat boundary
+    that is cut exactly is measured against itself.
+  use: Leave on, and read the line - a mesh can pass every check with its wall in the wrong place.
+  pros: The one number that says whether the wall of the mesh is the wall of the surface.
+  cons: A second or two on a mesh of a million cells.
+  typical: yes.
+"/cutCell wallCheckRetreat":
+  type: bool
+  default: true
+  tier: advanced
+  tab: Cut cells
+  label: Thin the layers where the wall check finds the wall off the surface
+  summary: Offset layers only - every place where the wall check finds the wall off the surface by more than 0.15 of the layer thickness is handed to boundaryLayers/retreatFromFailedColumns, whatever put it there.
+  help: >
+    The retreat thins the layers towards the places where they could not be kept and makes the mesh
+    again. It used to learn of those places from the steps that fail in a known way (a face of the
+    outer edge without a column, a whole column absorbed). With this on it also learns of them from
+    the finished mesh itself - any wall face that stands off the surface by more than 0.15 of the
+    layers' thickness on its wall - so a cause nobody has met before is treated like the known
+    ones. It takes no more rounds than retreatFromFailedColumns allows.
+  use: Leave on.
+  pros: The layers give way wherever the wall would otherwise be moved, not only where a known failure is recognised.
+  cons: More places thinned, and more often a second or third mesh, than with the known causes alone.
+  typical: yes.

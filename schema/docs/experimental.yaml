@@ -442,8 +442,17 @@
     most thinPartLevels levels. 1 refines what the cut cannot see at all; 2 asks for two cells
     through every part. A wall with offset layers is cut at the layers' outer edge, so there
     the part counts with its layers on both sides, and is rarely thin (refining a wing's
-    trailing edge under its layers made the mesh worse). Only patches of type wall are
-    measured. Measured 2026-11-22 on the propeller without layers (blades 1 to 4 mm, cells
+    trailing edge under its layers made the mesh worse); such a wall is refined where the part
+    with its layers is under one and a half times this many cells, because near edges, gaps and
+    flat boundaries the layers are thinner than asked, and under twice this many where its
+    layers end (within that reach of a wall or flat boundary without layers - a blade of 1.6
+    cells with its layers left two pockets in the wall beside the periodic plane it passes
+    through; twice everywhere made a propeller 67 percent larger for no gain). Measured are the patches of type wall
+    and the patches that get offset layers (an STL carries no types - before 2026-12-06 nothing
+    was refined on a surface read from one; Rotor 37 from an STL with 2 mm cells on blades 0.7
+    to 1.5 mm thick then had six holes through its blades, now none, for 17 percent more
+    cells). Walls of an STL without layers are not measured - give them the type wall in a
+    surface file that has types (fms), or refine them by hand. Measured 2026-11-22 on the propeller without layers (blades 1 to 4 mm, cells
     6.25 mm; 3.6 percent of the wall area is thinner than a cell), levels 0, 1 and 2 - blade
     faces tilted more than 30 degrees 2.2, 1.0 and 0.6 percent of the area; blade area 2.1,
     0.95 and 0.45 percent short; 219 000, 309 000 and 460 000 cells; 21, 33 and 53 s.
