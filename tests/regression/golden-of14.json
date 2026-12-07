@@ -447,6 +447,24 @@
   },
   "volume": 0.19183056137364368
  },
+ "thin_plate_offset_layers_stl": {
+  "cells": "59337",
+  "exit": 0,
+  "failed": "0",
+  "hash": "90a0849d148a5b119c34d1f9c44b045ef50c82149a8d35d731d9a2c516b1167d",
+  "max_non_ortho": "79.402143359578545",
+  "max_skew": "3.1730469944040607",
+  "patch_areas": {
+   "body": 2.110547318970037,
+   "inlet": 4.0,
+   "outlet": 4.0,
+   "ymax": 4.0,
+   "ymin": 4.0,
+   "zmax": 4.0,
+   "zmin": 4.0
+  },
+  "volume": 7.970040851631392
+ },
  "thin_plate_sharp_edges": {
   "cells": "9261",
   "exit": 0,
