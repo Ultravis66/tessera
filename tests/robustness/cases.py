@@ -102,10 +102,13 @@ def torus(centre, R, r, n=40, m=16):
     return tris
 
 
-def extrude(outline, z0, z1):
-    """A closed polygon (list of (x, y), counter-clockwise, star-shaped about its centroid) between z0 and z1."""
+def extrude(outline, z0, z1, centre=None):
+    """A closed polygon (list of (x, y), counter-clockwise) between z0 and z1. Its two ends are fans of triangles from
+    `centre`, which has to see every corner of the outline from inside it (default: the mean of the corners, which
+    does for a convex outline and for a star about its middle). From a point outside the outline the fan folds back
+    over itself: triangles lying on one another and facing opposite ways, which is not the surface meant."""
     P = [np.array([x, y, 0.0]) for x, y in outline]
-    c = sum(P) / len(P)
+    c = sum(P) / len(P) if centre is None else np.array([centre[0], centre[1], 0.0])
     lo, hi = np.array([0, 0, z0]), np.array([0, 0, z1])
     tris = []
     for i in range(len(P)):
@@ -192,7 +195,8 @@ def acute_notch():
     a = np.tan(np.radians(5.0)) * 0.6
     outline = [(-0.5, -0.4), (0.5, -0.4), (0.5, -a), (-0.1, 0.0), (0.5, a), (0.5, 0.4), (-0.5, 0.4)]
     area = 0.8 - 0.6 * a
-    return case(domain() + [('body', extrude(outline, -0.4, 0.4))], V_BOX - area * 0.8,
+    # (the ends are fanned from a point behind the tip: the mean of the corners lies in the notch itself)
+    return case(domain() + [('body', extrude(outline, -0.4, 0.4, centre=(-0.3, 0.0)))], V_BOX - area * 0.8,
                 'a notch whose walls meet at 10 degrees: the cells in the tip are slivers or missing, the rest is right')
 
 
@@ -235,8 +239,126 @@ def long_pipe():
 
 
 def body_through_boundary():
-    return case(domain() + [('body', sphere((0.9, 0, 0), 0.3))], None,
-                'a sphere that sticks out through the outlet (surfaces intersect, untrimmed): the part inside is cut away')
+    # the sphere's cap past the outlet plane, 0.2 high, is outside the domain: the fluid loses the rest of the sphere, and
+    # the body's wetted area is the sphere without that cap. (The case had no numbers once, and a mesh with cells inside
+    # the sphere and past the outlet, 1.1 % too much volume and 3.6 times the wetted area, was judged good.)
+    r, h = 0.3, 0.2
+    cap = np.pi * h * h * (3 * r - h) / 3
+    return case(domain() + [('body', sphere((0.9, 0, 0), r))], V_BOX - SPH(r) + cap,
+                'a sphere that sticks out through the outlet (surfaces intersect, untrimmed): the part inside is cut away',
+                area=4 * np.pi * r * r - 2 * np.pi * r * h)
+
+
+def sphere_within_planes(r, a, k):
+    """(volume, surface area) of the part of a sphere of radius r that lies within k planes at right angles (1, 2 or 3), each
+    at the distance a < r from the centre: the part with x <= a, and y <= a, and z <= a. By slices at right angles to x: a
+    slice is a disc of radius R = sqrt(r^2 - x^2) with the strips y > a and z > a cut off, and the sphere's area between
+    two slices is r dx times the angle of the slice's rim that is left (Archimedes)."""
+    n = 400000
+    x = -r + (r + a) * (np.arange(n) + 0.5) / n
+    R = np.sqrt(r * r - x * x)
+    al = np.arccos(np.minimum(1.0, a / R))                  # half the angle of the rim past one line (0 where R <= a)
+    s = np.sqrt(np.maximum(R * R - a * a, 0.0))
+    seg = R * R * al - a * s                                # the disc past one line
+    area, rim = np.pi * R * R, np.full(n, 2 * np.pi)
+    if k >= 2:
+        area, rim = area - seg, rim - 2 * al
+    if k == 3:
+        # past both lines: only where the corner (a, a) lies in the disc
+        both = np.where(R > a * np.sqrt(2.0), 0.5 * R * R * (np.arcsin(np.minimum(1.0, s / R)) - np.arcsin(np.minimum(1.0, a / R))) - a * (s - a), 0.0)
+        area, rim = area - seg + both, rim - 2 * al + np.maximum(0.0, 2 * al - np.pi / 2)
+    dx = (r + a) / n
+    return float(area.sum() * dx), float(r * rim.sum() * dx)
+
+
+def body_through_edge():
+    r = 0.3
+    v, a = sphere_within_planes(r, 0.1, 2)
+    return case(domain() + [('body', sphere((0.9, 0.9, 0), r))], V_BOX - v,
+                'a sphere that sticks out through two boundaries and the edge between them (untrimmed)', area=a)
+
+
+def body_through_corner():
+    r = 0.3
+    v, a = sphere_within_planes(r, 0.1, 3)
+    return case(domain() + [('body', sphere((0.9, 0.9, 0.9), r))], V_BOX - v,
+                'a sphere over a corner of the domain, the corner inside it (untrimmed)', area=a)
+
+
+def bodies_through_boundaries():
+    # two spheres through the outlet (caps 0.2 high) and one through the floor (cap 0.1 high)
+    cap = lambda r, h: np.pi * h * h * (3 * r - h) / 3      # noqa: E731
+    b = sphere((0.9, -0.45, 0), 0.3) + sphere((0.9, 0.45, 0), 0.3) + sphere((0, 0, -0.85), 0.25)
+    return case(domain() + [('body', b)], V_BOX - 2 * (SPH(0.3) - cap(0.3, 0.2)) - (SPH(0.25) - cap(0.25, 0.1)),
+                'three spheres that stick out, two through one boundary and one through another (untrimmed)',
+                area=2 * (4 * np.pi * 0.09 - 2 * np.pi * 0.3 * 0.2) + 4 * np.pi * 0.0625 - 2 * np.pi * 0.25 * 0.1)
+
+
+def poly_volume(tris):
+    """The volume a closed set of triangles encloses."""
+    return abs(sum(float(np.dot(a, np.cross(b, c))) for a, b, c in tris)) / 6.0
+
+
+def body_through_curved_boundary():
+    # a spherical domain of radius 1 (patch 'far') and a sphere of radius 0.3 with its centre 0.9 from the domain's: the
+    # two cross in a circle, in the plane at x from the domain's centre. The fluid is the domain's sphere (as triangulated)
+    # less the part of the body inside it: the lens of the two spheres, made of a cap of each.
+    R, r, d = 1.0, 0.3, 0.9
+    x = (d * d + R * R - r * r) / (2 * d)
+    hR, hr = R - x, r - (d - x)                            # the caps' heights: the domain's inside the body, the body's inside the domain
+    cap = lambda q, h: np.pi * h * h * (3 * q - h) / 3      # noqa: E731
+    far = sphere((0, 0, 0), R, 48)
+    return case([('far', far), ('body', sphere((d, 0, 0), r))], poly_volume(far) - cap(R, hR) - cap(r, hr),
+                'a sphere that sticks out through a curved boundary (untrimmed): the part inside is cut away, nothing past the boundary',
+                area=2 * np.pi * r * hr)
+
+
+def bodies_chain_through_boundary():
+    # sphere A sticks out through the outlet (its cap 0.2 high is outside), sphere B overlaps A and lies inside the domain:
+    # the body is the union of the two, less A's cap past the outlet
+    ra, rb, d = 0.3, 0.25, 0.35
+    cap = lambda q, h: np.pi * h * h * (3 * q - h) / 3      # noqa: E731
+    x = (d * d + ra * ra - rb * rb) / (2 * d)               # the plane where A and B cross, from A's centre
+    ha, hb = ra - x, rb - (d - x)                           # the caps: A's inside B, B's inside A
+    union = SPH(ra) + SPH(rb) - cap(ra, ha) - cap(rb, hb)
+    b = sphere((0.9, 0, 0), ra) + sphere((0.9 - d, 0, 0), rb)
+    return case(domain() + [('body', b)], V_BOX - union + cap(ra, 0.2),
+                'a sphere through the outlet with a second sphere overlapping it inside the domain (untrimmed): the union, cut off at the outlet',
+                area=4 * np.pi * ra * ra - 2 * np.pi * ra * 0.2 - 2 * np.pi * ra * ha + 4 * np.pi * rb * rb - 2 * np.pi * rb * hb)
+
+
+def bodies_chain_through_curved_boundary():
+    # the two spheres of bodies_chain_through_boundary in the spherical domain of body_through_curved_boundary: A crosses
+    # the domain's sphere, B overlaps A and lies inside the domain
+    R, ra, rb, d, dab = 1.0, 0.3, 0.25, 0.9, 0.35
+    cap = lambda q, h: np.pi * h * h * (3 * q - h) / 3      # noqa: E731
+    x = (d * d + R * R - ra * ra) / (2 * d)
+    hR, hr = R - x, ra - (d - x)                            # the domain's cap inside A, A's cap inside the domain
+    xa = (dab * dab + ra * ra - rb * rb) / (2 * dab)
+    ha, hb = ra - xa, rb - (dab - xa)                       # A's cap inside B, B's cap inside A
+    far = sphere((0, 0, 0), R, 48)
+    b = sphere((d, 0, 0), ra) + sphere((d - dab, 0, 0), rb)
+    return case([('far', far), ('body', b)], poly_volume(far) - cap(R, hR) - cap(ra, hr) - SPH(rb) + cap(ra, ha) + cap(rb, hb),
+                'a sphere through a curved boundary with a second sphere overlapping it inside the domain (untrimmed)',
+                area=2 * np.pi * ra * hr - 2 * np.pi * ra * ha + 4 * np.pi * rb * rb - 2 * np.pi * rb * hb)
+
+
+def bar_through_boundary():
+    # a round bar along x, radius 0.2, from x = 0.5 to 1.3: its last 0.3 and its flat end are past the outlet
+    rc = 0.2
+    return case(domain() + [('body', cylinder((0.5, 0, 0), (1.3, 0, 0), rc))], V_BOX - np.pi * rc * rc * 0.5,
+                'a bar with flat ends that sticks out through the outlet (untrimmed): cut off at the outlet, its far end takes no part',
+                area=2 * np.pi * rc * 0.5 + np.pi * rc * rc)
+
+
+def bar_through_curved_boundary():
+    # the same bar in a spherical domain of radius 1: inside the domain it reaches from x = 0.5 to the sphere
+    rc = 0.2
+    far = sphere((0, 0, 0), 1.0, 48)
+    inside = 2 * np.pi * ((1 - (1 - rc * rc) ** 1.5) / 3 - 0.25 * rc * rc)
+    return case([('far', far), ('body', cylinder((0.5, 0, 0), (1.3, 0, 0), rc))], poly_volume(far) - inside,
+                'a bar with flat ends that sticks out through a curved boundary (untrimmed): its far end takes no part',
+                area=2 * np.pi * rc * (np.sqrt(1 - rc * rc) - 0.5) + np.pi * rc * rc)
 
 
 def flipped_normals():
@@ -315,6 +437,8 @@ def coincident_with_boundary():
 CASES = {f.__name__: f for f in (
     sphere_plain, sphere_tangent_wall, spheres_touching, spheres_thin_gap, spheres_overlapping, thin_plate,
     thin_plate_tilted, cube_on_grid, cube_rotated, acute_notch, small_hole_in_plate, hollow_sphere,
-    far_from_origin, tiny_scale, huge_scale, long_pipe, body_through_boundary, flipped_normals,
+    far_from_origin, tiny_scale, huge_scale, long_pipe, body_through_boundary, body_through_edge,
+    body_through_corner, bodies_through_boundaries, body_through_curved_boundary, bodies_chain_through_boundary,
+    bodies_chain_through_curved_boundary, bar_through_boundary, bar_through_curved_boundary, flipped_normals,
     duplicate_triangles, hole_in_surface, torus_thin, many_spheres, cone_sharp_tip, star_extrusion,
     tiny_step, flat_disc, needle_triangles, coincident_with_boundary)}

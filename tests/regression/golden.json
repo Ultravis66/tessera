@@ -20,6 +20,50 @@
   },
   "volume": 6.876189114499341
  },
+ "bar_leaning_thick_layers": {
+  "cells": "30392",
+  "exit": 0,
+  "failed": "0",
+  "hash": "82d31bd18a0f7ff381fcf18828b2712c4b5fa19823f77d8c72fef817a7e22fc5",
+  "max_non_ortho": "78.140819498675512",
+  "max_skew": "3.4987143559206504",
+  "patch_areas": {
+   "body": 0.5317760403356153,
+   "far": 12.43538152631349
+  },
+  "volume": 4.120083878463332
+ },
+ "bar_leaning_through_curved_boundary": {
+  "cells": "27014",
+  "exit": 0,
+  "failed": "0",
+  "hash": "39af65ed66a480f4d64578974983be2850bd94481fbc41d9838cb94a53530757",
+  "max_non_ortho": "76.027823251605753",
+  "max_skew": "3.473937130342756",
+  "patch_areas": {
+   "body": 0.5346711327820859,
+   "far": 12.435450215260126
+  },
+  "volume": 4.120070716640744
+ },
+ "blade_leaning_sharp_corner": {
+  "cells": "41055",
+  "exit": 0,
+  "failed": "0",
+  "hash": "9dc402ac2163927c0273dcec1b4037647596638708c49e34dd6cc10ca58c1172",
+  "max_non_ortho": "78.67740036501749",
+  "max_skew": "3.4996697696521988",
+  "patch_areas": {
+   "blade": 0.0005881650571609103,
+   "hub": 0.0019372208383630692,
+   "inlet": 0.0009999999925494193,
+   "outlet": 0.000999999992549419,
+   "side_1": 0.0012500000372529035,
+   "side_2": 0.0012500000372529035,
+   "top": 0.001999999985098838
+  },
+  "volume": 4.949962194404332e-05
+ },
  "blade_on_floor_sheet_layers_cut_cells": {
   "cells": "13687",
   "exit": 0,
@@ -71,6 +115,24 @@
    "top": 0.005999999955346872
   },
   "volume": 0.00028417634167091674
+ },
+ "blade_through_side_plane": {
+  "cells": "49429",
+  "exit": 0,
+  "failed": "0",
+  "hash": "15addcda08c04dc87bf940cee37ae235f2a8c46881da639b8ecf463bfe6adfd4",
+  "max_non_ortho": "79.472243643323324",
+  "max_skew": "3.4980269548953427",
+  "patch_areas": {
+   "blade": 0.0002955880546568798,
+   "hub": 0.00033168415877320525,
+   "inlet": 0.00014400000250339512,
+   "outlet": 0.00014400000250339515,
+   "periodic_1": 0.00032932085879519015,
+   "periodic_2": 0.0003599999950826168,
+   "top": 0.00035999999508261674
+  },
+  "volume": 4.125072648592703e-06
  },
  "box_fans_in_blocks": {
   "cells": "92791",
@@ -384,6 +446,55 @@
   },
   "volume": 3456.204162013551
  },
+ "shallow_junction_flat_wall": {
+  "cells": "26770",
+  "exit": 0,
+  "failed": "0",
+  "hash": "e4728d68b444cc470db979187be11f34594069956e6b31f21b193fc68bae173c",
+  "max_non_ortho": "67.210980334799544",
+  "max_skew": "3.4658430341465998",
+  "patch_areas": {
+   "inlet": 0.00041999999146352337,
+   "outlet": 0.00012510976467651068,
+   "periodic_1": 0.00015770325950080122,
+   "periodic_2": 0.00020570325963698087,
+   "top": 9.600000539422043e-05,
+   "wall": 0.00031381562565184663
+  },
+  "volume": 2.1804391275873725e-06
+ },
+ "shallow_junction_sphere": {
+  "cells": "21614",
+  "exit": 0,
+  "failed": "0",
+  "hash": "c2a384829c639e1b4e84cf0df31c927b9b99ebd33c07ead1a8d703dceb39ffbb",
+  "max_non_ortho": "76.142593340790057",
+  "max_skew": "3.4687692104044205",
+  "patch_areas": {
+   "inlet": 0.00014153493470541871,
+   "outlet": 0.0001415833464332429,
+   "sides": 0.000664334478819702,
+   "sphere": 0.000312454317028975
+  },
+  "volume": 1.495342389469054e-06
+ },
+ "shallow_junction_twisted_wall": {
+  "cells": "30760",
+  "exit": 0,
+  "failed": "0",
+  "hash": "9775ba46375fde2361fb083289c4e2791caddb8b14cb47a8bfe10b3122255fea",
+  "max_non_ortho": "74.444644621761526",
+  "max_skew": "3.4976334698022891",
+  "patch_areas": {
+   "inlet": 0.0004535998205554288,
+   "outlet": 0.0002232003043264072,
+   "periodic_1": 0.0002623998026471466,
+   "periodic_2": 0.00018879999865356096,
+   "top": 9.600000539422042e-05,
+   "wall": 0.00027037416786012953
+  },
+  "volume": 2.706707192087682e-06
+ },
  "singleOrifice": {
   "cells": "76458",
   "exit": 0,
@@ -414,6 +525,19 @@
   },
   "volume": 13070.011063051626
  },
+ "sphere_acute_junction": {
+  "cells": "28124",
+  "exit": 0,
+  "failed": "0",
+  "hash": "e5d18a5e50464bf0b1da0036a141658533f98b6ca84eacc0064cd9fe7b3df2f8",
+  "max_non_ortho": "78.922570303137277",
+  "max_skew": "3.4174676499868868",
+  "patch_areas": {
+   "body": 0.8648723973281639,
+   "far": 12.31504039510617
+  },
+  "volume": 4.056555397049202
+ },
  "sphere_box_snapped": {
   "cells": "22584",
   "exit": 0,
@@ -428,6 +552,50 @@
    "sphere": 3.1252360896724456
   },
   "volume": 1999.481145299999
+ },
+ "sphere_through_curved_boundary": {
+  "cells": "20663",
+  "exit": 0,
+  "failed": "0",
+  "hash": "130ddfeae0fd3cb3822b7dd9d969ce6c6a43dd0a7edee3d99fc4430dbb049489",
+  "max_non_ortho": "79.388345610997007",
+  "max_skew": "3.4880843342651842",
+  "patch_areas": {
+   "body": 0.6404816972227972,
+   "far": 12.079400174280796
+  },
+  "volume": 3.9925744014763658
+ },
+ "sphere_through_two_boundaries": {
+  "cells": "29953",
+  "exit": 0,
+  "failed": "0",
+  "hash": "6c259adc4aa765f1ef5c93b42c5b3de3c0111e66b1d179406f0432b755ab039b",
+  "max_non_ortho": "73.846666471524713",
+  "max_skew": "2.9229797942453097",
+  "patch_areas": {
+   "body": 0.48483917814559174,
+   "xmax": 3.8227125171600123,
+   "xmin": 4.0,
+   "ymax": 3.82271251711495,
+   "ymin": 4.0,
+   "zmax": 4.0,
+   "zmin": 4.0
+  },
+  "volume": 7.940397419081882
+ },
+ "sphere_wide_junction_trimmed": {
+  "cells": "25345",
+  "exit": 0,
+  "failed": "0",
+  "hash": "4ecdf6e7bb4e431a28a7389e54c1858ec5304e0d251e599a47962bcd6b2d48ff",
+  "max_non_ortho": "79.212675483041195",
+  "max_skew": "3.4197548974925929",
+  "patch_areas": {
+   "body": 0.296496988275635,
+   "far": 12.285438191604367
+  },
+  "volume": 4.132256565309565
  },
  "swept_wing_fans_in_blocks": {
   "cells": "122872",

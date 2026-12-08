@@ -1,0 +1,22 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+surfaceFile     "constant/geom.stl";
+maxCellSize     0.0005;
+cutCell
+{
+    enabled true;
+}
+boundaryLayers
+{
+    boundaryLayerArchitecture offsetLayers;
+    patchBoundaryLayers
+    {
+        "(hub|blade)" { nLayers 5; thicknessRatio 1.3; maxFirstLayerThickness 5e-05; }
+    }
+}
