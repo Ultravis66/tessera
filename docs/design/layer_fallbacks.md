@@ -537,6 +537,9 @@ Left:
 
 ## Lumps, sixth round (2026-12-07): a wall that leaves through a flat boundary at a shallow angle
 
+From here on, "release 2.0.0" means the build installed on 2026-12-06: 2.0.0 plus the sliver
+merge of `boundaryLayers/minOuterCellFraction` (commit 1d165ac, part of 2.1.0).
+
 The fifth round left one place on every Rotor 37 mesh, where blade 3 runs out through periodic
 side 1 at 18.9 degrees, and put it down to cell size. It was two other things, and neither has
 to do with how thick the blade is.
@@ -2094,7 +2097,7 @@ Scripts (not in the repository): `stress_make.py`, `stress_list.txt`, `plain_lis
 `stress_run2.sh` and `stress_run3.sh` (the set, `SET=` for meshDict entries), `stress_sum.py`,
 `offsurf.py`, `cmp3.py` and `final_table.py` (the tables), `offclass.py` (faces off at
 junctions or elsewhere), `rounds.py` (the wall check of each round), `unpatch.py`, the
-`patch_*.py` of each step, in `/root/test_box/wallpoke_20261206/`.
+`patch_*.py` of each step, in the author's test folder (not part of the repository).
 
 ## Fourteenth round (2026-12-08, later): acute and wide junctions, a corner, the rounds
 
@@ -2319,5 +2322,5 @@ the sphere at 0.8 trimmed with the J1 layers (80.3 to 81.0).
 Scripts (not in the repository): `r14/patch_*.py` (each change), `r14/build_a.sh`, `r14/run_*.sh`,
 `r14/mk_seamvar.py` and `r14/seamvar_list.txt` (the corner variants), `r14/cornerdist.py` (from each
 corner of the hub to the mesh), `r14/nearfaces.py`, `r14/large_f.sh`, `audit14.sh` and
-`aud14cmp.py`, `topo14.py`, `newcases14.sh`, `gold14.sh`, `verify_g14.sh`, in
-`/root/test_box/wallpoke_20261206/`.
+`aud14cmp.py`, `topo14.py`, `newcases14.sh`, `gold14.sh`, `verify_g14.sh`, in the author's test
+folder (not part of the repository).

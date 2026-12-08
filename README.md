@@ -7,7 +7,7 @@ prepares the geometry, runs the mesher, sets up and runs the OpenFOAM simulation
 and shows the results. Everything builds and runs inside the repository folder: nothing is
 installed into OpenFOAM, and no root rights are needed.
 
-This is Tessera 2.0.0, the first release under this name (it continues cfMesh-OpenFOAM13 1.0.0).
+This is Tessera 2.1.0. 2.0.0 was the first release under this name (it continues cfMesh-OpenFOAM13 1.0.0).
 Changes are recorded in the [changelog](CHANGELOG.md). If you use it, please [cite it](#how-to-cite).
 Licence GPL-3.0 ([COPYING](COPYING)); origins and credits below and in [NOTICE](NOTICE).
 
@@ -255,7 +255,7 @@ repository" button (from [CITATION.cff](CITATION.cff)) gives the entry in other 
   author  = {Stolk, Mitchell},
   title   = {Tessera: a cartesian mesher, {GUI} and solver setup tools for {OpenFOAM}},
   year    = {2026},
-  version = {2.0.0},
+  version = {2.1.0},
   url     = {https://github.com/Ultravis66/tessera}
 }
 

@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.1.0, 2026-12-08
+
+Comparisons with "release 2.0.0" in the entries below and in `docs/design/layer_fallbacks.md`
+were made, from its sixth round on, with the build installed on 2026-12-06: 2.0.0 plus the
+sliver merge, the first entry below.
 
 ### Mesher
 
