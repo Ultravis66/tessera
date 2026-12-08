@@ -72,6 +72,21 @@ struct cutCellMesher::surfaceData
     bool hiddenActive = false;
     std::vector<char> maybeHidden;                  // per triangle: inside the box of another body
     std::vector<char> compBody;                     // per piece: a closed body
+    // closed bodies that stick out through the closed piece of the surface
+    // that encloses the domain (found in cutSurfaceData.H at flat boundaries
+    // cut by their plane, the others in cutDistanceField.H)
+    std::vector<label> compEnclosure;               // per piece: the enclosing piece such a body sticks out through, or -1
+    label nThroughBodies = 0;
+    boolList pastRegion;                            // per patch: all of it on such bodies and past the boundary of the domain
+    // the solid angle one piece's triangles fill as seen from a point: a tree
+    // over the triangles, a far group of them counted as one dipole
+    struct pieceWindingTree
+    {
+        struct node { point c; scalar r2; vector dipole; label first, last, left, right; };
+        std::vector<node> nodes;
+        std::vector<label> order;
+    };
+    std::vector<pieceWindingTree> compWind;         // per piece: built for those bodies and enclosing pieces
     std::vector<std::vector<label>> compTris;
     std::vector<point> compMin, compMax;
 
@@ -192,8 +207,22 @@ struct cutCellMesher::surfaceData
     //- in which the signed distance grows
     bool seamWedgeAt(const label tri, const label feature, const point& x, const boolList* only,
                      scalar& d, bool& fluid, vector* grad = nullptr) const;
-    //- is x inside a closed body other than piece own?
+    //- is x inside a closed body other than piece own (or, next to a body
+    //- that sticks out through the enclosing piece, past that piece)?
     bool insideOtherBody(const point& x, const label own) const;
+    //- builds the tree for the solid angle of piece c
+    void buildPieceWinding(const label c);
+    //- the winding number of the closed piece c about x: 1 inside it, 0
+    //- outside, whichever way its triangles face
+    scalar pieceWinding(const label c, const point& x) const;
+    //- is x past the enclosing piece e, where no flat boundary cut by its
+    //- plane does the cutting?
+    bool pastEnclosure(const point& x, const label e) const;
+    //- is x inside a closed body that sticks out through the enclosing piece?
+    bool insideThroughBody(const point& x) const;
+    //- finds the patches of the bodies that stick out which have nothing
+    //- inside the domain (pastRegion), once those bodies are known
+    void findRegionsPastBoundary();
     //- signed distance by the surface alone (+ along the pseudo-normal)
     scalar rawSignedF(const point& p, point& nearest, label& tri, label& feature,
                       const label maxWidenings = 10) const;
@@ -211,6 +240,7 @@ struct cutCellMesher::surfaceData
     std::vector<point> rtAt;
     std::vector<scalar> rtDepth;
     std::vector<scalar> rtKeep;         // (the thickness kept there, if more than a tenth: at a knife edge)
+    std::vector<scalar> rtClear;        // (the radius within which the layers are taken away there; 0: thinned)
     std::unordered_map<unsigned long long, std::vector<label>> rtGrid;
     scalar rtCell = 0;
     point rtOrigin = vector::zero;
@@ -225,8 +255,8 @@ struct cutCellMesher::surfaceData
     point rmOrigin = vector::zero;
     //- the layer thickness T at a foot, thinned towards those edges (T0: the patch's whole thickness)
     scalar rimLimit(const point& foot, const scalar T, const scalar T0) const;
-    //- whether the layers of patch pl have thinned to nothing at a foot (beside such an edge): the wall
-    //- is cut there like one without layers
+    //- whether the layers of patch pl have thinned to nothing at a foot (beside such an edge, or where the
+    //- retreat took them away): the wall is cut there like one without layers
     bool thinnedOut(const point& foot, const label pl) const;
     //- whether the layers at a foot are thinner than asked on purpose: towards a rim, or a place they retreat from
     bool thinnedOnPurpose(const point& foot, const label pl) const
@@ -374,6 +404,9 @@ struct cutCellMesher::cutLineData
     label nJunctionPoints = 0, nJunctionRecovered = 0;
     // why a junction point stayed on the straight cut line
     label nJNotOnSurface = 0, nJParallel = 0, nJNoPlane = 0, nJTooFar = 0, nJOutsideFace = 0;
+    // and of those: put onto the wall without layers where the layers' outer edge runs into it
+    label nJOntoWall = 0;
+    label nJNearRim = 0, nJRimOutside = 0, nJMerged = 0, nJCrossed = 0;
 
     // ---- cutFaceSplits.H
     std::unordered_map<label, label> pointOfSurfacePoint;  // a corner point of the surface put into a cut face: its point

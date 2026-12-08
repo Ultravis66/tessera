@@ -422,14 +422,23 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
     layerFootSweeps_ = bl.lookupOrDefault<label>("footSmoothingSweeps", 20);
     layerFootMaxTurn_ = bl.lookupOrDefault<scalar>("footSmoothingMaxTurn", 0.3);
     layerOpenFailedColumns_ = bl.lookupOrDefault<bool>("openFailedColumns", false);
-    layerRetreatRounds() = bl.lookupOrDefault<label>("retreatFromFailedColumns", 2);
-    if( layerRetreatRounds() < 0 || layerRetreatRounds() > 3 )
-        FatalErrorInFunction << "boundaryLayers/retreatFromFailedColumns must lie between 0 and 3 (it is "
+    // (retreatClear: where the layers fail again next to a place they were thinned at, or a face without a
+    // column stands lower than thinning to a tenth reaches, they are thinned to a fiftieth within three
+    // quarters of a cell of the place, and the rounds go on until the wall check finds nothing off the
+    // surface on or near the walls with layers. Those take more rounds than thinning to a tenth alone:
+    // 6 by default with it, 2 without it as before.)
+    layerRetreatClear() = bl.lookupOrDefault<bool>("retreatClear", true);
+    layerRetreatSlope() = layerEdgeSlope_;
+    layerRetreatRounds() = bl.lookupOrDefault<label>("retreatFromFailedColumns", layerRetreatClear() ? 6 : 2);
+    if( layerRetreatRounds() < 0 || layerRetreatRounds() > 12 )
+        FatalErrorInFunction << "boundaryLayers/retreatFromFailedColumns must lie between 0 and 12 (it is "
             << layerRetreatRounds() << ")" << exit(FatalError);
     layerRetreatRefine() = bl.lookupOrDefault<bool>("retreatRefinement", true);
     layerCapByPoints_ = bl.lookupOrDefault<bool>("outerEdgeFacesByPoints", true);
     // (also with the fans in blocks, except right beside a block: see cutLayerColumns.H)
     layerJoinFailedColumns_ = bl.lookupOrDefault<bool>("joinFailedColumns", true);
+    layerJunctionCells_ = bl.lookupOrDefault<bool>("junctionCells", true);
+    layerCornerCells_ = bl.lookupOrDefault<bool>("cornerCells", true);
     layerConcaveEdges_ = bl.lookupOrDefault<bool>("followConcaveEdges", true);
     layerConcaveAngleDeg_ = bl.lookupOrDefault<scalar>("concaveEdgeAngle", 60);
     layerSeamReach_ = bl.lookupOrDefault<scalar>("concaveSeamReach", 0.3);
@@ -556,6 +565,18 @@ bool& cutCellMesher::layerRetreatRefine()
     return refine;
 }
 
+bool& cutCellMesher::layerRetreatClear()
+{
+    static bool clear = true;
+    return clear;
+}
+
+scalar& cutCellMesher::layerRetreatSlope()
+{
+    static scalar slope = 0.5;
+    return slope;
+}
+
 label& cutCellMesher::layerRetreatRounds()
 {
     static label rounds = 1;
@@ -568,10 +589,34 @@ label& cutCellMesher::layerRetreatLeft()
     return left;
 }
 
+label& cutCellMesher::layerRetreatKeepRounds()
+{
+    static label n = -1;
+    return n;
+}
+
+std::pair<label, scalar>& cutCellMesher::lastWallCheck()
+{
+    static std::pair<label, scalar> check(0, 0);
+    return check;
+}
+
+bool& cutCellMesher::layerRetreatUndone()
+{
+    static bool undone = false;
+    return undone;
+}
+
 List<bool>& cutCellMesher::lastCutRegions()
 {
     static List<bool> regions;
     return regions;
+}
+
+wordList& cutCellMesher::lastPatchesPastBoundary()
+{
+    static wordList names;
+    return names;
 }
 
 label cutCellMesher::nextLayerRetreat()
@@ -603,11 +648,158 @@ label cutCellMesher::nextLayerRetreat()
     // 0.27 mm thick in cells of 1 mm where it runs into the hub at a
     // periodic side: refined in the last round, new faces without a column
     // stood 0.43 mm off, where the lump had been 0.27 mm.)
+    //
+    // A round that made the wall worse is taken back. Thinning removes
+    // lumps where the surface is what the mesher takes it for; where it is
+    // not, thinning can do the opposite. (A sphere that sticks out through a
+    // flat boundary of the domain, the two surfaces crossing each other
+    // untrimmed: the layers' offset closed the ring where they cross, and the
+    // hollow the surface sign leaves inside the sphere was a region of its
+    // own, removed. With the layers thinned to nothing at that ring the flow
+    // region ran into the hollow and into a shell round the sphere's far
+    // side: 68 faces off the wall by up to 19 mm became 1454 by up to 75 mm
+    // after one round and 1796 by up to 109 mm after three, the sphere
+    // meshed inside, on a mesh that passes the mesh check.) So what the wall
+    // check found on the first mesh after a round is compared with what it
+    // found on the mesh the round started from: over three times the faces
+    // off a wall with layers, and 20 more, with the farthest wall point over
+    // twice as far off the surface, and the round is undone. Its places are
+    // dropped, the caller drops its refinement, no further round is tried,
+    // and the mesh is made once more as it was. (Every other case with
+    // rounds so far had fewer such faces after a round, or about as many
+    // with the farthest point no farther.)
+    //
+    // Thinning is not the answer everywhere either, and a lump that stays is
+    // the fault this retreat is for (boundaryLayers/retreatClear, the
+    // default). Where a place fails within the reach of a place thinned in a
+    // round before (its own radius and a cell), the layers are thinned to a
+    // fiftieth at the new place: within three quarters of a cell of it,
+    // growing by knifeEdgeSlope beyond. So the layers give way where the
+    // failures are, a cell or so at a time, not in a growing disc round the
+    // first place. A face without a column or an absorbed column lower than
+    // the layers thinned to a tenth is thinned to a fiftieth at once (its lump
+    // is as high as the layers there: a tenth cannot lower it); a lump of the
+    // wall check that low is thinned to a tenth first. What still fails there
+    // leaves a lump of a fiftieth of the layers. Not none: without layers the
+    // cut meets the wall itself, and along a junction with a wall without
+    // layers and at sharp edges the cut alone stands off the surface by up to
+    // a cell, where the layers' columns stand on it. Every face without a
+    // column and every column absorbed by the final repair counts, however
+    // low; of the wall check's faces those off the surface by a twentieth of
+    // their size and of the layers' thickness, also on a patch without layers
+    // next to a wall with them (noted at the nearest point of the layered
+    // wall); the first two are handled first. Where the wall check finds a
+    // lump as high as before at a place the layers were thinned at, the
+    // layers do not put the wall there (the cut does: a seam, a corner the
+    // grid cuts off): they are given back there and the place is remembered.
+    // Where it finds a lump higher than the layers themselves that the mesh
+    // before did not have, within the reach of places the last round thinned
+    // the layers at towards lower lumps, that thinning made it (the cut does
+    // not follow the layers into so narrow a dip): those places are given
+    // back and remembered too, and none within its reach is thinned at again.
+    // The rounds stop when the wall check finds nothing or a round changed
+    // nothing (the same places noted after it as before), and if the last mesh
+    // is worse than one before (more faces off the surface farther than the
+    // layers are thick, or as many and more faces off the surface, or as many
+    // and the farthest point farther), the best is made once more. (The first
+    // ways took the layers away, none at all, in a radius from the lump's
+    // height, growing by doubling or by a cell, every failure on the slope
+    // counted for the place: on twelve meshes of a sphere cap or a bar
+    // through a curved far field, stacks of 12 layers two to three cells
+    // thick, every lump went, and with them up to nine tenths of the layers,
+    // round the ring where the body meets the far field. Taken away three
+    // quarters of a cell round each failure, the ring then stood off the
+    // surface where the cut alone met it, up to 23 mm on cells of 45 mm, and
+    // the rounds went on after a clean mesh.)
     static label roundsDone = 0;
+    static bool afterRound = false;                             // the mesh just made is the first after a round
+    static std::vector<layerRetreat> spotsBeforeRound;          // layerRetreatSpots() before that round
+    static std::pair<label, scalar> checkBeforeRound(0, 0);     // lastWallCheck() of the mesh that round started from
     std::vector<layerRetreat>& failed = failedLayerSpots();
     std::vector<layerRetreat>& spots = layerRetreatSpots();
     std::vector<layerRetreat>& refine = layerRefineSpots();
     refine.clear();
+    const bool clearing = layerRetreatClear();
+    const std::pair<label, scalar> check = lastWallCheck();
+    layerRetreatUndone() = false;
+    layerRetreatKeepRounds() = -1;
+    // (retreatClear) the best mesh of the rounds, and whether it is being made once more. The best has the
+    // fewest faces of the wall check off the surface farther than the layers are thick (no failure of the
+    // layers leaves such a lump: see below), then the fewest faces off the surface on or near the walls with
+    // layers, then the nearest farthest point.
+    static std::vector<layerRetreat> bestSpots;
+    static std::pair<label, scalar> bestCheck(-1, 0);
+    static label bestRound = -1, bestHigh = -1;
+    static bool remaking = false, remade = false;
+    label nHigh = 0;
+    for( const layerRetreat& f : failed ) if( f.src == 0 && f.full > 0 && f.depth > 1.25*f.full ) ++nHigh;
+    auto worseThanBest = [&]() -> bool
+    {
+        return nHigh != bestHigh ? nHigh > bestHigh
+             : check.first != bestCheck.first ? check.first > bestCheck.first : check.second > bestCheck.second;
+    };
+    // (retreatClear) what the places noted on a mesh add up to: where they are the same after a round as
+    // before it, the round changed nothing on the walls, and the next would do no more. (Rotor 37 with
+    // layers on every wall: faces without a column a fiftieth of the layers high at a leading edge in cells
+    // of 0.125 mm, each thinned towards once more in every round, and the last three rounds made the same
+    // mesh.)
+    static label nFailedBeforeRound = -1;
+    static scalar sumBeforeRound = 0;
+    scalar sumNow = 0;
+    for( const layerRetreat& f : failed ) sumNow += f.depth + mag(f.at);
+    const label nFailedNow = label(failed.size());
+    bool unchanged = false;
+    if( afterRound )
+    {
+        afterRound = false;
+        unchanged = clearing && nFailedNow == nFailedBeforeRound && check == checkBeforeRound
+                 && mag(sumNow - sumBeforeRound) <= 1e-9*max(mag(sumNow), VSMALL);
+        // (with retreatClear the wall check counts every face off the surface near the layers, and a round
+        // that takes layers away can leave as many as it removes: only far more counts as worse)
+        const bool worse = clearing
+            ? check.first > 5*checkBeforeRound.first + 200 && check.second > 2*checkBeforeRound.second
+            : check.first > 3*checkBeforeRound.first + 20 && check.second > 2*checkBeforeRound.second;
+        if( worse )
+        {
+            Info<< "Offset layers: thinning the layers made the wall worse: " << check.first << " faces stand off "
+                << (clearing ? "the surface on or near walls with layers" : "a wall with layers by more than 0.15 of the layers' thickness")
+                << " and the farthest wall point " << check.second
+                << " m off the surface, where it was " << checkBeforeRound.first << " faces and " << checkBeforeRound.second
+                << " m before that round. The round is taken back: the mesh is made once more as it was, and the layers"
+                << " stay as they are where they could not be kept (the surface is not what the mesher takes it for"
+                << " there: surfaces that cross each other untrimmed do this)" << endl;
+            spots = spotsBeforeRound;
+            failed.clear();
+            roundsDone = layerRetreatRounds();
+            layerRetreatUndone() = true;
+            return 1;
+        }
+    }
+    if( clearing && remaking )
+    {
+        // the best mesh made once more: no further round
+        remaking = false;
+        remade = true;
+        roundsDone = layerRetreatRounds();
+    }
+    else if( clearing && check.first >= 0 )
+    {
+        if( bestCheck.first < 0 || (!worseThanBest() && (nHigh != bestHigh || check != bestCheck)) )
+        {
+            bestCheck = check;
+            bestHigh = nHigh;
+            bestSpots = spots;
+            bestRound = roundsDone;
+        }
+        if( check.first == 0 )
+        {
+            if( roundsDone > 0 )
+                Info<< "Offset layers: nothing stands off the surface on or near the walls with layers any more" << endl;
+            failed.clear();
+            layerRetreatLeft() = 0;
+            return 0;
+        }
+    }
     const std::vector<std::pair<point, point>>& edges = lastKnifeEdges();
     auto atSharpEdge = [&](const point& x, const scalar tol) -> bool
     {
@@ -620,38 +812,190 @@ label cutCellMesher::nextLayerRetreat()
         return false;
     };
     const bool dbg = std::getenv("CFMESH_ABSORB_DEBUG");
-    const bool roundLeft = roundsDone < layerRetreatRounds();
+    const bool roundLeft = roundsDone < layerRetreatRounds() && !unchanged;
+    if( unchanged )
+        Info<< "Offset layers: the last round changed nothing on the walls (the same places as on the mesh before it):"
+            << " no further round (boundaryLayers/retreatClear)" << endl;
     const size_t nBefore = spots.size();
+    const std::vector<layerRetreat> before(spots);
     std::vector<layerRetreat> left;
-    label nNew = 0;
-    for( const layerRetreat& f : failed )
+    label nNew = 0, nCleared = 0, nInside = 0, nBack = 0, nWorse = 0, nByMade = 0;
+    // (retreatClear) the places of a round before where the wall check finds a lump as high as before
+    // although the layers were taken away there, or thinned to a tenth: not the layers' doing. They are
+    // given back, and remembered (the places where a lump is known not to be the layers').
+    static std::vector<layerRetreat> notTheLayers;
+    // (retreatClear) the lumps of the wall check on the mesh before this one that stood higher than the
+    // layers asked for there, and those of this mesh; and the lumps found to be made by the thinning, of the
+    // meshes before this one and of this one
+    static std::vector<layerRetreat> highBefore, madeLumps;
+    std::vector<layerRetreat> highNow, madeNow;
+    std::vector<char> futile(nBefore, 0);
+    if( clearing )
+        std::stable_sort(failed.begin(), failed.end(),
+                         [](const layerRetreat& a, const layerRetreat& b) { return (a.src != 0) > (b.src != 0); });
+    std::vector<char> done(failed.size(), 0);
+    if( clearing )
+        for( size_t k = 0; k < failed.size(); ++k )
+        {
+            const layerRetreat& f = failed[k];
+            // A lump of the wall check higher than the layers asked for there is not the layers failing:
+            // a face without a column stands as high as the layers at most. Where the mesh before had no
+            // such lump, and it stands within the reach of places the last round thinned the layers at
+            // towards lumps under half its height, that thinning made it: the cut cannot follow the
+            // layers' outer edge into so narrow a dip. Those places are given back, and remembered as
+            // places not to thin at, and no place is thinned at within reach of the lump from then on.
+            // Where such a lump stays, every place within its reach is given back, of whichever round.
+            // (Rotor 37 with layers on every wall, 0.45 mm thick in cells of 1 mm: thinned to a tenth
+            // towards three lumps of the wall check 0.03 mm high where the blade runs towards the hub,
+            // the next mesh stood 0.94 mm off the surface there, and kept that lump through five more
+            // rounds, 0.29 mm before the strict wall check.)
+            if( f.src == 0 && f.full > 0 && f.depth > 1.25*f.full )
+            {
+                highNow.push_back(f);
+                const scalar hf = f.h > 0 ? f.h : f.depth;
+                auto near = [&](const layerRetreat& b) { return mag(b.at - f.at) < max(0.5*max(b.depth, f.depth), max(b.h, hf)); };
+                bool known = false, madeBefore = false;
+                for( const layerRetreat& b : highBefore ) if( near(b) ) { known = true; break; }
+                for( const layerRetreat& b : madeLumps ) if( near(b) ) { madeBefore = true; break; }
+                bool made = false;
+                for( size_t i = 0; i < nBefore && (!known || madeBefore); ++i )
+                {
+                    const layerRetreat& s = spots[i];
+                    if( s.round < 0 || s.depth >= 0.5*f.depth || (!madeBefore && s.round != roundsDone - 1) ) continue;
+                    // (how far its thinning reaches: its own radius, the slope back to the full layers, half a cell)
+                    const scalar T0 = s.full > 0 ? s.full : f.full;
+                    const scalar reach = (s.clear > 0 ? s.clear : s.depth) + 0.98*T0/max(layerRetreatSlope(), scalar(0.05))
+                                       + 0.5*max(s.h, hf);
+                    if( mag(s.at - f.at) < reach ) { futile[i] = 1; made = true; }
+                }
+                if( made )
+                {
+                    done[k] = 1;
+                    ++nWorse;
+                    madeNow.push_back(f);
+                    if( dbg ) Info<< "RETREAT made by thinning " << f.at << " depth " << f.depth << " full " << f.full
+                                  << (madeBefore ? " (again)" : "") << endl;
+                    continue;
+                }
+            }
+            for( const layerRetreat& n : notTheLayers )
+                if( mag(n.at - f.at) < n.clear ) { done[k] = 1; break; }
+            if( f.src == 0 )
+            {
+                const scalar hf = f.h > 0 ? f.h : f.depth;
+                for( size_t i = 0; i < nBefore && !done[k]; ++i )
+                {
+                    const layerRetreat& s = spots[i];
+                    const scalar dist = mag(s.at - f.at);
+                    const scalar h = max(s.h, hf);
+                    const bool atPlace = s.clear > 0 ? dist < s.clear - 0.25*h
+                                       : s.full > 0 && s.depth > 0.2*s.full && dist < max(0.5*s.depth, 0.5*h);
+                    if( atPlace && f.depth > 0.5*s.depth ) { futile[i] = 1; done[k] = 1; }
+                }
+            }
+            if( done[k] )
+            {
+                ++nInside;
+                if( dbg ) Info<< "RETREAT not the layers " << f.at << " depth " << f.depth << " full " << f.full << endl;
+            }
+        }
+    madeLumps.insert(madeLumps.end(), madeNow.begin(), madeNow.end());
+    for( size_t k = 0; k < failed.size(); ++k )
     {
-        if( f.full > 0 && f.depth <= 0.15*f.full )
+        if( done[k] ) continue;
+        const layerRetreat& f = failed[k];
+        if( !clearing && f.full > 0 && f.depth <= 0.15*f.full )
         {
             if( dbg ) Info<< "RETREAT floor " << f.at << " depth " << f.depth << " full " << f.full << endl;
             continue;
         }
-        // thinned towards already when this mesh was made / taken in this round
-        bool had = false, have = false;
+        const scalar hf = f.h > 0 ? f.h : f.depth;
+        // thinned towards already when this mesh was made / taken in this round; and (retreatClear) the
+        // nearest place of a round before whose thinning or taking away reaches this one (its own reach
+        // and a cell), and whether a place found not to be the layers' doing does
+        bool had = false, have = false, nearNot = false;
+        label zone = -1; scalar zoneDist = GREAT;
         for( size_t i = 0; i < spots.size(); ++i )
-            if( mag(spots[i].at - f.at) < 0.5*f.depth ) { (i < nBefore ? had : have) = true; }
+        {
+            const layerRetreat& s = spots[i];
+            const scalar dist = mag(s.at - f.at);
+            if( dist < 0.5*f.depth ) { (i < nBefore ? had : have) = true; }
+            if( !clearing ) continue;
+            if( i >= nBefore )
+            {
+                if( s.clear > 0 ? dist < s.clear : dist < 0.5*max(s.depth, f.depth) ) have = true;
+                continue;
+            }
+            if( dist >= max(s.clear, min(s.depth, s.full > 0 ? s.full : s.depth)) + max(s.h, hf) ) continue;
+            if( futile[i] ) nearNot = true;
+            else if( dist < zoneDist ) { zone = label(i); zoneDist = dist; }
+        }
         const bool thinnest = f.h > 0 && f.depth <= 0.6*f.h && atSharpEdge(f.at, f.depth + f.h);
+        // (retreatClear) a face without a column or a column absorbed, lower than the layers thinned to a tenth:
+        // its lump is as high as the layers there, and thinning to a tenth cannot lower it. Not a lump of the wall
+        // check: that one is as high as whatever puts the wall there, and thinning to a tenth lowers it with the
+        // layers. (On a swept wing's knife trailing edge, 15 layers 75 mm thick in cells of 7.8 mm, two lumps of
+        // the wall check 3.8 mm high thinned to a fiftieth at once left the wall standing 2.7 mm beyond the edge,
+        // where thinning them to a tenth had left nothing off the surface.)
+        const bool low = clearing && f.src != 0 && f.full > 0 && f.depth <= 0.15*f.full;
+        // (retreatClear) no place where the thinning would reach a lump that thinning made (see above)
+        if( clearing && !have && !madeLumps.empty() )
+        {
+            const scalar reachNew = max(0.75*hf, f.depth) + 0.98*(f.full > 0 ? f.full : f.depth)/max(layerRetreatSlope(), scalar(0.05))
+                                  + 0.5*hf;
+            bool nearMade = false;
+            for( const layerRetreat& m : madeLumps ) if( mag(m.at - f.at) < reachNew ) { nearMade = true; break; }
+            if( nearMade )
+            {
+                ++nByMade;
+                if( dbg ) Info<< "RETREAT by a lump made by thinning " << f.at << " depth " << f.depth << " full " << f.full << " src " << f.src << endl;
+                continue;
+            }
+        }
+        const bool blocked = clearing && !have && f.src == 0 && nearNot && zone < 0;
+        const bool takeAway = clearing && !have && !blocked && (zone >= 0 || (!thinnest && (low || had)));
         if( dbg )
-            Info<< "RETREAT " << (had ? "again " : have ? "have " : "new ") << f.at << " depth " << f.depth << " full " << f.full
-                << " h " << f.h << (thinnest ? " (as thin as the cells allow)" : "") << endl;
+            Info<< "RETREAT " << (clearing && have ? "have " : takeAway ? "take " : blocked ? "by-not-layers " : had ? "again " : have ? "have " : "new ")
+                << f.at << " depth " << f.depth << " full " << f.full << " h " << f.h << " src " << f.src
+                << (thinnest ? " (as thin as the cells allow)" : "") << (low ? " (low)" : "")
+                << (zone >= 0 ? " place at " + Foam::name(zoneDist) + " taken away " + Foam::name(spots[zone].clear) : std::string()).c_str()
+                << endl;
         bool taken = false;
-        if( (thinnest || (had && roundsDone + 1 < layerRetreatRounds())) && layerRetreatRefine() && f.h > 0 && roundLeft )
+        if( clearing && have ) taken = true;
+        else if( blocked )
         {
-            bool near = false;
-            for( const layerRetreat& r : refine ) if( mag(r.at - f.at) < 2*max(r.h, f.h) ) { near = true; break; }
-            if( !near ) refine.push_back(f);
-            taken = true;
+            ++nInside;
+            continue;
         }
-        if( !had && !have )
+        else if( takeAway )
         {
-            if( roundLeft ) { spots.push_back(f); ++nNew; taken = true; }
+            // thinned to a fiftieth within three quarters of a cell of the place that failed
+            if( roundLeft )
+            {
+                layerRetreat c = f;
+                c.h = hf;
+                c.clear = 0.75*hf;
+                c.round = roundsDone;
+                spots.push_back(c);
+                ++nCleared;
+                taken = true;
+            }
         }
-        else if( have ) taken = true;
+        else
+        {
+            if( (thinnest || (!clearing && had && roundsDone + 1 < layerRetreatRounds())) && layerRetreatRefine() && f.h > 0 && roundLeft )
+            {
+                bool near = false;
+                for( const layerRetreat& r : refine ) if( mag(r.at - f.at) < 2*max(r.h, f.h) ) { near = true; break; }
+                if( !near ) refine.push_back(f);
+                taken = true;
+            }
+            if( !had && !have )
+            {
+                if( roundLeft ) { layerRetreat c = f; c.round = roundsDone; spots.push_back(c); ++nNew; taken = true; }
+            }
+            else if( have ) taken = true;
+        }
         if( !taken )
         {
             bool near = false;
@@ -660,15 +1004,75 @@ label cutCellMesher::nextLayerRetreat()
         }
     }
     failed.clear();
-    layerRetreatLeft() = label(left.size());
-    if( nNew || !refine.empty() ) ++roundsDone;
-    return nNew + label(refine.size());
+    // (retreatClear) given back where taking the layers away or thinning them did not move the wall
+    if( clearing && roundLeft )
+    {
+        std::vector<layerRetreat> kept;
+        kept.reserve(spots.size());
+        for( size_t i = 0; i < spots.size(); ++i )
+        {
+            if( i < nBefore && futile[i] )
+            {
+                layerRetreat n = spots[i];
+                const scalar hh = n.h > 0 ? n.h : n.depth;
+                n.clear = max(n.clear, max(0.5*n.depth, 0.5*hh)) + 0.25*hh;
+                notTheLayers.push_back(n);
+                ++nBack;
+            }
+            else kept.push_back(spots[i]);
+        }
+        spots.swap(kept);
+    }
+    if( clearing ) highBefore.swap(highNow);
+    layerRetreatLeft() = unchanged ? 0 : label(left.size());
+    if( nWorse )
+        Info<< "Offset layers: " << nWorse << " faces of this mesh stand off the surface farther than the layers are thick,"
+            << " where the mesh before the thinning had no such lump, next to places the layers were thinned at: that"
+            << " thinning made them (the cut cannot follow the layers into so narrow a dip). The layers are given back"
+            << " at those places, and not thinned within reach of such a lump again (boundaryLayers/retreatClear)" << endl;
+    if( nByMade )
+        Info<< "Offset layers: " << nByMade << " faces of this mesh stand off the surface within reach of a lump that"
+            << " thinning the layers made: the layers are not thinned towards them (boundaryLayers/retreatClear)" << endl;
+    if( nInside )
+        Info<< "Offset layers: " << nInside << " faces of this mesh stand off the surface as far as before where the layers"
+            << " were taken away or thinned to a tenth: the layers do not put the wall there (the cut alone does)" << endl;
+    if( nBack )
+        Info<< "Offset layers: the layers are given back at " << nBack << " places where taking them away or thinning them"
+            << " did not move the wall (boundaryLayers/retreatClear)" << endl;
+    if( nCleared )
+        Info<< "Offset layers: at " << nCleared << " places the layers failed next to a place where they had been thinned or"
+            << " taken away, or the lump is lower than thinning to a tenth reaches: they are thinned to a fiftieth there,"
+            << " within three quarters of a cell of the place (boundaryLayers/retreatClear no only thins them to a tenth)" << endl;
+    if( nNew || nCleared || nBack || !refine.empty() )
+    {
+        ++roundsDone;
+        afterRound = true;
+        spotsBeforeRound = before;
+        checkBeforeRound = check;
+        nFailedBeforeRound = nFailedNow;
+        sumBeforeRound = sumNow;
+    }
+    else if( clearing && !remade && bestRound >= 0 && bestRound != roundsDone && check.first >= 0 && worseThanBest() )
+    {
+        Info<< "Offset layers: the mesh of round " << bestRound << " was the best (" << bestCheck.first << " faces off the"
+            << " surface on or near the walls with layers, " << bestHigh << " of them farther than the layers are thick,"
+            << " the farthest " << bestCheck.second << " m), this one has " << check.first << " (" << nHigh << ", "
+            << check.second << " m): that mesh is made once more" << endl;
+        spots = bestSpots;
+        layerRetreatKeepRounds() = bestRound;
+        layerRetreatUndone() = true;
+        remaking = true;
+        return 1;
+    }
+    return nNew + nCleared + nBack + label(refine.size());
 }
 
 void cutCellMesher::cut(const bool physicalCoordinates)
 {
     failedLayerSpots().clear();
     lastKnifeEdges().clear();
+    lastWallCheck() = std::pair<label, scalar>(-1, 0);
+    lastPatchesPastBoundary().clear();
     if( Pstream::parRun() )
         FatalErrorInFunction
             << "cut cells run in serial (OpenMP) only; run cartesianMesh without mpirun"
@@ -688,6 +1092,13 @@ void cutCellMesher::cut(const bool physicalCoordinates)
 
     cutPart_.next("cut cells: distance field");
     cutDistanceField(surface, grid);
+    surface.findRegionsPastBoundary();
+    {
+        DynamicList<word> past;
+        forAll(surface.pastRegion, r)
+            if( surface.pastRegion[r] ) past.append(surface.surf.patches()[r].name());
+        lastPatchesPastBoundary() = past;
+    }
 
     cutPart_.next("cut cells: clip cells");
     cutClipCells(surface, grid, cutMesh);
@@ -970,7 +1381,15 @@ void cutCellMesher::cut(const bool physicalCoordinates)
         Info<< "Cut cells: junction points left on the straight cut line: " << cutLines.nJNotOnSurface
             << " with an end off its surface, " << cutLines.nJParallel << " where the surfaces are nearly parallel or lie in the grid face, "
             << cutLines.nJTooFar << " that would move more than the cut line's length, " << cutLines.nJOutsideFace
-            << " that would leave the grid face, " << cutLines.nJNoPlane << " without a surface found" << endl;
+            << " that would leave the grid face, " << cutLines.nJNoPlane << " without a surface found; "
+            << cutLines.nJOntoWall << " of them, between the layers' outer edge and a wall without layers, put onto that wall ("
+            << cutLines.nJNearRim << " beside the line where the two meet, which passes outside the grid face there)" << endl;
+    if( cutLines.nJRimOutside || cutLines.nJMerged || cutLines.nJCrossed )
+        Info<< "Cut cells: where the layers' outer edge meets a wall without layers: " << cutLines.nJRimOutside
+            << " junction points taken on the line where the two meet although it passes outside the grid face there (within the"
+            << " distance grid points are pushed off the surface), " << cutLines.nJMerged
+            << " made one point with another of the same cell (the piece of that cell's cut face between the two had no area, was turned over or lay outside the cell), "
+            << cutLines.nJCrossed << " found again inside their grid face (two of one cell, outside their faces across the edge the two share, had passed each other)" << endl;
     Info<< "Cut cells: " << cutMesh.nClampedCuts << " edge cuts kept away from the edge ends" << endl;
     Info<< "Cut cells: " << cutMesh.nCutFaces << " faces clipped, " << cutMesh.nCut << " cells cut, "
         << cutMesh.nSplit << " split into pieces, " << cutMesh.nPinched << " pinched (dropped), "

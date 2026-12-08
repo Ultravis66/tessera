@@ -125,16 +125,20 @@ tests/robustness/run.py --build <build dir> --threads 3 \
     --paths snapped,snapped_layers,cut,cut_layers,cut_tri,cut_tri_layers
 ```
 
-28 generated geometries built to provoke the usual mesher failures (tangent and overlapping
-bodies, parts thinner than a cell, sharp tips, acute notches, hollow parts, needle and
-duplicate triangles, extreme scales), each meshed on six mesher paths. A run is judged by
+36 generated geometries built to provoke the usual mesher failures (tangent and overlapping
+bodies, bodies that stick out through the domain's boundaries, flat and curved, parts thinner
+than a cell, sharp tips, acute notches, hollow parts, needle and duplicate triangles, extreme
+scales), each meshed on six mesher paths. A run is judged by
 checkMesh **and** by the meshed volume and the body's wetted area against the exact values: a
 mesh that has lost a part passes checkMesh. The table goes to `<work>/report.md`; about 25
 minutes for everything. Not a hash test: run it beside the regression after changes to the
 cutting or snapping stages and compare the verdicts. Known limits at the suite's cell size
 (verdict AREA): parts thinner than a cell on the plain cut path (the mesher warns; they are
-kept with `cutThinParts` and `recoverSharpEdges`) and under-resolved acute notches, star
-points and needle triangles.
+kept with `cutThinParts` and `recoverSharpEdges`), under-resolved acute notches, star
+points and needle triangles, and on the snapped paths a body through a curved far field.
+After a change to how the surface's pieces are told apart or how grid points get their side,
+compare every run with the run before by the checksum of its mesh as well: a case without
+exact numbers is not judged at all.
 
 ## Pre-processor
 

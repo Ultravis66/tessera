@@ -37,6 +37,9 @@ Description
 
 #include <vector>
 #include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
 
 // * * * * * * * * * * * * * * * * Local helpers * * * * * * * * * * * * * * //
 
@@ -95,6 +98,249 @@ namespace
     static const label maxBoundaryRegionWarnings = 5;
 }
 
+// * * * * * * * * * * * * * Boxes with many leaves  * * * * * * * * * * * * //
+//
+// A search for the nearest triangle collects the leaves of the octree in a
+// box round the point and looks at the triangles kept in them. The list of
+// leaves stops at meshOctreeCube::maxLeavesInBox, in the order the tree is
+// walked, so a box that holds more leaves gave the nearest of the triangles
+// in a part of the box: not the nearest, and no word of it. A grid point in
+// a coarse cell next to a finely resolved surface has such a box (a
+// propeller with cells of 3.1 mm on its blades and of 1.6 mm at the blade
+// roots: 89 grid points of that mesh had one, and one of them, 0.19 m
+// behind a blade in a cell of 50 mm, was given a triangle of the blade's
+// far side, 2.6 mm farther than the nearest, and with it the wrong side of
+// the surface; a spike of wall faces stood on the blade, its tip 0.19 m off
+// the surface, on a mesh that passes the mesh check). Where the list
+// reached that number the searches below go down the tree instead: no list,
+// so none cut short. tests/regression/check_nearest_many_leaves.sh builds
+// such a box and compares each search with every triangle.
+
+namespace
+{
+    //- box searches whose list of leaves was cut short, those made up for
+    //- by a search down the tree, and what the check of them found
+    std::atomic<label> nCutShort(0), nByTree(0), nTreeChecked(0), nTreeWrong(0);
+
+    //- may the list of leaves of a box search lack leaves? (a parallel run
+    //- lists cubes of other processors too and reads its list as it is)
+    inline bool cutShort(const DynList<const meshOctreeCube*, 256>& leaves)
+    {
+        return
+            leaves.size() > meshOctreeCube::maxLeavesInBox
+         && !Pstream::parRun();
+    }
+
+    //- debugging: compare every search down the tree with all triangles
+    inline bool nearestCheck()
+    {
+        static const bool on = std::getenv("CFMESH_NEAREST_CHECK") != nullptr;
+        return on;
+    }
+
+    //- The triangles below a cube: those nearer to p than distSq, the
+    //- nearest of them kept. A cube is left out when it holds no triangle,
+    //- when its box is not nearer than the best found so far, or when it
+    //- lies outside the box `within` (where one is given); the cubes of a
+    //- level are taken nearest first. Only triangles of the regions of the
+    //- mask, or of the one region (>= 0), as the caller asks. A triangle
+    //- kept in a leaf has a point in that leaf, so a leaf that is not
+    //- nearer than the best holds no nearer triangle that is not also kept
+    //- in a nearer leaf: nothing is missed.
+    void nearestBelow
+    (
+        const meshOctreeCube& cube,
+        const boundBox& rootBox,
+        const triSurf& surface,
+        const boundBox* within,
+        const boolList* regionMask,
+        const label oneRegion,
+        const point& p,
+        triangleStamp& stamp,
+        point& nearest,
+        scalar& distSq,
+        label& nearestTriangle,
+        label& region,
+        bool& found
+    )
+    {
+        if( !cube.hasContainedElements() )
+            return;
+
+        if( cube.isLeaf() )
+        {
+            const VRWGraph& ct = cube.slotPtr()->containedTriangles_;
+            const constRow el = ct[cube.containedElements()];
+            forAll(el, tI)
+            {
+                //- each triangle once per search
+                if( stamp.seen(el[tI]) )
+                    continue;
+
+                const label r = surface[el[tI]].region();
+                if( regionMask && !(*regionMask)[r] )
+                    continue;
+                if( oneRegion >= 0 && r != oneRegion )
+                    continue;
+
+                const point p0 =
+                    help::nearestPointOnTheTriangle(el[tI], surface, p);
+
+                const scalar dSq = Foam::magSqr(p0 - p);
+                if( dSq < distSq )
+                {
+                    distSq = dSq;
+                    nearest = p0;
+                    nearestTriangle = el[tI];
+                    region = r;
+                    found = true;
+                }
+            }
+
+            return;
+        }
+
+        //- the cubes below, nearest first
+        const meshOctreeCube* sub[8];
+        scalar subDistSq[8];
+        label nSub(0);
+        for(label scI=0;scI<8;++scI)
+        {
+            const meshOctreeCube* scPtr = cube.subCube(scI);
+
+            if( !scPtr || scPtr == &cube || !scPtr->hasContainedElements() )
+                continue;
+
+            boundBox bb;
+            scPtr->cubeBox(rootBox, bb.min(), bb.max());
+
+            if( within && !bb.overlaps(*within) )
+                continue;
+
+            scalar dSq(0.0);
+            for(direction k=0;k<3;++k)
+            {
+                const scalar a =
+                    Foam::max
+                    (
+                        Foam::max(bb.min()[k] - p[k], p[k] - bb.max()[k]),
+                        scalar(0)
+                    );
+                dSq += a * a;
+            }
+
+            label i = nSub++;
+            while( i > 0 && subDistSq[i-1] > dSq )
+            {
+                sub[i] = sub[i-1];
+                subDistSq[i] = subDistSq[i-1];
+                --i;
+            }
+            sub[i] = scPtr;
+            subDistSq[i] = dSq;
+        }
+
+        for(label i=0;i<nSub;++i)
+        {
+            //- (the cubes after this one are no nearer)
+            if( subDistSq[i] >= distSq )
+                break;
+
+            nearestBelow
+            (
+                *sub[i],
+                rootBox,
+                surface,
+                within,
+                regionMask,
+                oneRegion,
+                p,
+                stamp,
+                nearest,
+                distSq,
+                nearestTriangle,
+                region,
+                found
+            );
+        }
+    }
+
+    //- The same from the top of the tree: what the list of every leaf in
+    //- the box `within` would give, or with no box the nearest triangle of
+    //- the surface that is nearer than distSq
+    void nearestByTree
+    (
+        const meshOctreeCube& top,
+        const boundBox& rootBox,
+        const triSurf& surface,
+        const boundBox* within,
+        const boolList* regionMask,
+        const label oneRegion,
+        const point& p,
+        triangleStamp& stamp,
+        point& nearest,
+        scalar& distSq,
+        label& nearestTriangle,
+        label& region,
+        bool& found
+    )
+    {
+        ++nByTree;
+
+        if( within )
+        {
+            boundBox bb;
+            top.cubeBox(rootBox, bb.min(), bb.max());
+            if( !bb.overlaps(*within) )
+                return;
+        }
+
+        nearestBelow
+        (
+            top,
+            rootBox,
+            surface,
+            within,
+            regionMask,
+            oneRegion,
+            p,
+            stamp,
+            nearest,
+            distSq,
+            nearestTriangle,
+            region,
+            found
+        );
+    }
+}
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+void meshOctree::noteBoxSearchCutShort()
+{
+    ++nCutShort;
+}
+
+label meshOctree::boxSearchesCutShort()
+{
+    return nCutShort;
+}
+
+label meshOctree::boxSearchesByTree()
+{
+    return nByTree;
+}
+
+label meshOctree::treeSearchesChecked()
+{
+    return nTreeChecked;
+}
+
+label meshOctree::treeSearchesWrong()
+{
+    return nTreeWrong;
+}
+
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 void meshOctree::findNearestSurfacePoint
@@ -133,6 +379,9 @@ void meshOctree::findNearestSurfacePoint
 
     triangleStamp& stamp = threadStamp();
 
+    //- did a box hold more leaves than its list? (see above)
+    bool byTree(false);
+
     do
     {
         const boundBox bb(p - sizeVec, p + sizeVec);
@@ -140,6 +389,30 @@ void meshOctree::findNearestSurfacePoint
         stamp.next(surface_.size());
         neighbours.clear();
         findDataLeavesContainedInBox(bb, neighbours);
+
+        if( cutShort(neighbours) )
+        {
+            //- the nearest of the triangles in the leaves of this box, by
+            //- a search down the tree (nothing is left for the loop below)
+            byTree = true;
+            nearestByTree
+            (
+                *initialCubePtr_,
+                rootBox_,
+                surface_,
+                &bb,
+                regionMask,
+                -1,
+                p,
+                stamp,
+                nearest,
+                distSq,
+                nearestTriangle,
+                region,
+                found
+            );
+            neighbours.clear();
+        }
 
         //- find nearest projection
         forAll(neighbours, neiI)
@@ -192,6 +465,29 @@ void meshOctree::findNearestSurfacePoint
         neighbours.clear();
         findDataLeavesContainedInBox(bb, neighbours);
 
+        if( cutShort(neighbours) )
+        {
+            //- any triangle nearer than the one found, wherever it lies
+            byTree = true;
+            nearestByTree
+            (
+                *initialCubePtr_,
+                rootBox_,
+                surface_,
+                nullptr,
+                regionMask,
+                -1,
+                p,
+                stamp,
+                nearest,
+                distSq,
+                nearestTriangle,
+                region,
+                found
+            );
+            neighbours.clear();
+        }
+
         forAll(neighbours, neiI)
         {
             if( !neighbours[neiI]->hasContainedElements() )
@@ -221,6 +517,46 @@ void meshOctree::findNearestSurfacePoint
                     nearestTriangle = el[tI];
                     region = surface_[el[tI]].region();
                 }
+            }
+        }
+    }
+
+    if
+    (
+        byTree && found && nearestCheck()
+     && (exact || distSq <= sqr(sizeVec.x()))
+    )
+    {
+        //- debugging: the result is the nearest triangle of the surface
+        //- (of the regions asked for); compare with every one of them
+        scalar best(VGREAT);
+        forAll(surface_, triI)
+        {
+            if( regionMask && !(*regionMask)[surface_[triI].region()] )
+                continue;
+
+            best =
+                Foam::min
+                (
+                    best,
+                    Foam::magSqr
+                    (
+                        help::nearestPointOnTheTriangle(triI, surface_, p) - p
+                    )
+                );
+        }
+
+        ++nTreeChecked;
+        if( mag(best - distSq) > 1e-12 * Foam::max(best, distSq) )
+        {
+            if( ++nTreeWrong <= 5 )
+            {
+                # ifdef USE_OMP
+                # pragma omp critical(meshOctreeNearestCheck)
+                # endif
+                Info<< "Nearest search down the tree: at " << p
+                    << " distance " << Foam::sqrt(distSq)
+                    << ", by every triangle " << Foam::sqrt(best) << endl;
             }
         }
     }
@@ -284,6 +620,35 @@ void meshOctree::findNearestSurfacePointWithin
     stamp.next(surface_.size());
 
     const scalar rangeSq = sqr(range);
+
+    if( cutShort(neighbours) )
+    {
+        //- more leaves in the box than the list holds: down the tree, for
+        //- a triangle no farther than range (as below: one at exactly the
+        //- range counts)
+        scalar best(std::nextafter(rangeSq, VGREAT));
+        bool found(false);
+        nearestByTree
+        (
+            *initialCubePtr_,
+            rootBox_,
+            surface_,
+            &bb,
+            regionMask,
+            -1,
+            p,
+            stamp,
+            nearest,
+            best,
+            nearestTriangle,
+            region,
+            found
+        );
+        if( found )
+            distSq = best;
+
+        return;
+    }
 
     forAll(neighbours, neiI)
     {
@@ -362,6 +727,32 @@ void meshOctree::findNearestSurfacePointInRegion
         neighbours.clear();
         findDataLeavesContainedInBox(bb, neighbours);
 
+        if( cutShort(neighbours) )
+        {
+            //- more leaves in the box than the list holds: down the tree
+            //- (nothing is left for the loop below)
+            triangleStamp& stamp = threadStamp();
+            stamp.next(surface_.size());
+            label r(-1);
+            nearestByTree
+            (
+                *initialCubePtr_,
+                rootBox_,
+                surface_,
+                &bb,
+                nullptr,
+                region,
+                p,
+                stamp,
+                nearest,
+                distSq,
+                nearestTriangle,
+                r,
+                found
+            );
+            neighbours.clear();
+        }
+
         //- find nearest projection
         forAll(neighbours, neiI)
         {
@@ -427,6 +818,36 @@ bool meshOctree::regionWithinDistance
     findDataLeavesContainedInBox(bb, neighbours);
 
     const scalar distSq = sqr(dist);
+
+    if( cutShort(neighbours) )
+    {
+        //- more leaves in the box than the list holds: down the tree
+        triangleStamp& stamp = threadStamp();
+        stamp.next(surface_.size());
+        point q(p);
+        scalar best(distSq);
+        label t(-1), r(-1);
+        bool found(false);
+        nearestByTree
+        (
+            *initialCubePtr_,
+            rootBox_,
+            surface_,
+            &bb,
+            nullptr,
+            region,
+            p,
+            stamp,
+            q,
+            best,
+            t,
+            r,
+            found
+        );
+
+        return found;
+    }
+
     forAll(neighbours, neiI)
     {
         if( !neighbours[neiI]->hasContainedElements() )

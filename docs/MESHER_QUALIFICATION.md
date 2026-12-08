@@ -91,7 +91,10 @@ If a later quality pass loses a required wall, the earlier complete mesh is kept
 The check also applies when the quality loop is disabled. Untyped STL regions
 start as generic patches. Assign their physical boundary types when preparing a case.
 For a wall intentionally outside the fluid domain, `cutCell/optionalWallPatches`
-accepts exact original region names. Existing meshes on disk can be from an
+accepts exact original region names. One kind of wall needs no entry there: a patch of a
+closed body that sticks out through the domain's boundary which lies wholly past that
+boundary (the far end of a bar through the far field). The body is in the mesh, the log
+names the patch, and the patch is written without faces. Existing meshes on disk can be from an
 earlier run. Use the current runner status to identify a refusal.
 
 One named patch can contain multiple bodies. A wall with faces on one surviving

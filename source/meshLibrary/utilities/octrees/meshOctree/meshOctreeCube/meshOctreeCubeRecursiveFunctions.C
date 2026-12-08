@@ -46,7 +46,7 @@ void meshOctreeCube::leavesInBox
     DynList<const meshOctreeCube*, 256>& leaves
 ) const
 {
-    if( leaves.size() > 50000 ) return;
+    if( leaves.size() > maxLeavesInBox ) return;
     boundBox cubeBox;
     this->cubeBox(rootBox, cubeBox.min(), cubeBox.max());
 
@@ -95,7 +95,7 @@ void meshOctreeCube::dataLeavesInBox
 {
     //- no triangles here: none in any cube below either
     if( !this->hasContainedElements() ) return;
-    if( leaves.size() > 50000 ) return;
+    if( leaves.size() > maxLeavesInBox ) return;
 
     boundBox cubeBox;
     this->cubeBox(rootBox, cubeBox.min(), cubeBox.max());

@@ -108,14 +108,14 @@
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:863
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:866
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorBoundaryLayers.C:969
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:537
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:540
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:561
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:564
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:585
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:588
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:624
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:627
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:592
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:595
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:616
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:619
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:640
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:643
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:679
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:682
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:113
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:116
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorHelpers.H:1931
@@ -222,7 +222,7 @@
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:344
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:345
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:776
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:228
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:260
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorOptimise.C:73
   - source/meshLibrary/utilities/boundaryLayers/boundaryLayers/boundaryLayers.C:910
   - source/meshLibrary/utilities/boundaryLayers/boundaryLayers/boundaryLayers.C:912
@@ -1034,8 +1034,8 @@
     reports, without changing the mesh.
   cons: Adds output only. Part of the Rotor37 switch set.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:568
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:577
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:623
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:632
 - key: cfmitchV11CCommitProvenNormalRejected
   path: /boundaryLayers
   type: bool
@@ -1048,8 +1048,8 @@
   pros: Fewer split faces on the periodic patches.
   cons: Part of the Rotor37 switch set; do not change it alone on that case.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:592
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:601
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:647
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:656
 - key: cfmitchV52aFrontCensus
   path: /boundaryLayers
   type: bool
@@ -1135,8 +1135,8 @@
   cons: Part of the Rotor37 switch set; do not change it alone on that case.
   typical: On in the Rotor37 set.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:544
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:553
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:599
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:608
 - key: concaveEdgeAngle
   path: /boundaryLayers
   label: Concave edge angle
@@ -1157,7 +1157,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:434
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:443
 - key: concaveSeamReach
   path: /boundaryLayers
   label: Concave seam reach
@@ -1181,7 +1181,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:435
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:444
 - key: constraintPlanner
   path: /boundaryLayers
   type: dict
@@ -1264,6 +1264,45 @@
     '
   readAt:
   - source/meshLibrary/cartesian2DMesh/cartesian2DMeshGenerator/cartesian2DMeshGenerator.C:196
+- key: cornerCells
+  path: /boundaryLayers
+  label: Corner cells at sharp junctions
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  summary: Offset layers only - a wall face that runs straight across a sharp concave edge
+    between two layered walls (a blade on a hub, a shaft on a housing), with points on both
+    walls, gets the corner under it as a cell of its own, so that the wall follows the edge.
+  use: Leave on.
+  pros: The wall of the mesh follows a junction without fillet into the corner also beside
+    a blade's leading and trailing edge, where the layers' outer edge is not divided over
+    the junction, and each wall face there carries the patch of the wall it lies on.
+  cons: One small cell without layers under each such face, between the first layer cell and
+    the corner; its face towards that cell may stand up to 75 degrees off the line between
+    the two cell centres. At the foot of a sharp convex edge single faces can still stay across
+    the corner.
+  typical: yes.
+  help: 'Along most of a sharp concave edge between two layered walls the layers'' outer edge
+    is divided over the edge and the layer columns stand in the corner. Beside a sharp convex
+    edge (the root of a blade''s leading or trailing edge) and where no crossing is found
+    it is not, and a column there has points on both walls: its wall face runs straight from
+    one wall to the other and cuts the corner off. Every point of such a face lies on the
+    surface, so a check of the wall''s points does not see it; the face''s centre is what
+    stands off. With this on, the corner under such a face is a cell of its own. The face
+    becomes an inner face between the column''s cell at the wall and the corner cell, and
+    the corner cell has one face on each wall, divided along the edge, each of the patch of
+    its wall. The layer columns do not change. Each corner cell is measured before it is made
+    (valid, the skewness of its boundary faces, its faces on the wall, the angle of the face
+    towards the column). Where it fails, the corner becomes part of the column''s cell at
+    the wall instead; where that fails too, the wall face stays as it was. A corner whose
+    boundary faces would meet another corner''s along one edge of the wall is not made either.
+    The log reports the faces that follow the edge now and those that stay across the corner.
+    Meshes without a sharp concave edge between layered walls do not change.
+
+    '
+  readAt:
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:441
 - key: detectGaps
   path: /boundaryLayers
   type: bool
@@ -1322,7 +1361,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:433
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:442
 - key: footSmoothingMaxTurn
   path: /boundaryLayers
   label: Largest move of a column's foot
@@ -1501,7 +1540,44 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:432
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:439
+- key: junctionCells
+  path: /boundaryLayers
+  label: Closing cells at shallow junctions
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  summary: Offset layers only - where a layered wall leaves through a flat boundary without
+    layers (a periodic side, an inlet) at a shallow angle, leaning over the flow, the layers
+    stand square to the wall up to the boundary and one closing cell per face fills the wedge
+    between them, the boundary and the wall.
+  use: Leave on.
+  pros: Layers and a wall that follows the surface right up to such a boundary (a blade that
+    leaves through a periodic side); no lumps of wall there, and fewer rounds of meshing again.
+  cons: Along that line a strip of wall as wide as the layers' thickness over the tangent
+    of the angle has one cell on it instead of layers, and the closing cells are large faces
+    on the flat boundary.
+  typical: yes.
+  help: 'A hair of the layers that lies in a flat boundary is kept in it, so that the side
+    of its column is part of the boundary. Where the wall meets the boundary at a shallow
+    angle and leans over the flow, that hair runs from the layers'' outer edge to the line
+    where the two meet: at 18 degrees 3.2 layer thicknesses long and 72 degrees off the wall''s
+    normal, at any thickness. The column at it gets no layers (one cell, or none), and a thin
+    layer cell that ends on the boundary at that angle fails the mesh check''s skewness. With
+    this on, a hair that would lean more than maxLayerSkewAngle in the boundary stands square
+    to the wall like every other, and the wedge left between its column, the boundary and
+    the wall is one closing cell per face of the layers'' outer edge; over a curved wall its
+    wall face is divided so that it follows the wall. Each closing cell is checked before
+    it is built (it must be valid, pass the skewness of its boundary faces and lie on the
+    wall); a hair whose closing cell fails goes back into the boundary, as with this off.
+    On the side where the wall leans away from the flow nothing changes. The log reports the
+    hairs standing square, the closing cells and the hairs sent back. Meshes without such
+    a junction do not change.
+
+    '
+  readAt:
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:440
 - key: knifeEdgeAngle
   path: /boundaryLayers
   label: Sharp edge from
@@ -2104,7 +2180,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:430
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:437
 - key: patchBoundaryLayers
   path: /boundaryLayers
   type: dict
@@ -2171,8 +2247,8 @@
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:629
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:632
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:684
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:687
   - source/meshLibrary/utilities/boundaryLayers/BLRepairPlan/PatchRoleMap.H:79
   - source/meshLibrary/utilities/boundaryLayers/BLRepairPlan/PatchRoleMap.H:82
 - key: periodicNeutralTaperFloor
@@ -2265,52 +2341,117 @@
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:558
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorRefineBoundaryLayers.C:560
+- key: retreatClear
+  path: /boundaryLayers
+  label: Thin the layers until no wall face stands off the surface
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  summary: Offset layers only, with retreatFromFailedColumns - every place where the layers
+    could not be kept, and every wall face the wall check finds off the surface on or next
+    to a wall with layers, is handed to the retreat; where thinning the layers to a tenth
+    does not clear a place they are thinned to a fiftieth there, and the rounds go on until
+    nothing stands off.
+  use: Offset layers - leave on. Set no only to get the meshes of the earlier retreat back.
+  pros: No wall face stands off the surface through the layers by more than a fiftieth of
+    their thickness where they failed, however they failed.
+  cons: More meshing rounds where the layers fail at many places, and the layers thinner than
+    asked at more places (within about a cell of each).
+  typical: yes.
+  help: 'Without it the retreat thins the layers to a tenth towards the places where a column
+    could not be built or kept and towards the wall check''s faces that stand off a wall with
+    layers by more than 0.15 of the layers'' thickness (cutCell/wallCheckRetreat), and stops
+    after two rounds. A face of the outer edge that still gets no column then stands as high
+    as the thinned layers, and lumps lower than 0.15 of the layers are left: on a stack two
+    cells thick that is a good part of a cell (a bar leaning through a curved far field, 12
+    layers 40 mm thick in cells of 20 mm: 62 faces off the surface, the farthest point 4 mm).
+    With it every face without a column and every column absorbed by the final repair counts
+    however low, and so does every wall face the wall check finds off the surface by a twentieth
+    of its size and of the layers'' thickness, also on a patch without layers next to a wall
+    with them. A place that fails next to one thinned in a round before, and a face without
+    a column lower than thinning to a tenth reaches, get the layers thinned to a fiftieth
+    within three quarters of a cell, growing back by knifeEdgeSlope beyond: the layers give
+    way where the failures are, a cell or so at a time, not in a disc round the first place.
+    What still fails there leaves a lump a fiftieth of the layers high - not none: without
+    layers the cut meets the wall itself, and along a junction with a wall without layers
+    and at sharp edges the cut alone stands off the surface by up to a cell, where the layers''
+    columns stand on it. Where a lump stays as high as before although the layers were thinned
+    there, the layers do not put the wall there (the cut does: a seam, a corner the grid cuts
+    off); they are given back there. Where thinning makes a lump higher than the layers themselves
+    (the cut cannot follow the layers into a dip narrower than the cells: layers thinner than
+    a cell, as on a rotor), the thinning that made it is given back and none is done within
+    its reach again, and a mesh with such lumps never counts as better than one without. The
+    rounds stop when the wall check finds nothing, when a round changed nothing, or when retreatFromFailedColumns
+    is used up (6 by default with this on), and if the last mesh is worse than one before,
+    the best is made once more. Measured on that bar: 29 faces off, the farthest point 0.79
+    mm, a fiftieth of the layers (release 2.0.0: 1154 faces, 39 mm - the whole stack). On
+    74 stress meshes (bodies through flat and curved boundaries, blades, wings, plates, fans
+    in blocks, a propeller; stacks of 5 to 15 layers up to three boundary cells thick): 48
+    without a face off the surface (36 without it, 13 in release 2.0.0), 13 374 faces off
+    in all (19 146; 95 110), the farthest point 14.4 mm (44.5 mm; 474 mm), the meshing time
+    1.5 times that without it. Every face still off on a mesh with more than one patch lies
+    within one and a half cells of a junction of two walls, where the cut chamfers an acute
+    wedge of flow (the same geometries without layers have a point up to 37 mm off); on stacks
+    many cells thick a fiftieth is a good part of a cell (fans in blocks with layers 12 cells
+    thick: up to 8.2 mm).
+
+    '
+  readAt:
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:430
 - key: retreatFromFailedColumns
   path: /boundaryLayers
   label: Thin the layers where they could not be kept
   type: label
-  default: 2
+  default: 6
   range:
     min: 0
-    max: 3
+    max: 12
   tier: advanced
   tab: Boundary layers
   summary: Offset layers only - where a column of layer cells could not be built or kept,
-    the mesh is made once more with the layers thinned towards that place, so that no lump
-    of wall as high as the layers is left there.
+    or the wall check finds the wall off the surface, the mesh is made once more with the
+    layers thinned towards that place, so that no lump of wall as high as the layers is left
+    there. The value is how many such extra rounds are allowed.
   use: Offset layers - leave at the default. Where the layers cannot be built (round a thin
-    edge, at the rim of a wall without layers) the mesher thins them there and meshes once
-    more instead of leaving a lump of wall.
+    edge, at the rim of a wall without layers) or the wall check finds the wall off the surface,
+    the mesher thins them there and meshes once more instead of leaving a lump of wall; with
+    retreatClear it goes on until nothing stands off.
   pros: The wall of the mesh stays on the surface - no lumps as high as the layers at blade
-    edges, tips and roots.
-  cons: One more meshing pass when such places are found, a second when one is still left
-    after that (about twice the time on a propeller, three times on Rotor 37, where a quality
-    pass followed). The layers are thinner than asked within about three layer thicknesses
-    of each place.
-  typical: 2; 0 to switch off.
+    edges, tips, roots and where the layers run into a wall without them.
+  cons: One more meshing pass per round, made only while such a place is left (on 74 test
+    meshes none on 30, one or two on 26, three to six on 18 - in all 1.5 times the meshing
+    time of the earlier retreat). The layers are thinner than asked near each place.
+  typical: 6 (2 with retreatClear no); 0 to switch off.
   help: 'A face of the layers'' outer edge under which neither layers nor one cell fit stays
     a wall face where it is, and a whole column that the final repair cannot mend is removed
     - either way the wall of the mesh stands at the layers'' outer edge there, a lump as high
     as the layers and a cell or two across (what is seen as the wall coming through the boundary
-    layer). Those places are noted, and where the lump is tall against the cells round it
-    the mesh is made again with the layers a tenth as thick there, growing back by knifeEdgeSlope
-    times the distance beyond one layer thickness. At a knife edge the layers keep half a
-    cell - thinner than that the cut cannot take the layers'' outer edge round the knife and
-    clips it. The value is how many such extra rounds are allowed; a round costs one more
-    meshing pass and is made only while such a place is left. The second round is for a place
-    that appears where the thinned layers come back to full thickness, a millimetre along
-    the same edge (Rotor 37 at the published sizes - one place, 45 s); a third was never needed.
-    Measured with and without - a propeller with layers 4.8 mm thick on 3.1 mm cells, wall
-    points more than 1 mm off the surface from 142 to none (8 lumps to none, the largest offset
-    left 0.21 mm), 60 to 102 s; Rotor 37 with a tip that has no layers, together with the
-    thinning towards the rim of the tip (see rimClearCells), wall points more than 0.1 mm
-    off from 5405 to none, the tip''s area from 15.8 percent too large to 0.3 percent short,
-    67 to 236 s. Near such a place the layers, the first cell included, are thinner than asked.
-    0 keeps the mesh of the first round.
+    layer). Those places are noted, and the mesh is made again with the layers a tenth as
+    thick there, growing back by knifeEdgeSlope times the distance beyond one layer thickness.
+    At a knife edge the layers keep half a cell - thinner than that the cut cannot take the
+    layers'' outer edge round the knife and clips it. With retreatClear (the default) the
+    wall check''s faces off the surface count as well, a place that fails again is thinned
+    to a fiftieth, and the rounds go on until the wall check finds nothing or a round changes
+    nothing; the best mesh of them is kept. The value is how many such extra rounds are allowed;
+    a round costs one more meshing pass and is made only while such a place is left. 6 by
+    default; 2 with retreatClear no, where the second round is for a place that appears where
+    the thinned layers come back to full thickness, a millimetre along the same edge (Rotor
+    37 at the published sizes - one place, 45 s), and a third was never needed. On 74 stress
+    meshes with retreatClear: no round on 30, one or two on 26, three to five on 14, all six
+    on 4 (the fans in blocks with stacks 8 and 12 cells thick, two spheres through the far
+    field); without it, with two allowed: none on 37, one on 14, two on 23. Measured with
+    and without the retreat (before retreatClear) - a propeller with layers 4.8 mm thick on
+    3.1 mm cells, wall points more than 1 mm off the surface from 142 to none (8 lumps to
+    none, the largest offset left 0.21 mm), 60 to 102 s; Rotor 37 with a tip that has no layers,
+    together with the thinning towards the rim of the tip (see rimClearCells), wall points
+    more than 0.1 mm off from 5405 to none, the tip''s area from 15.8 percent too large to
+    0.3 percent short, 67 to 236 s. Near such a place the layers, the first cell included,
+    are thinner than asked. 0 keeps the mesh of the first round.
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:425
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:432
 - key: retreatRefinement
   path: /boundaryLayers
   label: Refine the cells where thinning cannot help
@@ -2331,23 +2472,24 @@
     high. The cells are too coarse for the edge there, so they are refined one level within
     three cells of the place, as the quality loop does at a skewed face - the lump can then
     be half as high at most, and the cut meets the edge with other cells. It rides on the
-    rounds of retreatFromFailedColumns and adds none. A place that fails again although the
-    layers were thinned towards it is refined as well, but only while a round is left after
-    that one (so only with retreatFromFailedColumns 3) - finer cells meet the wall anew, and
-    what fails in them for the first time needs a round of thinning. Measured on Rotor 37
-    with layers on every wall, a leading edge 0.14 mm thick in cells of 0.25 mm - two places
-    0.125 mm off the wall left after two rounds of thinning, none above 0.063 mm with the
-    cells refined there; boundary faces with a point off the surface 103 to 82, 1.0 percent
-    more cells. Not a cure for a part that is thinner than its cells along its whole length
-    (the warning "on a part thinner than the cells there") - refined spot by spot, the failure
-    moves along the part (the same mesh, a trailing edge 0.27 mm thick in cells of 1 mm where
-    it runs into the hub at a periodic side - refined in the last round, 0.43 mm off the wall
-    where the lump had been 0.27 mm; refined over three rounds, 0.45 mm at another place).
-    Refine such a part in the settings.
+    rounds of retreatFromFailedColumns and adds none. With retreatClear no, a place that fails
+    again although the layers were thinned towards it is refined as well, but only while a
+    round is left after that one (so only with retreatFromFailedColumns 3 or more) - finer
+    cells meet the wall anew, and what fails in them for the first time needs a round of thinning;
+    with retreatClear such a place gets the layers thinned to a fiftieth instead. Measured
+    on Rotor 37 with layers on every wall, a leading edge 0.14 mm thick in cells of 0.25 mm
+    - two places 0.125 mm off the wall left after two rounds of thinning, none above 0.063
+    mm with the cells refined there; boundary faces with a point off the surface 103 to 82,
+    1.0 percent more cells. Not a cure for a part that is thinner than its cells along its
+    whole length (the warning "on a part thinner than the cells there") - refined spot by
+    spot, the failure moves along the part (the same mesh, a trailing edge 0.27 mm thick in
+    cells of 1 mm where it runs into the hub at a periodic side - refined in the last round,
+    0.43 mm off the wall where the lump had been 0.27 mm; refined over three rounds, 0.45
+    mm at another place). Refine such a part in the settings.
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:429
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:436
 - key: rimClearCells
   path: /boundaryLayers
   label: Where the layers stop before a rim without layers
@@ -2997,8 +3139,8 @@
   summary: Periodic patches; layers end at them.
   use: Rotor passages - the two periodic sides. Layers end at them so both sides can match.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:634
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:636
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:689
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:691
   - source/meshLibrary/utilities/boundaryLayers/BLRepairPlan/BLJunctionClassifier.H:136
 - key: shroud
   path: /boundaryLayers/patchRoles
@@ -3038,7 +3180,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:479
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:488
 - key: absorbInvalidFraction
   path: /cutCell
   type: scalar
@@ -3050,7 +3192,7 @@
     checkMesh whatever else is done.
   typical: 1.0
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:480
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:489
 - key: absorbLayerColumns
   path: /cutCell
   label: Let the repair absorb whole layer columns
@@ -3109,7 +3251,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:453
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:462
 - key: dropFraction
   path: /cutCell
   type: scalar
@@ -3122,7 +3264,7 @@
     are dropped as a last resort.
   typical: 0.1.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:478
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:487
 - key: enabled
   path: /cutCell
   label: Use cut cells
@@ -3178,7 +3320,9 @@
   summary: Flat boundaries (inlet, outlet, periodic side, symmetry plane, a side of a box)
     are cut by their own plane instead of through the distance field.
   use: Leave on. The flat boundaries (inlet, outlet, periodic side, symmetry plane, a side
-    of a box) are cut by their own plane.
+    of a box) are cut by their own plane. A closed body left sticking out through such a boundary,
+    not trimmed against it (a part through an outlet, a model across its symmetry plane),
+    is cut off at the plane.
   pros: Flat boundaries are flat to rounding and their edges with the walls are sharp; no
     tilted corner faces on the walls; periodic sides match; with offset layers the layer faces
     in a flat side keep that side's patch (pipe outlet 11.5 % short without, 0.3 % with).
@@ -3208,7 +3352,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:452
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:461
 - key: finalAbsorbFraction
   path: /cutCell
   type: scalar
@@ -3298,7 +3442,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:455
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:464
 - key: maxWallRepairDistance
   path: /cutCell
   label: Maximum replacement wall distance
@@ -3316,8 +3460,8 @@
     tight cap can leave quality failures. Snapping and layer construction can still move the
     finished wall.
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:249
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:489
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:281
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:498
 - key: minCellVolumeFraction
   path: /cutCell
   label: Smallest cut cell
@@ -3357,7 +3501,7 @@
     '
   readAt:
   - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGenerator.C:142
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:486
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:495
 - key: optimiseVolume
   path: /cutCell
   type: bool
@@ -3457,9 +3601,9 @@
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:229
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:261
   - source/meshLibrary/utilities/cutCell/cutCellFinalRepair.H:139
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:454
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:463
 - key: recoveryMaxDistance
   path: /cutCell
   label: Recovered wall distance tolerance
@@ -3487,7 +3631,7 @@
   use: Leave on. It lets the repair merge three or more cells where merging two does not pass.
   typical: On.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:484
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:493
 - key: repairMaxAspectRatio
   path: /cutCell
   type: scalar
@@ -3502,7 +3646,7 @@
     ratio of the cell's area components along the axes); merging the sliver with its neighbour
     in the layer stack fixes it locally.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:481
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:490
 - key: repairMaxNonOrtho
   path: /cutCell
   type: scalar
@@ -3514,7 +3658,7 @@
   use: The non-orthogonality (degrees) the repair aims for.
   typical: 80 (checkMesh fails at 90).
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:477
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:486
 - key: repairMaxSkewness
   path: /cutCell
   type: scalar
@@ -3527,7 +3671,7 @@
   cons: Lower targets mean more merging and more irregular cells.
   typical: 3.5 (checkMesh fails above 4).
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:476
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:485
 - key: repairMoves
   path: /cutCell
   type: bool
@@ -3538,7 +3682,7 @@
   use: Leave on. It lets the repair move grid points that are not on the surface.
   typical: On.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:483
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:492
 - key: repairRounds
   path: /cutCell
   type: int
@@ -3552,7 +3696,7 @@
   help: While faces that would fail checkMesh remain, the repair carries on for up to four
     times this many rounds.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:482
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:491
 - key: slideLayersAtEndPlanes
   path: /cutCell
   type: bool
@@ -3586,7 +3730,7 @@
   help: Keeps every cut at least that thick (no slivers, no pinched cells). 0.1 to 0.3 all
     pass on Rotor37.
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:449
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:458
 - key: splitAtPatchJunctions
   path: /cutCell
   label: Recover sharp edges
@@ -3619,7 +3763,7 @@
 
     '
   readAt:
-  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:451
+  - source/meshLibrary/utilities/cutCell/cutCellMesher.C:460
 - key: thinPartCells
   path: /cutCell
   label: Refine parts thinner than (cells)
@@ -3780,7 +3924,7 @@
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:265
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:297
 - key: wallCheckRetreat
   path: /cutCell
   label: Thin the layers where the wall check finds the wall off the surface
@@ -3789,7 +3933,8 @@
   tier: advanced
   tab: Cut cells
   summary: Offset layers only - every place where the wall check finds the wall off the surface
-    by more than 0.15 of the layer thickness is handed to boundaryLayers/retreatFromFailedColumns,
+    by more than a twentieth of the face's size and of the layers' thickness (0.15 of the
+    layers' thickness with boundaryLayers/retreatClear no) is handed to boundaryLayers/retreatFromFailedColumns,
     whatever put it there.
   use: Leave on.
   pros: The layers give way wherever the wall would otherwise be moved, not only where a known
@@ -3801,13 +3946,14 @@
     makes the mesh again. It used to learn of those places from the steps that fail in a known
     way (a face of the outer edge without a column, a whole column absorbed). With this on
     it also learns of them from the finished mesh itself - any wall face that stands off the
-    surface by more than 0.15 of the layers'' thickness on its wall - so a cause nobody has
-    met before is treated like the known ones. It takes no more rounds than retreatFromFailedColumns
-    allows.
+    surface by more than a twentieth of its size and of the layers'' thickness, on its wall
+    or on a patch without layers next to it (with boundaryLayers/retreatClear no: by more
+    than 0.15 of the layers'' thickness, on its wall) - so a cause nobody has met before is
+    treated like the known ones. It takes no more rounds than retreatFromFailedColumns allows.
 
     '
   readAt:
-  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:274
+  - source/meshLibrary/cartesianMesh/cartesianMeshGenerator/cartesianMeshGeneratorFinalise.C:306
 - key: additionalRefinementLevels
   path: /edgeMeshRefinement/<name>
   type: label

@@ -1014,6 +1014,16 @@ void repairCutMesh
         // x already stands in; limit: the depth from which it counts as a
         // layer column (0: x is on no layered wall)
         std::vector<scalar> pitDepth;                // per point: depth of the pit it lies in
+        // (A cell with wall faces on a layered wall and on another, a column at a junction with a wall
+        // without layers whose side lies in that wall: its pit is measured from the faces on the layered
+        // wall, their normal, width and reach. With every wall face such a column was measured across its
+        // side: 85 mm high, it counted as a pit 10 to 20 mm deep, and the final repair took it into the wall
+        // at 1.01 times a target, the sides of the columns round it left standing in the flow as a lump.)
+        auto onLayeredWall = [&](const label f) -> bool
+        {
+            const label pI = (*nfPatch)[f];
+            return pI >= 0 && pI < label(rs.columnDepth.size()) && rs.columnDepth[pI] > 0;
+        };
         auto pitDepthOf = [&](const label x, scalar& limit) -> scalar
         {
             vector nw(vector::zero);
@@ -1022,7 +1032,7 @@ void repairCutMesh
             for( const auto& y : cf[x] )
             {
                 if( !nfBoundary[y.first] ) continue;
-                nw += fA[y.first];
+                if( onLayeredWall(y.first) ) nw += fA[y.first];
                 const label pI = (*nfPatch)[y.first];
                 if( pI >= 0 && pI < label(rs.columnDepth.size()) ) limit = max(limit, rs.columnDepth[pI]);
                 for( const label v : nf[y.first] )
@@ -1060,7 +1070,7 @@ void repairCutMesh
                 {
                     scalar d2 = GREAT;
                     for( const auto& z : cf[x] )
-                        if( nfBoundary[z.first] )
+                        if( nfBoundary[z.first] && onLayeredWall(z.first) )
                             for( const label w : nf[z.first] ) d2 = min(d2, magSqr(P[v] - P[w]));
                     if( d2 < GREAT ) reach = max(reach, d2);
                 }

@@ -775,8 +775,12 @@ word cartesianMeshGenerator::missingRequiredCutWall() const
     // schema-path: cutCell = /cutCell
     const dictionary& cutCell = meshDict_.subOrEmptyDict("cutCell");
     const wordList optional = cutCell.lookupOrDefault<wordList>("optionalWallPatches", wordList());
+    // (a wall with every triangle past the boundary of the domain has no faces to lose)
+    const wordList& past = cutCellMesher::lastPatchesPastBoundary();
     forAll(source, r)
-        if( missing[r] && findIndex(optional, source[r].name()) >= 0 ) missing[r] = false;
+        if( missing[r]
+         && (findIndex(optional, source[r].name()) >= 0 || findIndex(past, source[r].name()) >= 0) )
+            missing[r] = false;
     forAll(*surfacePtr_, t)
     {
         const auto& tri = (*surfacePtr_)[t];

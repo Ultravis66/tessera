@@ -1,7 +1,7 @@
 # meshDict settings reference
 
 Generated from `schema/meshDict.schema.yaml` by `tools/schema/make_reference.py`;
-do not edit by hand. 245 settings. `<name>` stands for a patch or object name.
+do not edit by hand. 248 settings. `<name>` stands for a patch or object name.
 For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 
 ## Geometry
@@ -107,11 +107,13 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/concaveSeamReach` | scalar |  | 0.3 | Offset layers only, with followConcaveEdges - the open rim of a layered wall that ends on another layered wall without sharing its points (a blade standing on a hub whose triangles do not match the blade's) is followed as a concave edge when the other wall lies within this share of the layer thickness (or of the cell size there, if that is smaller) of the rim. |
 | `boundaryLayers/constraintPlanner` | dict |  |  | Settings of the constraint-planner layer method. |
 | `boundaryLayers/continueOntoCoplanarPatches` | bool |  | True | 2D mesher only - a patch with fewer layers that lies in the plane of a patch with layers takes the same layers, on to the next corner. |
+| `boundaryLayers/cornerCells` | bool |  | True | Offset layers only - a wall face that runs straight across a sharp concave edge between two layered walls (a blade on a hub, a shaft on a housing), with points on both walls, gets the corner under it as a cell of its own, so that the wall follows the edge. |
 | `boundaryLayers/excludedPatches` | wordList |  |  | Patches that get no boundary layers (stock cfMesh option; implemented as a single layer). |
 | `boundaryLayers/followConcaveEdges` | bool |  | True | Offset layers only - at a sharp concave edge between two layered walls (a step, a junction without fillet) the layers run into the corner and the mesh's wall follows both walls up to the edge. |
 | `boundaryLayers/footSmoothingMaxTurn` | scalar |  | 0.3 | Offset layers only - evening out moves a column's foot at most this share of the column's height away from the nearest wall point. |
 | `boundaryLayers/footSmoothingSweeps` | label |  | 20 | Offset layers only - how many sweeps spread the wall ends of the layer columns evenly over the wall. 0 puts each on the nearest wall point. |
 | `boundaryLayers/joinFailedColumns` | bool |  | True | Offset layers only - a face of the layers' outer edge under which neither layers nor one cell fit is built as one cell together with a face next to it, so the wall never stays at the outer edge; a cell without layers whose wall face would be skewed is treated the same way. |
+| `boundaryLayers/junctionCells` | bool |  | True | Offset layers only - where a layered wall leaves through a flat boundary without layers (a periodic side, an inlet) at a shallow angle, leaning over the flow, the layers stand square to the wall up to the boundary and one closing cell per face fills the wedge between them, the boundary and the wall. |
 | `boundaryLayers/knifeEdgeAngle` | scalar | degrees | 70 | Offset layers only - a convex edge between two layered walls counts as sharp (knifeEdgeFans, knifeEdgeThickness) when the walls' normals are this far apart or more. |
 | `boundaryLayers/knifeEdgeFanSideFraction` | scalar |  | 0.5 | *(experimental)* Offset layers with knifeEdgeFansOblique only - a column right beside a fan in blocks that stands on less than this share of a grid face joins the column behind it (away from the fan). The fan's side cuts narrow pieces off the grid faces next to it; a column on such a piece divides the edge differently from the fan's blocks, and the face between the two is steep. |
 | `boundaryLayers/knifeEdgeFans` | bool |  | True | Offset layers only - a fan of wedge-shaped columns round every sharp convex edge of the layered walls that runs along a grid direction (a trailing edge, the corners of a blunt base). |
@@ -137,7 +139,8 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `boundaryLayers/patchRoles` | dict |  |  | Which patches are blade, hub, shroud, periodic or inlet/outlet - for rotor and stator cases. |
 | `boundaryLayers/postBLSnap` | bool |  |  | Re-project drifted wall points onto the surface before the layers are split. |
 | `boundaryLayers/postBLSnapTolerance` | scalar | m | 1e-06 | Distance from the surface above which a point is re-projected. |
-| `boundaryLayers/retreatFromFailedColumns` | label |  | 2 | Offset layers only - where a column of layer cells could not be built or kept, the mesh is made once more with the layers thinned towards that place, so that no lump of wall as high as the layers is left there. |
+| `boundaryLayers/retreatClear` | bool |  | True | Offset layers only, with retreatFromFailedColumns - every place where the layers could not be kept, and every wall face the wall check finds off the surface on or next to a wall with layers, is handed to the retreat; where thinning the layers to a tenth does not clear a place they are thinned to a fiftieth there, and the rounds go on until nothing stands off. |
+| `boundaryLayers/retreatFromFailedColumns` | label |  | 6 | Offset layers only - where a column of layer cells could not be built or kept, or the wall check finds the wall off the surface, the mesh is made once more with the layers thinned towards that place, so that no lump of wall as high as the layers is left there. The value is how many such extra rounds are allowed. |
 | `boundaryLayers/retreatRefinement` | bool |  | True | Offset layers only, with retreatFromFailedColumns - at a sharp convex edge where the layers are already as thin as the cells allow, a place where they could not be kept gets its cells refined one level, since thinning gains nothing there. |
 | `boundaryLayers/rimClearCells` | scalar |  | 1.75 | Offset layers only - where a wall with layers meets a wall without them at a sharp convex edge (the side of a blade at a tip without layers), the layers thin to nothing and stop this many cells short of the edge. |
 | `boundaryLayers/tallLayerColumn` | scalar |  | 3 | Offset layers only - a column of a stack at least this many grid cells thick keeps its layers where a shorter one would be made as one cell (0 - never). |
@@ -292,4 +295,4 @@ For how the settings work together, see [MESHDICT.md](MESHDICT.md).
 | `cutCell/uniteSmallFaceFraction` | scalar |  | 0.25 | With uniteSmallFacesOn - a face is small when it has less than this share of the area its cell has on the patch. |
 | `cutCell/uniteSmallFacesOn` | wordList |  |  | Cut cells only - on the patches named (names or patterns), a cell's small boundary faces are united with a larger face of the same cell and patch before the final repair. A curved surface given as flat facets cuts a cell's boundary into strips along the facets' edges, and at a rim the pieces are tilted against each other; on a sliding interface (a non-conformal couple) such small faces are covered badly by the faces of the other side. |
 | `cutCell/wallCheck` | bool |  | True | Cut cells only - when the mesh is finished, the mesher measures how far every boundary face stands from the input surface and says so in the log. |
-| `cutCell/wallCheckRetreat` | bool |  | True | Offset layers only - every place where the wall check finds the wall off the surface by more than 0.15 of the layer thickness is handed to boundaryLayers/retreatFromFailedColumns, whatever put it there. |
+| `cutCell/wallCheckRetreat` | bool |  | True | Offset layers only - every place where the wall check finds the wall off the surface by more than a twentieth of the face's size and of the layers' thickness (0.15 of the layers' thickness with boundaryLayers/retreatClear no) is handed to boundaryLayers/retreatFromFailedColumns, whatever put it there. |

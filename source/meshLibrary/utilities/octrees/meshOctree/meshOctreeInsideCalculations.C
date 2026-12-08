@@ -161,9 +161,13 @@ void meshOctree::findDataLeavesContainedInBox
 
     initialCubePtr_->dataLeavesInBox(rootBox_, bb, containedCubes);
 
+    //- the list stops at that number of leaves and may lack some
+    if( containedCubes.size() > meshOctreeCube::maxLeavesInBox )
+        noteBoxSearchCutShort();
+
     # ifdef CFMESH_CHECK_DATA_LEAVES
     //- the pruned search must give the data leaves of the full one, in order
-    if( all.size() <= 50000 )
+    if( all.size() <= meshOctreeCube::maxLeavesInBox )
     {
         label k = 0;
         forAll(all, i)

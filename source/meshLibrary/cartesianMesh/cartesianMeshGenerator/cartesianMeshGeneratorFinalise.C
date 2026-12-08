@@ -104,8 +104,30 @@ void wallCheck
     const PtrList<boundaryPatch>& bnd = mesh.boundaries();
     scalar farthest = 0; point farAt(vector::zero); label farPatch = -1;
     label nMeasured = 0, nOff = 0, nBridge = 0, nSpots = 0;
+    scalar farSpots = 0;        // (the farthest point of the faces handed to the retreat)
     std::vector<label> offOf(bnd.size(), 0);
     std::vector<scalar> farOf(bnd.size(), 0);
+    // (boundaryLayers/retreatClear: a face off the surface by a twentieth of its size and of the layers'
+    // thickness goes to the retreat, also on a patch without layers next to a wall with them; the walls
+    // with layers, to tell)
+    const bool strict = cutCellMesher::layerRetreatClear();
+    boolList layeredMask(octree.surface().patches().size(), false);
+    scalar maxT = 0;
+    forAll(bnd, p)
+    {
+        const scalar Tp = thickness.lookupOrDefault<scalar>(bnd[p].patchName(), 0);
+        if( Tp <= 0 || size_t(p) >= regions.size() ) continue;
+        maxT = max(maxT, Tp);
+        for( const label r : regions[p] ) if( r < layeredMask.size() ) layeredMask[r] = true;
+    }
+    const scalar tiny = 1e-7*mag(octree.rootBox().max() - octree.rootBox().min());
+    auto nearLayers = [&](const point& x, const scalar size, point& q) -> bool
+    {
+        if( maxT <= 0 ) return false;
+        scalar d2; label t, r = -1;
+        octree.findNearestSurfacePointWithin(q, d2, t, r, x, 2*maxT + size, &layeredMask);
+        return r >= 0;
+    };
     forAll(bnd, p)
     {
         if( size_t(p) >= regions.size() || regions[p].empty() ) continue;
@@ -165,14 +187,23 @@ void wallCheck
             farOf[p] = max(farOf[p], d);
             if( d > 0.05*size ) { ++nOff; ++offOf[p]; }
             else if( dOwn > 0.05*size ) ++nBridge;
-            if( feedRetreat && T > 0 && d > 0.15*T )
+            // (boundaryLayers/retreatClear: a face off the surface by a twentieth of its size and of the layers'
+            // thickness; else by 0.15 of the layers' thickness)
+            const bool lump = strict ? d > 0.05*size && d > tiny && d > 0.05*(T > 0 ? T : maxT) : d > 0.15*T;
+            // (on a patch without layers: noted at the nearest point of the layered wall, where the layers go)
+            point at = foot[worst];
+            if( feedRetreat && lump && (T > 0 || (strict && nearLayers(foot[worst], size, at))) )
             {
-                cutCellMesher::failedLayerSpots().push_back(cutCellMesher::layerRetreat{foot[worst], d, T});
+                cutCellMesher::failedLayerSpots().push_back(cutCellMesher::layerRetreat{at, d, T > 0 ? T : maxT});
                 ++nSpots;
+                farSpots = max(farSpots, d);
             }
         }
     }
     if( !nMeasured ) return;
+    // (for the retreat: a round of thinning that made this worse is taken back)
+    // (boundaryLayers/retreatClear: the faces handed to the retreat and their farthest point, which the rounds compare)
+    cutCellMesher::lastWallCheck() = std::pair<label, scalar>(nSpots, strict ? farSpots : farthest);
     Info<< "Wall check: of " << nMeasured << " boundary faces " << nOff
         << " have a point farther from the input surface than a twentieth of the face's own size";
     if( farPatch >= 0 )
@@ -188,7 +219,8 @@ void wallCheck
         Info<< "Wall check: " << nBridge << " more faces lie on the surface with every point, but reach from their own patch onto"
             << " another (across the junction of two walls, which the mesh does not follow sharply there)" << endl;
     if( nSpots )
-        Info<< "Wall check: " << nSpots << " faces stand off a wall with offset layers by more than 0.15 of the layers'"
+        Info<< "Wall check: " << nSpots << " faces stand off a wall with offset layers by more than "
+            << (strict ? "a twentieth of their size and of the layers'" : "0.15 of the layers'")
             << " thickness there (places for the layers to retreat from)" << endl;
 }
 }
@@ -273,6 +305,29 @@ bool cartesianMeshGenerator::cutCellFinalRepair()
             cutCellMesher::offsetLayers(meshDict_) && thickness.size()
          && cutSettings.lookupOrDefault<bool>("wallCheckRetreat", true)
         );
+    // Searches of the surface whose box held more octree leaves than a box
+    // search collects (meshOctreeCube::maxLeavesInBox): said once they
+    // happen, since a search that reads a list cut short can miss triangles.
+    // The nearest-triangle searches go down the tree there and miss none.
+    {
+        static label reported = 0;
+        const label nShort = meshOctree::boxSearchesCutShort();
+        if( nShort > reported )
+        {
+            reported = nShort;
+            const label nTree = meshOctree::boxSearchesByTree();
+            Info<< "Surface search: " << nShort << " searches of the surface so far held more than "
+                << label(meshOctreeCube::maxLeavesInBox) << " octree leaves in their box, where the list of leaves stops; "
+                << nTree << " of them, for the nearest triangle, went down the tree instead and missed none";
+            if( nShort > nTree )
+                Info<< "; " << nShort - nTree << " read the short list and may have missed triangles";
+            Info<< endl;
+            if( meshOctree::treeSearchesChecked() )
+                Info<< "Surface search: " << meshOctree::treeSearchesChecked() << " searches down the tree compared with every"
+                    << " triangle of the surface (CFMESH_NEAREST_CHECK): " << meshOctree::treeSearchesWrong()
+                    << " gave another distance" << endl;
+        }
+    }
     // the size of the grid cells at each place the layers could not be kept
     // (the retreat refines there where thinning gains nothing)
     if( haveSource )

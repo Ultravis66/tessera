@@ -261,12 +261,30 @@ static int generateMesh(Time& runTime)
             // Offset layers that could not be kept somewhere (a lump of wall as high as the
             // layers is left there): once more, with the layers thinned towards those places.
             const label nRetreat = cutCellMesher::nextLayerRetreat();
+            static label retreatRound = 0;
+            if( nRetreat && cutCellMesher::layerRetreatUndone() )
+            {
+                // The last round made the wall worse and was taken back (nextLayerRetreat says
+                // so in the log): the cells it refined go back with it, and the mesh is made
+                // once more as it was before that round.
+                // (boundaryLayers/retreatClear: or the best mesh of the rounds, with the refinement of
+                // the rounds it was made with)
+                const label keep = cutCellMesher::layerRetreatKeepRounds();
+                for( label r = keep >= 0 ? keep : retreatRound - 1; r < retreatRound; ++r )
+                {
+                    const word prefix("layerRetreat" + Foam::name(r) + "_");
+                    const wordList names(refinements.toc());
+                    forAll(names, i)
+                        if( names[i].size() > prefix.size() && names[i].substr(0, prefix.size()) == prefix )
+                            refinements.remove(names[i]);
+                }
+                continue;
+            }
             if( nRetreat )
             {
                 // Where thinning gains nothing (the layers are as thin as the cells allow at a
                 // sharp edge, or were thinned towards the place already), the cells are refined
                 // one level instead, as the quality loop does at a skewed face.
-                static label retreatRound = 0;
                 label nSpheres = 0;
                 const scalar gap = generator->surfaceGapSize();
                 for( const cutCellMesher::layerRetreat& s : cutCellMesher::layerRefineSpots() )
@@ -298,7 +316,7 @@ static int generateMesh(Time& runTime)
             if( cutCellMesher::layerRetreatLeft() )
                 Info<< "Offset layers: the layers could not be kept at " << cutCellMesher::layerRetreatLeft()
                     << " places of this mesh, and no round is left to thin them or refine the cells there (a lump of wall as"
-                    << " high as the layers stands at each; boundaryLayers/retreatFromFailedColumns allows up to 3 rounds)" << endl;
+                    << " high as the layers stands at each; boundaryLayers/retreatFromFailedColumns allows up to 12 rounds)" << endl;
         }
 
         // Only a newly recovered split needs this extra admission gate.

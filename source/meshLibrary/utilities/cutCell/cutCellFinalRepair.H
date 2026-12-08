@@ -335,7 +335,7 @@ bool cutCellMesher::finalRepairImpl
             << " (each leaves a lump of wall as high as the layers)" << endl;
         for( size_t i = 0; i < st.columnsAbsorbed.size(); ++i )
             failedLayerSpots().push_back(layerRetreat{st.columnsAbsorbed[i].first, st.columnsAbsorbed[i].second,
-                i < st.columnsAbsorbedFull.size() ? st.columnsAbsorbedFull[i] : scalar(0)});
+                i < st.columnsAbsorbedFull.size() ? st.columnsAbsorbedFull[i] : scalar(0), 0, 0, 2});
     }
 
     // ---- cells with one or two neighbours and no wall face. The directions

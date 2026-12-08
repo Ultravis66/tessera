@@ -121,15 +121,38 @@ void cutCellMesher::cutClipCells(const surfaceData& surface, const gridData& gri
         {
             // if the search did not land on the surface (the octree and the
             // surface disagree about a side), take the point of the edge
-            // closest to the surface instead (golden section on the distance)
+            // closest to the surface instead (golden section on the distance).
+            // A crossing found nearer an end than tMin is taken tMin from that
+            // end, as near it as allowed: the search below is for an edge whose
+            // crossing was not found, and it starts from the best of 17 points
+            // along the edge. (Begun on the whole edge it can end at the wrong
+            // end of it: where the layers end at a wall without layers, a cut
+            // point 9 mm off a far field, the crossing 4 mm from the far end of
+            // a grid edge of 45 mm; a corner of a bar's wall 3.4 mm inside the
+            // bar, the crossing 0.6 mm from the near end of one of 15 mm.)
+            const scalar edgeLen = mag(P[b] - P[a]);
+            const scalar dt = levelSet(P[a] + t*(P[b] - P[a]));
+            const bool landed = dt < GREAT && mag(dt) <= 1e-3*edgeLen;
             const point x = P[a] + min(max(t, tMin), 1 - tMin)*(P[b] - P[a]);
             const scalar dx = levelSet(x);
-            const scalar edgeLen = mag(P[b] - P[a]);
-            if( !(t > tMin && t < 1 - tMin) || dx >= GREAT || mag(dx) > 1e-3*edgeLen )
+            if( landed && !(t > tMin && t < 1 - tMin) ) ++nClamped;
+            else if( !(t > tMin && t < 1 - tMin) || dx >= GREAT || mag(dx) > 1e-3*edgeLen )
             {
                 ++nClamped;
                 auto dist = [&](const scalar s) { return mag(levelSet(P[a] + s*(P[b] - P[a]))); };
                 scalar lo = tMin, hi = 1 - tMin;
+                {
+                    // (the best of 17 points, then between its neighbours)
+                    const label nS = 16;
+                    label bestS = 0; scalar bestD = GREAT;
+                    for( label s = 0; s <= nS; ++s )
+                    {
+                        const scalar ds = dist(tMin + (1 - 2*tMin)*s/nS);
+                        if( ds < bestD ) { bestD = ds; bestS = s; }
+                    }
+                    lo = tMin + (1 - 2*tMin)*max(bestS - 1, label(0))/nS;
+                    hi = tMin + (1 - 2*tMin)*min(bestS + 1, nS)/nS;
+                }
                 const scalar g = 0.5*(std::sqrt(5.0) - 1);
                 scalar x1 = hi - g*(hi - lo), x2 = lo + g*(hi - lo);
                 scalar f1 = dist(x1), f2 = dist(x2);

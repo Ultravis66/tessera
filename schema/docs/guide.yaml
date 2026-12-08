@@ -186,7 +186,7 @@
   cons: Not yet tried on Rotor 37 or the propeller with cut cells.
   typical: On.
 "/cutCell exactFlatBoundaries":
-  use: Leave on. The flat boundaries (inlet, outlet, periodic side, symmetry plane, a side of a box) are cut by their own plane.
+  use: Leave on. The flat boundaries (inlet, outlet, periodic side, symmetry plane, a side of a box) are cut by their own plane. A closed body left sticking out through such a boundary, not trimmed against it (a part through an outlet, a model across its symmetry plane), is cut off at the plane.
   pros: Flat boundaries are flat to rounding and their edges with the walls are sharp; no tilted corner faces on the walls; periodic sides match; with offset layers the layer faces in a flat side keep that side's patch (pipe outlet 11.5 % short without, 0.3 % with).
   cons: None found on the ten layered test cases and Rotor 37. Turn it off to compare if a flat boundary looks wrong.
   typical: On.
@@ -718,11 +718,16 @@
   pros: No layer cells a thousandth of their neighbours.
   cons: The merged columns are polyhedral.
   typical: 0.1; 0 to switch off.
+"/boundaryLayers retreatClear":
+  use: Offset layers - leave on. Set no only to get the meshes of the earlier retreat back.
+  pros: No wall face stands off the surface through the layers by more than a fiftieth of their thickness where they failed, however they failed.
+  cons: More meshing rounds where the layers fail at many places, and the layers thinner than asked at more places (within about a cell of each).
+  typical: yes.
 "/boundaryLayers retreatFromFailedColumns":
-  use: Offset layers - leave at the default. Where the layers cannot be built (round a thin edge, at the rim of a wall without layers) the mesher thins them there and meshes once more instead of leaving a lump of wall.
-  pros: The wall of the mesh stays on the surface - no lumps as high as the layers at blade edges, tips and roots.
-  cons: One more meshing pass when such places are found, a second when one is still left after that (about twice the time on a propeller, three times on Rotor 37, where a quality pass followed). The layers are thinner than asked within about three layer thicknesses of each place.
-  typical: 2; 0 to switch off.
+  use: Offset layers - leave at the default. Where the layers cannot be built (round a thin edge, at the rim of a wall without layers) or the wall check finds the wall off the surface, the mesher thins them there and meshes once more instead of leaving a lump of wall; with retreatClear it goes on until nothing stands off.
+  pros: The wall of the mesh stays on the surface - no lumps as high as the layers at blade edges, tips, roots and where the layers run into a wall without them.
+  cons: One more meshing pass per round, made only while such a place is left (on 74 test meshes none on 30, one or two on 26, three to six on 18 - in all 1.5 times the meshing time of the earlier retreat). The layers are thinner than asked near each place.
+  typical: 6 (2 with retreatClear no); 0 to switch off.
 "/boundaryLayers minOuterCellFraction":
   use: Offset layers - leave at the default. It merges the slivers the cut leaves at the layers' outer edge into a neighbouring cell.
   pros: Far fewer cells a hundredth of their neighbours next to the layers, where a flow solution can blow up; fewer faces over 70 degrees on curved bodies.

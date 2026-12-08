@@ -165,6 +165,12 @@ bool cutCellMesher::surfaceData::insideOtherBody(const point& x, const label own
         if( c == own || !compBody[c] ) continue;
         if( x.x() < compMin[c].x() || x.y() < compMin[c].y() || x.z() < compMin[c].z()
          || x.x() > compMax[c].x() || x.y() > compMax[c].y() || x.z() > compMax[c].z() ) continue;
+        // (a body that sticks out through the enclosing piece has its tree)
+        if( nThroughBodies && !compWind[c].nodes.empty() )
+        {
+            if( pieceWinding(c, x) > 0.5 ) return true;
+            continue;
+        }
         scalar w = 0;
         for( const label t : compTris[c] )
         {
@@ -176,7 +182,169 @@ bool cutCellMesher::surfaceData::insideOtherBody(const point& x, const label own
         // (with normals facing out of the body the solid angle seen from inside is +4 pi)
         if( compOrient[c]*w >= 2*constant::mathematical::pi ) return true;
     }
+    // next to a body that sticks out through the piece that encloses the domain: past that piece
+    if( nThroughBodies && compEnclosure[own] >= 0 && pastEnclosure(x, compEnclosure[own]) ) return true;
     return false;
+}
+
+// ---- closed bodies that stick out through the closed piece of the
+// surface that encloses the domain (found in cutDistanceField.H). The
+// winding number of one closed piece: the solid angle its triangles fill
+// as seen from a point, over 4 pi; 1 inside the piece and 0 outside,
+// whichever way the triangles face. Far triangles are taken together: a
+// tree over the piece's triangles, and a group farther than four times its
+// radius counts as one dipole at its centre of area (as for the seam
+// points in cutDistanceField.H).
+void cutCellMesher::surfaceData::buildPieceWinding(const label c)
+{
+    pieceWindingTree& tree = compWind[c];
+    if( !tree.nodes.empty() || compTris[c].empty() ) return;
+    tree.order = compTris[c];
+    std::vector<label>& order = tree.order;
+    auto cen = [&](const label t) { return point((sp[surf[t][0]] + sp[surf[t][1]] + sp[surf[t][2]])/3.0); };
+    tree.nodes.reserve(order.size()/2 + 8);
+    std::function<label(label, label)> build = [&](const label first, const label last) -> label
+    {
+        const label id = label(tree.nodes.size());
+        tree.nodes.push_back(pieceWindingTree::node());
+        point lo(GREAT, GREAT, GREAT), hi(-GREAT, -GREAT, -GREAT), c0(vector::zero);
+        vector dipole(vector::zero);
+        scalar areaSum = 0;
+        for( label i = first; i < last; ++i )
+        {
+            const label t = order[i];
+            const vector av = (0.5*triFlip[t])*((sp[surf[t][1]] - sp[surf[t][0]]) ^ (sp[surf[t][2]] - sp[surf[t][0]]));
+            const point ct = cen(t);
+            const scalar ar = mag(av);
+            c0 += ar*ct; areaSum += ar; dipole += av;
+            lo = min(lo, ct); hi = max(hi, ct);
+        }
+        c0 = areaSum > VSMALL ? point(c0/areaSum) : point(0.5*(lo + hi));
+        scalar r2 = 0;
+        for( label i = first; i < last; ++i )
+            for( label k = 0; k < 3; ++k ) r2 = max(r2, magSqr(sp[surf[order[i]][k]] - c0));
+        label left = -1, right = -1;
+        if( last - first > 8 )
+        {
+            const vector ext = hi - lo;
+            const direction ax = (ext.x() >= ext.y() && ext.x() >= ext.z()) ? 0 : (ext.y() >= ext.z() ? 1 : 2);
+            const label mid = (first + last)/2;
+            std::nth_element(order.begin() + first, order.begin() + mid, order.begin() + last,
+                [&](const label s, const label t) { return cen(s)[ax] < cen(t)[ax]; });
+            left = build(first, mid);
+            right = build(mid, last);
+        }
+        pieceWindingTree::node& nd = tree.nodes[id];
+        nd.c = c0; nd.r2 = r2; nd.dipole = dipole; nd.first = first; nd.last = last; nd.left = left; nd.right = right;
+        return id;
+    };
+    build(0, label(order.size()));
+}
+
+scalar cutCellMesher::surfaceData::pieceWinding(const label c, const point& x) const
+{
+    const pieceWindingTree& tree = compWind[c];
+    if( tree.nodes.empty() ) return 0;
+    scalar w = 0;
+    label stack[128];
+    label n = 0;
+    stack[n++] = 0;
+    while( n )
+    {
+        const pieceWindingTree::node& nd = tree.nodes[stack[--n]];
+        const vector d = nd.c - x;
+        const scalar d2 = magSqr(d);
+        if( d2 > 16*nd.r2 ) { w += (nd.dipole & d)/(d2*std::sqrt(d2)); continue; }
+        if( nd.left < 0 || n > 124 )
+        {
+            for( label i = nd.first; i < nd.last; ++i )
+            {
+                const label t = tree.order[i];
+                const vector a = sp[surf[t][0]] - x, b = sp[surf[t][1]] - x, cc = sp[surf[t][2]] - x;
+                const scalar la = mag(a), lb = mag(b), lc = mag(cc);
+                const scalar den = la*lb*lc + (a & b)*lc + (b & cc)*la + (cc & a)*lb;
+                w += triFlip[t]*2*std::atan2(a & (b ^ cc), den);
+            }
+            continue;
+        }
+        stack[n++] = nd.left;
+        stack[n++] = nd.right;
+    }
+    return mag(w)/(4*constant::mathematical::pi);
+}
+
+// Past a flat boundary that is cut by its plane, and on it, the plane does
+// the cutting and the surfaces continue through it: nothing there counts
+// as past the enclosing piece.
+bool cutCellMesher::surfaceData::pastEnclosure(const point& x, const label e) const
+{
+    for( label r = 0; r < label(clipRegion.size()); ++r )
+        if( clipRegion[r] && ((x - flatPoint[r]) & clipNormal[r]) <= clipTol ) return false;
+    return pieceWinding(e, x) < 0.5;
+}
+
+bool cutCellMesher::surfaceData::insideThroughBody(const point& x) const
+{
+    for( label c = 0; c < nComp; ++c )
+    {
+        if( compEnclosure[c] < 0 ) continue;
+        if( x.x() < compMin[c].x() || x.y() < compMin[c].y() || x.z() < compMin[c].z()
+         || x.x() > compMax[c].x() || x.y() > compMax[c].y() || x.z() > compMax[c].z() ) continue;
+        if( pieceWinding(c, x) > 0.5 ) return true;
+    }
+    return false;
+}
+
+// The patches of a closed body that sticks out through the enclosing piece
+// which have nothing inside the domain (the far end of a bar through the
+// boundary, as a patch of its own): every triangle of the patch belongs to
+// such a body and lies wholly past one flat boundary that is cut by its
+// plane, or past the enclosing piece with its three corners and its centre.
+// Such a patch gets no faces, and a wall among them is no wall the mesh has
+// lost: the body is in the mesh (cartesianMeshGenerator::
+// missingRequiredCutWall refused the bar otherwise, and release 2.0.0 gave
+// the patch faces of a shell it meshed round the bar's far part, outside the
+// domain). A body that lies past
+// the boundary as a whole is no such body, and its walls are still missed.
+void cutCellMesher::surfaceData::findRegionsPastBoundary()
+{
+    const label nRegions = surf.patches().size();
+    pastRegion = boolList(nRegions, false);
+    if( !nThroughBodies ) return;
+    boolList has(nRegions, false), reaches(nRegions, false);
+    forAll(surf, t)
+    {
+        const label r = surf[t].region();
+        if( r < 0 || r >= nRegions || reaches[r] ) continue;
+        const point a = sp[surf[t][0]], b = sp[surf[t][1]], c = sp[surf[t][2]];
+        if( mag((b - a) ^ (c - a)) <= VSMALL ) continue;
+        has[r] = true;
+        const label piece = triComp[t];
+        const label e = piece >= 0 ? compEnclosure[piece] : -1;
+        bool past = false;
+        if( e >= 0 )
+        {
+            for( label q = 0; q < label(clipRegion.size()) && !past; ++q )
+                if( clipRegion[q]
+                 && ((a - flatPoint[q]) & clipNormal[q]) < -clipTol
+                 && ((b - flatPoint[q]) & clipNormal[q]) < -clipTol
+                 && ((c - flatPoint[q]) & clipNormal[q]) < -clipTol ) past = true;
+            if( !past && !compWind[e].nodes.empty() )
+                past = pieceWinding(e, a) < 0.5 && pieceWinding(e, b) < 0.5 && pieceWinding(e, c) < 0.5
+                    && pieceWinding(e, point((a + b + c)/3.0)) < 0.5;
+        }
+        if( !past ) reaches[r] = true;
+    }
+    label nPast = 0;
+    for( label r = 0; r < nRegions; ++r )
+        if( has[r] && !reaches[r] ) { pastRegion[r] = true; ++nPast; }
+    if( nPast )
+    {
+        Info<< "Cut cells: " << nPast << " patches of closed bodies that stick out through the boundary of the domain lie"
+            << " wholly past it and get no faces:";
+        for( label r = 0; r < nRegions; ++r ) if( pastRegion[r] ) Info<< ' ' << surf.patches()[r].name();
+        Info<< endl;
+    }
 }
 
 // signed distance by the surface alone (sign: +1 along the pseudo-normal);
@@ -349,7 +517,9 @@ scalar cutCellMesher::surfaceData::limitedThickness(const point& x, const point&
 
 // Where the last mesh could not keep its layers they are a tenth as thick,
 // out to the height they had there, and grow from that by knifeEdgeSlope
-// times the distance beyond it.
+// times the distance beyond it. Where they failed again although they were
+// thinned there (boundaryLayers/retreatClear) they are taken away: none
+// within the place's radius (rtClear), growing by knifeEdgeSlope beyond.
 scalar cutCellMesher::surfaceData::retreatLimit(const point& foot, const scalar T, const scalar T0) const
 {
     const vector g = (foot - rtOrigin)/rtCell;
@@ -357,7 +527,15 @@ scalar cutCellMesher::surfaceData::retreatLimit(const point& foot, const scalar 
     if( it == rtGrid.end() ) return T;
     scalar best = T;
     for( const label e : it->second )
-        best = min(best, max(max(0.1*T0, rtKeep[e]), layerEdgeSlope_*max(scalar(0), mag(foot - rtAt[e]) - rtDepth[e])));
+    {
+        // (boundaryLayers/retreatClear: a fiftieth within rtClear of the place. Not none: without layers the cut
+        // meets the wall itself, and along a junction with a wall without layers and at sharp edges the cut
+        // alone stands off the surface by up to a cell, where the layers' columns stand on it)
+        if( rtClear[e] > 0 )
+            best = min(best, max(0.02*T0, layerEdgeSlope_*max(scalar(0), mag(foot - rtAt[e]) - rtClear[e])));
+        else
+            best = min(best, max(max(0.1*T0, rtKeep[e]), layerEdgeSlope_*max(scalar(0), mag(foot - rtAt[e]) - rtDepth[e])));
+    }
     return best;
 }
 
@@ -385,7 +563,8 @@ scalar cutCellMesher::surfaceData::rimLimit(const point& foot, const scalar T, c
 
 bool cutCellMesher::surfaceData::thinnedOut(const point& foot, const label pl) const
 {
-    return rmCell > 0 && layerRimClear_ > 0 && rimLimit(foot, thick[pl], thick[pl]) <= noLayers(pl);
+    return (rmCell > 0 && layerRimClear_ > 0 && rimLimit(foot, thick[pl], thick[pl]) <= noLayers(pl))
+        || (rtCell > 0 && retreatLimit(foot, thick[pl], thick[pl]) <= noLayers(pl));
 }
 
 // distance to the nearest layered wall minus its layer thickness there,
@@ -593,6 +772,9 @@ void cutCellMesher::cutSurfaceData(surfaceData& surface, gridData& grid)
     auto& seamEdge = surface.seamEdge;      // edges where the distance field's surface stops at such a boundary
     auto& seamVertex = surface.seamVertex; seamVertex.assign(sp.size(), 0);
     surface.compOrient.assign(nComp, 1);
+    surface.compEnclosure.assign(nComp, -1);
+    surface.compWind.clear();
+    surface.nThroughBodies = 0;
     auto& fn = surface.fn; fn.resize(nTri);
     surface.vn.assign(sp.size(), vector::zero);
     surface.buildNormals();
@@ -695,8 +877,200 @@ void cutCellMesher::cutSurfaceData(surfaceData& surface, gridData& grid)
         surfSize = mag(hi - lo);
     }
     surface.clipTol = 1e-8*surfSize;
+    label nBodiesThrough = 0, nFarEnds = 0;
     if( exactFlatBoundaries_ )
     {
+        // A flat boundary with closed bodies sticking out through it: a body across a symmetry
+        // plane, a wheel through the ground, a part through an outlet, the surfaces left as
+        // they are, not trimmed against each other. The surface then lies on both sides of the
+        // plane, and the patch used to go into the distance field like a wall. There the side
+        // of a grid point goes by its nearest triangle, and that is wrong on both sides of the
+        // plane: inside the body, a point nearer to the boundary than to the body's surface
+        // takes the boundary's side and counts as flow, and past the boundary a point nearer to
+        // the body takes the body's. (A sphere through the outlet of a box, cut cells without
+        // layers: a pocket of cells inside the sphere and a shell round its part past the
+        // outlet, 0.5 % too much volume and three times the body's area, on a mesh that passes
+        // the mesh check. With layers the result hung on the layers closing the ring where the
+        // two surfaces cross.) Cut by its plane, the boundary takes no part in the distance
+        // field: the body alone decides the sides, on both sides of the plane, and the plane
+        // cuts off what lies past it.
+        // Only where it is plain that the patch belongs to the enclosure and the others are
+        // bodies in it: the patch lies in one closed piece of the surface, all of it on one
+        // side of the plane; every other piece that reaches past the plane is closed and
+        // reaches back to the domain's side; part of each such body's surface lies inside the
+        // enclosure; and the enclosure holds at least twice the share of the body's surface
+        // that the body holds of the enclosure's. (The last tells the two apart where
+        // both are closed and cross each other. A body over an edge or a corner of the domain
+        // has a strip of two or three boundaries inside it, a small share of the enclosure,
+        // and a quarter or more of its own surface inside the domain. A flat face of a body
+        // that sticks out of a closed domain is the other way round: most of that body lies
+        // inside the domain's piece, and next to nothing of the domain inside the body. A
+        // second enclosure past the plane does not reach back.) The solid angle a closed
+        // piece fills as seen from a point is 4 pi inside it and nothing outside, whichever
+        // way its triangles face.
+        // Such a body is oriented by its own volume, its triangles facing out of it
+        // (cutDistanceField.H), not by the octree's inside and outside: the octree takes the
+        // inside of a body that crosses the boundary for flow (the body's inside and the space
+        // past the boundary share cubes where the two surfaces cross), and the votes of the
+        // grid points inside the body then stand against those outside it (a sphere through
+        // one boundary: 1036 votes to 605, the right way; over an edge between two: 2228 to
+        // 2322, the wrong way, and the mesh had its walls 0.5 m from the sphere).
+        auto solidAngle = [&](const label c, const point& x) -> scalar
+        {
+            scalar w = 0;
+            for( label t = 0; t < nTri; ++t )
+            {
+                if( triComp[t] != c ) continue;
+                const vector a = sp[surf[t][0]] - x, b = sp[surf[t][1]] - x, d = sp[surf[t][2]] - x;
+                const scalar la = mag(a), lb = mag(b), ld = mag(d);
+                const scalar den = la*lb*ld + (a & b)*ld + (b & d)*la + (d & a)*lb;
+                w += triFlip[t]*2*std::atan2(a & (b ^ d), den);
+            }
+            return mag(w);
+        };
+        const scalar pi2 = 2*constant::mathematical::pi;
+        // the share of piece a's area that lies inside the closed piece b (within b's bounds bMin, bMax)
+        auto shareInside = [&](const label a, const label b, const point& bMin, const point& bMax) -> scalar
+        {
+            std::vector<label> tris;
+            for( label t = 0; t < nTri; ++t ) if( triComp[t] == a ) tris.push_back(t);
+            const label stride = max(label(1), label(tris.size()/400));
+            scalar in = 0, all = 0;
+            for( label i = 0; i < label(tris.size()); i += stride )
+            {
+                const labelledTri& tr = surf[tris[i]];
+                const scalar ar = mag((sp[tr[1]] - sp[tr[0]]) ^ (sp[tr[2]] - sp[tr[0]]));
+                const point x = (sp[tr[0]] + sp[tr[1]] + sp[tr[2]])/3.0;
+                all += ar;
+                if( x.x() < bMin.x() || x.y() < bMin.y() || x.z() < bMin.z()
+                 || x.x() > bMax.x() || x.y() > bMax.y() || x.z() > bMax.z() ) continue;
+                if( solidAngle(b, x) >= pi2 ) in += ar;
+            }
+            return all > VSMALL ? in/all : scalar(0);
+        };
+        auto& compEnclosure = surface.compEnclosure;       // (per body found here: its enclosing piece)
+        std::unordered_map<unsigned long long, std::pair<scalar, scalar>> shares;  // (enclosure, body): the two shares
+        auto bodiesThrough = [&](const label r, const scalar tol, vector& normalIn) -> bool
+        {
+            label own = -1;
+            for( label t = 0; t < nTri; ++t )
+            {
+                if( surf[t].region() != r ) continue;
+                if( own >= 0 && triComp[t] != own ) return false;
+                own = triComp[t];
+            }
+            if( own < 0 || !compClosed[own] ) return false;
+            std::vector<scalar> lo(nComp, GREAT), hi(nComp, -GREAT);
+            for( label t = 0; t < nTri; ++t )
+                for( label k = 0; k < 3; ++k )
+                {
+                    const scalar d = (sp[surf[t][k]] - flatPoint[r]) & flatNormal[r];
+                    lo[triComp[t]] = min(lo[triComp[t]], d);
+                    hi[triComp[t]] = max(hi[triComp[t]], d);
+                }
+            scalar side;
+            if( lo[own] >= -tol ) side = 1;
+            else if( hi[own] <= tol ) side = -1;
+            else return false;
+            std::vector<label> found;
+            label nThrough = 0;
+            for( label c = 0; c < nComp; ++c )
+            {
+                if( c == own ) continue;
+                // (how far it reaches past the plane, and back to the domain's side)
+                const scalar past = side > 0 ? -lo[c] : hi[c];
+                const scalar back = side > 0 ? hi[c] : -lo[c];
+                if( past <= tol ) continue;
+                if( !compClosed[c] || back <= tol ) return false;
+                // the share of the body's surface inside the enclosure, and of the
+                // enclosure's inside the body (by the centres of up to 400 triangles
+                // of each, weighted by area; the same for every boundary of the pair)
+                const unsigned long long key = (static_cast<unsigned long long>(own) << 32) | static_cast<unsigned long long>(c);
+                auto it = shares.find(key);
+                if( it == shares.end() )
+                {
+                    point cMin(GREAT, GREAT, GREAT), cMax(-GREAT, -GREAT, -GREAT);
+                    for( label t = 0; t < nTri; ++t )
+                        if( triComp[t] == c )
+                            for( label k = 0; k < 3; ++k ) { cMin = min(cMin, sp[surf[t][k]]); cMax = max(cMax, sp[surf[t][k]]); }
+                    const scalar shareC = shareInside(c, own, point(-GREAT, -GREAT, -GREAT), point(GREAT, GREAT, GREAT));
+                    const scalar shareOwn = shareInside(own, c, cMin, cMax);
+                    it = shares.emplace(key, std::make_pair(shareC, shareOwn)).first;
+                }
+                // (part of the body lies inside the enclosure, on the domain's side)
+                if( it->second.first <= 0 || it->second.second > 0.5*it->second.first ) return false;
+                found.push_back(c);
+                ++nThrough;
+            }
+            if( !nThrough ) return false;
+            normalIn = side*flatNormal[r];
+            for( const label c : found ) compEnclosure[c] = own;
+            return true;
+        };
+        // The far end of a body that sticks out through the enclosing piece (the flat end of a
+        // bar through a curved wall, a patch of its own): the whole surface lies on one side of
+        // it, but it bounds nothing, and cut by its plane it kept the body from being found
+        // (cutDistanceField.H takes a piece with such a boundary for the enclosing one). A bar
+        // through a spherical boundary, its far end a patch of its own, cut cells without
+        // layers: 1 557 boundary faces off the surface, the farthest 0.45 from it, and 6.5 % of
+        // the volume gone, on a mesh that passes the mesh check; release 2.0.0 the same. So not
+        // a patch of a closed piece that sticks out through another closed piece (by the
+        // shares above, that piece the enclosure), with the patch itself past that piece.
+        std::vector<point> pieceMin(nComp, point(GREAT, GREAT, GREAT)), pieceMax(nComp, point(-GREAT, -GREAT, -GREAT));
+        for( label t = 0; t < nTri; ++t )
+            for( label k = 0; k < 3; ++k )
+            {
+                pieceMin[triComp[t]] = min(pieceMin[triComp[t]], sp[surf[t][k]]);
+                pieceMax[triComp[t]] = max(pieceMax[triComp[t]], sp[surf[t][k]]);
+            }
+        auto farEndOfBody = [&](const label r) -> bool
+        {
+            label own = -1;
+            std::vector<label> mine;
+            for( label t = 0; t < nTri; ++t )
+            {
+                if( surf[t].region() != r ) continue;
+                if( own >= 0 && triComp[t] != own ) return false;
+                own = triComp[t];
+                mine.push_back(t);
+            }
+            if( own < 0 || !compClosed[own] ) return false;
+            const point& oMin = pieceMin[own];
+            const point& oMax = pieceMax[own];
+            for( label c = 0; c < nComp; ++c )
+            {
+                if( c == own || !compClosed[c] ) continue;
+                const point& cMin = pieceMin[c];
+                const point& cMax = pieceMax[c];
+                // (apart; or the other piece within the bounds of this one: a body in its enclosure)
+                if( cMin.x() > oMax.x() || cMax.x() < oMin.x() || cMin.y() > oMax.y() || cMax.y() < oMin.y()
+                 || cMin.z() > oMax.z() || cMax.z() < oMin.z() ) continue;
+                if( cMin.x() >= oMin.x() && cMax.x() <= oMax.x() && cMin.y() >= oMin.y() && cMax.y() <= oMax.y()
+                 && cMin.z() >= oMin.z() && cMax.z() <= oMax.z() ) continue;
+                // the patch itself past that piece (by the centres of up to 64 of its triangles)
+                bool inside = false;
+                const label stride = max(label(1), label(mine.size()/64));
+                for( label i = 0; i < label(mine.size()) && !inside; i += stride )
+                {
+                    const labelledTri& tr = surf[mine[i]];
+                    const point x = (sp[tr[0]] + sp[tr[1]] + sp[tr[2]])/3.0;
+                    if( x.x() < cMin.x() || x.y() < cMin.y() || x.z() < cMin.z()
+                     || x.x() > cMax.x() || x.y() > cMax.y() || x.z() > cMax.z() ) continue;
+                    inside = solidAngle(c, x) >= pi2;
+                }
+                if( inside ) continue;
+                const unsigned long long key = (static_cast<unsigned long long>(c) << 32) | static_cast<unsigned long long>(own);
+                auto it = shares.find(key);
+                if( it == shares.end() )
+                {
+                    const scalar shareBody = shareInside(own, c, cMin, cMax);
+                    const scalar shareEncl = shareBody > 0 ? shareInside(c, own, oMin, oMax) : scalar(0);
+                    it = shares.emplace(key, std::make_pair(shareBody, shareEncl)).first;
+                }
+                if( it->second.first > 0 && it->second.second <= 0.5*it->second.first ) return true;
+            }
+            return false;
+        };
         for( label r = 0; r < nSurfPatches && nClipPlanes < 32; ++r )
         {
             if( !flatRegion[r] || (offsetLayers && layeredRegion[r]) ) continue;
@@ -723,8 +1097,12 @@ void cutCellMesher::cutSurfaceData(surfaceData& surface, gridData& grid)
                     hi = max(hi, d);
                 }
             const scalar tol = max(10*flatResidual[r], 1e-6*surfSize);
-            if( lo >= -tol ) clipNormal[r] = flatNormal[r];
-            else if( hi <= tol ) clipNormal[r] = -flatNormal[r];
+            if( lo >= -tol || hi <= tol )
+            {
+                if( farEndOfBody(r) ) { ++nFarEnds; continue; }
+                clipNormal[r] = lo >= -tol ? flatNormal[r] : vector(-flatNormal[r]);
+            }
+            else if( bodiesThrough(r, tol, clipNormal[r]) ) ++nBodiesThrough;
             else continue;                  // the surface lies on both sides: an ordinary patch
             clipRegion[r] = 1;
             cutRegion[r] = false;
@@ -806,9 +1184,15 @@ void cutCellMesher::cutSurfaceData(surfaceData& surface, gridData& grid)
             surface.buildNormals();
         }
         Info<< "Cut cells: " << nClipPlanes << " flat boundaries are cut exactly by their plane";
+        if( nBodiesThrough )
+            Info<< " (" << nBodiesThrough << " of them with closed bodies sticking out through them, left untrimmed in the"
+                << " surface: what lies past the boundary is cut away)";
         if( !surface.seamWedges.empty() )
             Info<< "; " << label(surface.seamWedges.size()) << " sharp edges of the other patches end on one"
                 << " (their two walls are continued past it, each in its own plane)";
+        if( nFarEnds )
+            Info<< "; " << nFarEnds << " more flat patches have the whole surface on one side and are not cut by their plane:"
+                << " each is the far end of a closed body that sticks out through the enclosing piece";
         Info<< endl;
     }
 

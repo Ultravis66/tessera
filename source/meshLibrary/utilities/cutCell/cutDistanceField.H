@@ -42,6 +42,7 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
     auto& compOrient = surface.compOrient; auto& hiddenActive = surface.hiddenActive;
     auto& maybeHidden = surface.maybeHidden; auto& compBody = surface.compBody;
     auto& compTris = surface.compTris; auto& compMin = surface.compMin; auto& compMax = surface.compMax;
+    auto& compEnclosure = surface.compEnclosure;
     auto& maxThick = surface.maxThick; auto& keepClear = surface.keepClear;
     auto& hasKeepClear = surface.hasKeepClear; auto& keA = surface.keA; auto& keB = surface.keB;
     auto& keN1 = surface.keN1; auto& keN2 = surface.keN2; auto& keOut = surface.keOut;
@@ -122,16 +123,190 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
         Info<< "Cut cells: WARNING: " << nNoVote << " surface pieces lie near no grid point"
             << " whose side is known; they keep the orientation of the surface file" << endl;
     for( label tI = 0; tI < nTri; ++tI ) if( triFlip[tI] < 0 ) ++nTriFlipped;
-    label agree = 0, disagree = 0, nFlipped = 0;
+    // the triangles and bounds of each piece, whether it has a boundary cut
+    // by its plane, and its volume as the file has its triangles (six times
+    // it; about the first point of the surface, so far coordinates cost no digits)
+    compTris.assign(nComp, std::vector<label>());
+    compMin.assign(nComp, point(GREAT, GREAT, GREAT));
+    compMax.assign(nComp, point(-GREAT, -GREAT, -GREAT));
+    std::vector<char> hasClip(nComp, 0);
+    std::vector<scalar> volFile(nComp, 0);
+    for( label t = 0; t < nTri; ++t )
+    {
+        const label c = triComp[t];
+        compTris[c].push_back(t);
+        const point& a = sp[surf[t][0]];
+        const point& b = sp[surf[t][1]];
+        const point& d = sp[surf[t][2]];
+        compMin[c] = min(compMin[c], min(a, min(b, d)));
+        compMax[c] = max(compMax[c], max(a, max(b, d)));
+        if( clipTri[t] ) hasClip[c] = 1;
+        volFile[c] += triFlip[t]*((a - sp[0]) & ((b - sp[0]) ^ (d - sp[0])));
+    }
+    // ---- closed bodies that stick out through the closed piece of the
+    // surface that encloses the domain: a part through a curved wall, a
+    // wheel through a ground that has layers, the surfaces left as they
+    // are, not trimmed against each other. (Through a flat boundary that is
+    // cut by its plane, the plane does the cutting, and cutSurfaceData.H
+    // has found such bodies already.) The side of a grid point goes by its
+    // nearest triangle, and that is wrong on both sides of the enclosing
+    // piece: past it, a point next to the body's surface is called "in the
+    // flow" by the body, and inside the body a point next to the enclosing
+    // piece is called "in the flow" by that piece. The octree is no help:
+    // it takes the inside of such a body for flow, and the votes below then
+    // turn the body the wrong way as often as not (cutSurfaceData.H). (A
+    // sphere of radius 0.3 through a spherical boundary of radius 1, cut
+    // cells without layers: the sphere turned inside out, 1.7 % too much
+    // volume and 834 boundary faces off the surface, the farthest 0.117
+    // from it, on a mesh that passes the mesh check; with layers on the
+    // sphere the mesh check failed, skewness 4.40.)
+    // So such a body is oriented by its own volume, its triangles facing
+    // out of it. A point next to its surface that lies past the enclosing
+    // piece is not in the flow, nor is a point next to the enclosing piece
+    // that lies inside the body (insideOtherBody, by the winding number of
+    // the one piece: 1 inside it, 0 outside). The domain is what lies
+    // inside the enclosing piece and outside every body.
+    // Which pieces: the enclosing piece is closed, and has a boundary cut
+    // by its plane or faces inwards by the votes. The body is another
+    // closed piece with part of its surface inside the enclosing piece and
+    // part outside it (by the centres of its triangles), and the enclosing
+    // piece holds at least twice the share of the body's surface that the
+    // body holds of its (as in cutSurfaceData.H: the two cross each other,
+    // and that tells which is which). A piece found to be a body encloses
+    // nothing: the votes turn a body through the boundary inwards as often
+    // as not, and a second body that overlaps it would pass for a body
+    // through it.
+    label nThroughHere = 0, nSetAside = 0;
+    {
+        surface.compWind.clear();
+        surface.compWind.resize(nComp);
+        std::vector<label> closedPieces;
+        for( label c = 0; c < nComp; ++c ) if( compClosed[c] ) closedPieces.push_back(c);
+        std::vector<scalar> areaC(nComp, 0);
+        for( label t = 0; t < nTri; ++t )
+            areaC[triComp[t]] += mag((sp[surf[t][1]] - sp[surf[t][0]]) ^ (sp[surf[t][2]] - sp[surf[t][0]]));
+        auto apart = [&](const label a, const label b)
+        {
+            return compMin[a].x() > compMax[b].x() || compMax[a].x() < compMin[b].x()
+                || compMin[a].y() > compMax[b].y() || compMax[a].y() < compMin[b].y()
+                || compMin[a].z() > compMax[b].z() || compMax[a].z() < compMin[b].z();
+        };
+        // the area of piece a (twice it, as areaC) whose triangles have their centre inside the
+        // closed piece b, and outside it. A centre on b's surface counts as neither: asked are the
+        // two points a hundred-thousandth of the surface's size off the triangle on either side,
+        // and they must agree. (A block standing on the floor of a box, its foot in the floor: seen
+        // from a point in the plane of a triangle the solid angle of that triangle is plus or minus
+        // 2 pi by the sign of a zero, the winding number came out 0 for some of the foot's triangles
+        // and 1 for others, and the block passed for a body through the floor.)
+        const scalar onSurface = 1e-5*surface.surfSize;
+        std::vector<signed char> where;
+        auto areasInOut = [&](const label a, const label b, scalar& in, scalar& out)
+        {
+            surface.buildPieceWinding(b);
+            const std::vector<label>& T = compTris[a];
+            const label n = label(T.size());
+            where.assign(n, 0);
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 256)
+            # endif
+            for( label i = 0; i < n; ++i )
+            {
+                const labelledTri& tr = surf[T[i]];
+                vector nrm = (sp[tr[1]] - sp[tr[0]]) ^ (sp[tr[2]] - sp[tr[0]]);
+                const scalar ln = mag(nrm);
+                if( ln < VSMALL ) continue;
+                nrm *= onSurface/ln;
+                label nIn = 0, nOut = 0;
+                for( label k = 0; k < 2; ++k )
+                {
+                    const point x = (sp[tr[0]] + sp[tr[1]] + sp[tr[2]])/3.0 + (k ? nrm : vector(-nrm));
+                    scalar w = 0;
+                    if( !(x.x() < compMin[b].x() || x.y() < compMin[b].y() || x.z() < compMin[b].z()
+                       || x.x() > compMax[b].x() || x.y() > compMax[b].y() || x.z() > compMax[b].z()) )
+                        w = surface.pieceWinding(b, x);
+                    if( w > 0.75 ) ++nIn; else if( w < 0.25 ) ++nOut;
+                }
+                where[i] = nIn == 2 ? 1 : (nOut == 2 ? -1 : 0);
+            }
+            // (summed in the order of the triangles: the same with any number of threads)
+            in = 0;
+            out = 0;
+            for( label i = 0; i < n; ++i )
+            {
+                if( !where[i] ) continue;
+                const labelledTri& tr = surf[T[i]];
+                (where[i] > 0 ? in : out) += mag((sp[tr[1]] - sp[tr[0]]) ^ (sp[tr[2]] - sp[tr[0]]));
+            }
+        };
+        auto turnedByVotes = [&](const label c) -> scalar
+        {
+            if( agreeC[c] + disagreeC[c] == 0 ) return 0;
+            return (disagreeC[c] > agreeC[c] ? -1 : 1)*volFile[c];          // > 0: facing out of itself
+        };
+        std::vector<std::pair<label, label>> pairs;         // (enclosing piece, body)
+        if( closedPieces.size() > 1 )
+            for( const label e : closedPieces )
+            {
+                if( compEnclosure[e] >= 0 || !(hasClip[e] || turnedByVotes(e) < 0) ) continue;
+                for( const label c : closedPieces )
+                {
+                    if( c == e || hasClip[c] || compEnclosure[c] >= 0 || apart(c, e) ) continue;
+                    scalar inC, outC;
+                    areasInOut(c, e, inC, outC);
+                    if( inC <= 0 || outC <= 0 ) continue;
+                    scalar inE, outE;
+                    areasInOut(e, c, inE, outE);
+                    if( inE*areaC[c] > 0.5*inC*areaC[e] ) continue;
+                    pairs.push_back({e, c});
+                }
+            }
+        std::vector<char> isBody(nComp, 0);
+        for( const auto& pr : pairs ) isBody[pr.second] = 1;
+        for( const auto& pr : pairs )
+        {
+            if( isBody[pr.first] ) { ++nSetAside; continue; }
+            if( compEnclosure[pr.second] < 0 ) { compEnclosure[pr.second] = pr.first; ++nThroughHere; }
+        }
+        // the trees of these bodies and of their enclosing pieces stay (insideOtherBody)
+        std::vector<char> keep(nComp, 0);
+        for( label c = 0; c < nComp; ++c )
+            if( compEnclosure[c] >= 0 ) { keep[c] = 1; keep[compEnclosure[c]] = 1; ++surface.nThroughBodies; }
+        for( label c = 0; c < nComp; ++c )
+        {
+            if( keep[c] ) surface.buildPieceWinding(c);
+            else if( !surface.compWind[c].nodes.empty() ) surface.compWind[c] = surfaceData::pieceWindingTree();
+        }
+        if( surface.nThroughBodies )
+            Info<< "Cut cells: " << surface.nThroughBodies << " closed bodies stick out through the closed piece of the surface"
+                << " that encloses the domain (" << (surface.nThroughBodies - nThroughHere) << " of them through flat boundaries"
+                << " that are cut by their plane); the part of such a body past the enclosing piece takes no part in the"
+                << " mesh, nor does the enclosing piece's part inside the body" << endl;
+        if( nSetAside )
+            Info<< "Cut cells: " << nSetAside << " more pairs of closed pieces cross with one sticking out of the other, the"
+                << " other being such a body itself: it encloses nothing, and the two are bodies that overlap" << endl;
+    }
+    label agree = 0, disagree = 0, nFlipped = 0, nByVolume = 0;
     for( label c = 0; c < nComp; ++c )
     {
+        // a closed body that sticks out through the enclosing piece: by its own volume, its triangles
+        // facing out of it (the octree takes the inside of such a body for flow)
+        if( compEnclosure[c] >= 0 )
+        {
+            ++nByVolume;
+            if( volFile[c] < 0 ) { compOrient[c] = -1; ++nFlipped; }
+            continue;
+        }
         agree += max(agreeC[c], disagreeC[c]);
         disagree += min(agreeC[c], disagreeC[c]);
         if( disagreeC[c] > agreeC[c] ) { compOrient[c] = -1; ++nFlipped; }
     }
     Info<< "Cut cells: surface in " << nComp << " consistently oriented pieces ("
         << nTriFlipped << " triangles turned to match their neighbours); "
-        << nFlipped << " pieces turned to face the domain" << endl;
+        << nFlipped << " pieces turned to face the domain";
+    if( nByVolume )
+        Info<< " (" << nByVolume << " closed bodies that stick out through the boundary of the domain face out of"
+            << " themselves, whatever the octree says of their inside)";
+    Info<< endl;
     if( nFlipped )
     {
         // the nearest points stay; only the sign follows the new normals
@@ -154,19 +329,13 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
     // points next to such triangles that are inside one
     {
         compBody.assign(nComp, 0);
-        compTris.assign(nComp, std::vector<label>());
-        compMin.assign(nComp, point(GREAT, GREAT, GREAT));
-        compMax.assign(nComp, point(-GREAT, -GREAT, -GREAT));
         std::vector<scalar> vol(nComp, 0);
         for( label t = 0; t < nTri; ++t )
         {
             const label c = triComp[t];
-            compTris[c].push_back(t);
             const point& a = sp[surf[t][0]];
             const point& b = sp[surf[t][1]];
             const point& d = sp[surf[t][2]];
-            compMin[c] = min(compMin[c], min(a, min(b, d)));
-            compMax[c] = max(compMax[c], max(a, max(b, d)));
             // (about the first point of the surface, so far coordinates cost no digits)
             vol[c] += triFlip[t]*compOrient[c]*((a - sp[0]) & ((b - sp[0]) ^ (d - sp[0])))/6.0;
         }
@@ -175,14 +344,17 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
         // exactly by their plane: those take no part in the distance field,
         // get no vote and keep the orientation of the file, and a domain
         // box seen as a body has every point of the domain inside it.
-        std::vector<char> hasClip(nComp, 0);
-        for( label t = 0; t < nTri; ++t ) if( clipTri[t] ) hasClip[triComp[t]] = 1;
+        // (A body that sticks out through the enclosing piece is one whatever its votes.)
         label nBodies = 0;
         for( label c = 0; c < nComp; ++c )
-            if( compClosed[c] && !hasClip[c] && agreeC[c] + disagreeC[c] > 0 && vol[c] > 0 ) { compBody[c] = 1; ++nBodies; }
+            if( (compClosed[c] && !hasClip[c] && agreeC[c] + disagreeC[c] > 0 && vol[c] > 0) || compEnclosure[c] >= 0 )
+            {
+                compBody[c] = 1;
+                ++nBodies;
+            }
         maybeHidden.assign(nTri, 0);
         label nMaybe = 0;
-        if( nBodies > 1 )
+        if( nBodies > 1 || surface.nThroughBodies )
             for( label t = 0; t < nTri; ++t )
             {
                 const point lo = min(sp[surf[t][0]], min(sp[surf[t][1]], sp[surf[t][2]]));
@@ -194,6 +366,11 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
                      && lo.z() <= compMax[c].z() && hi.z() >= compMin[c].z() ) { maybeHidden[t] = 1; ++nMaybe; }
                 }
             }
+        // every triangle of a body that sticks out through the enclosing piece: the points next to
+        // it are asked whether they lie past that piece
+        if( surface.nThroughBodies )
+            for( label t = 0; t < nTri; ++t )
+                if( !maybeHidden[t] && compEnclosure[triComp[t]] >= 0 ) { maybeHidden[t] = 1; ++nMaybe; }
         hiddenActive = nMaybe > 0;
         if( hiddenActive )
         {
@@ -208,7 +385,11 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
             }
             Info<< "Cut cells: " << nBodies << " closed bodies, " << nMaybe << " triangles within the bounds of another body;"
                 << " " << nInside << " grid points next to a part of one body's surface that lies inside another body are not in"
-                << " the flow (overlapping bodies are meshed as their union)" << endl;
+                << " the flow (overlapping bodies are meshed as their union)";
+            if( surface.nThroughBodies )
+                Info<< "; with the " << surface.nThroughBodies << " bodies that stick out through the enclosing piece: every"
+                    << " triangle of such a body is counted, and the grid points past the enclosing piece";
+            Info<< endl;
         }
     }
 
@@ -521,6 +702,19 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
         if( nClipPlanes )
             for( label p = 0; p < nPoints; ++p )
                 if( farPoint[p] ) side[p] = (!beyondPlane[p] && known[p] < 0) ? -1 : 1;
+        // Not inside a closed body that sticks out through the enclosing
+        // piece, on either side of a boundary: the octree takes the inside
+        // of such a body for flow. (A core of cells was left inside the body,
+        // cut off from the flow and removed as a region of its own: 378 cells
+        // in a sphere over an edge of a box.)
+        if( nClipPlanes && surface.nThroughBodies )
+        {
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 256)
+            # endif
+            for( label p = 0; p < nPoints; ++p )
+                if( farPoint[p] && side[p] > 0 && surface.insideThroughBody(points[p]) ) side[p] = -1;
+        }
         bool changed = nFar > 0;
         for( label sweep = 0; changed && sweep < 100000; ++sweep )
         {
@@ -896,6 +1090,7 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
             boolList bare(layeredRegion.size());
             forAll(bare, r) bare[r] = !layeredRegion[r];
             std::vector<label> nRimOf(nSurfPatches, 0);
+            label nRimTies = 0;
             for( label t = 0; t < nTri; ++t )
             {
                 const label A = surf[t].region();
@@ -915,19 +1110,55 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
                     point q; scalar d2; label t2, B;
                     octree_.findNearestSurfacePointWithin(q, d2, t2, B, m, 0.3*min(thick[A], h), &bare);
                     if( B < 0 || B >= nSurfPatches || t2 < 0 || t2 >= nTri || mag(fn[t2]) < VSMALL ) continue;
-                    const vector n1 = fn[t]/mag(fn[t]), n2 = fn[t2]/mag(fn[t2]);
-                    if( (n1 & n2) > cosMax ) continue;
-                    // convex: each wall falls away behind the other
+                    const vector n1 = fn[t]/mag(fn[t]);
                     vector s1 = (sp[surf[t][0]] + sp[surf[t][1]] + sp[surf[t][2]])/3.0 - m;
-                    vector s2 = (sp[surf[t2][0]] + sp[surf[t2][1]] + sp[surf[t2][2]])/3.0 - m;
-                    s1 -= (s1 & tng)*tng; s2 -= (s2 & tng)*tng;
-                    if( mag(s1) < VSMALL || mag(s2) < VSMALL ) continue;
-                    if( (n2 & s1) > -0.17*mag(s1) || (n1 & s2) > -0.17*mag(s2) ) continue;
+                    s1 -= (s1 & tng)*tng;
+                    if( mag(s1) < VSMALL ) continue;
+                    // convex: each wall falls away behind the other
+                    auto convexWith = [&](const label tb) -> bool
+                    {
+                        const vector n2 = fn[tb]/mag(fn[tb]);
+                        if( (n1 & n2) > cosMax ) return false;
+                        vector s2 = (sp[surf[tb][0]] + sp[surf[tb][1]] + sp[surf[tb][2]])/3.0 - m;
+                        s2 -= (s2 & tng)*tng;
+                        if( mag(s2) < VSMALL ) return false;
+                        return (n2 & s1) <= -0.17*mag(s1) && (n1 & s2) <= -0.17*mag(s2);
+                    };
+                    if( !convexWith(t2) ) continue;
+                    // and with every other bare triangle as near: the edge may lie on several (a far field
+                    // that goes on under a body trimmed to it, buried in the solid and facing out of the
+                    // flow, and the far field beside the body, which faces the flow: a concave junction).
+                    // (Taken with the buried one alone: a sphere trimmed to a curved far field that it
+                    // meets at 101 degrees had six of its trim edges taken for rims, its layers thinned to
+                    // nothing beside them, and the first pass left 28 to 109 faces off the wall there.)
+                    {
+                        const scalar dq = std::sqrt(max(d2, scalar(0)));
+                        const scalar tie = dq + max(1e-6*h, 1e-9*surface.surfSize);
+                        DynList<label> near;
+                        octree_.findTrianglesInBox(boundBox(m - vector(tie, tie, tie), m + vector(tie, tie, tie)), near);
+                        bool all = true;
+                        forAll(near, ni)
+                        {
+                            const label tb = near[ni];
+                            if( tb == t2 || tb < 0 || tb >= nTri ) continue;
+                            const label rb = surf[tb].region();
+                            if( rb < 0 || rb >= label(bare.size()) || !bare[rb] || mag(fn[tb]) < VSMALL ) continue;
+                            label feature = 0;
+                            const point qb = closestOnTriangle(m, sp[surf[tb][0]], sp[surf[tb][1]], sp[surf[tb][2]], feature);
+                            if( mag(qb - m) > tie ) continue;
+                            if( !convexWith(tb) ) { all = false; break; }
+                        }
+                        if( !all ) { ++nRimTies; continue; }
+                    }
                     surface.rmA.push_back(sp[a]); surface.rmB.push_back(sp[b]);
                     surface.rmClear.push_back(layerRimClear_*h);
                     ++nRimOf[B];
                 }
             }
+            if( nRimTies )
+                Info<< "Offset layers: " << nRimTies << " open edges of a layered wall look like a sharp convex edge with"
+                    << " the bare wall nearest to them but meet another bare wall there as closely that they do not (a"
+                    << " wall that goes on under the layered one, buried): not taken for a rim" << endl;
             if( !surface.rmA.empty() )
             {
                 scalar widest = 0;
@@ -1248,33 +1479,50 @@ void cutCellMesher::cutDistanceField(surfaceData& surface, gridData& grid)
     {
         const std::vector<layerRetreat>& spots = layerRetreatSpots();
         scalar deepest = 0;
-        for( const layerRetreat& s : spots ) deepest = max(deepest, s.depth);
-        surface.rtCell = deepest + maxThick/max(layerEdgeSlope_, scalar(0.05));
+        for( const layerRetreat& s : spots ) if( s.clear <= 0 ) deepest = max(deepest, s.depth);
+        // (a place where the layers are taken away reaches out to its radius and the slope's length beyond
+        // it: it is entered in every cell of the grid within that reach, the cells no smaller than an eighth
+        // of the widest reach)
+        const scalar grow = maxThick/max(layerEdgeSlope_, scalar(0.05));
+        scalar widest = 0;
+        for( const layerRetreat& s : spots ) widest = max(widest, (s.clear > 0 ? s.clear : s.depth) + grow);
+        surface.rtCell = max(deepest + grow, widest/8);
         surface.rtOrigin = sp[0];
         forAll(sp, i) surface.rtOrigin = min(surface.rtOrigin, sp[i]);
         surface.rtOrigin -= vector(2*surface.rtCell, 2*surface.rtCell, 2*surface.rtCell);
-        label nAtEdge = 0;
+        label nAtEdge = 0, nCleared = 0;
+        scalar clearMin = GREAT, clearMax = 0;
         for( const layerRetreat& s : spots )
         {
             const label e = label(surface.rtAt.size());
             scalar keep = 0;
             const label leaf = octree_.findLeafContainingVertex(s.at);
-            if( leaf >= 0 )
+            if( leaf >= 0 && s.clear <= 0 )
             {
                 const scalar h = octree_.returnLeaf(leaf).size(octree_.rootBox());
                 if( surface.knifeEdgeAt(s.at, min(surface.keCell, s.depth + h)) >= 0 ) { keep = 0.5*h; ++nAtEdge; }
             }
+            if( s.clear > 0 ) { ++nCleared; clearMin = min(clearMin, s.clear); clearMax = max(clearMax, s.clear); }
             surface.rtAt.push_back(s.at); surface.rtDepth.push_back(s.depth); surface.rtKeep.push_back(keep);
+            surface.rtClear.push_back(s.clear);
             const vector g = (s.at - surface.rtOrigin)/surface.rtCell;
-            for( label i = label(std::floor(g.x())) - 1; i <= label(std::floor(g.x())) + 1; ++i )
-                for( label j = label(std::floor(g.y())) - 1; j <= label(std::floor(g.y())) + 1; ++j )
-                    for( label k = label(std::floor(g.z())) - 1; k <= label(std::floor(g.z())) + 1; ++k )
+            const label n = max(label(1), label(std::ceil(((s.clear > 0 ? s.clear : s.depth) + grow)/surface.rtCell)));
+            for( label i = label(std::floor(g.x())) - n; i <= label(std::floor(g.x())) + n; ++i )
+                for( label j = label(std::floor(g.y())) - n; j <= label(std::floor(g.y())) + n; ++j )
+                    for( label k = label(std::floor(g.z())) - n; k <= label(std::floor(g.z())) + n; ++k )
                         surface.rtGrid[surface.keKey(i, j, k)].push_back(e);
         }
         Info<< "Offset layers: the layers thin towards " << label(spots.size())
             << " places where the mesh made before this one could not keep them (a face of their outer edge"
             << " without a column, or a whole column absorbed by the final repair), to a tenth of their thickness there";
         if( nAtEdge ) Info<< " (" << nAtEdge << " of them at a sharp convex edge: to half a cell, if that is more)";
+        if( nCleared )
+        {
+            Info<< "; at " << nCleared << " of them, where they failed next to a place thinned before, or lower than"
+                << " thinning to a tenth reaches, to a fiftieth (within " << clearMin;
+            if( clearMax > clearMin ) Info<< " to " << clearMax;
+            Info<< " m of the place, growing by knifeEdgeSlope beyond)";
+        }
         Info<< endl;
     }
 

@@ -275,6 +275,23 @@ private:
     //- cell without layers that lies on the boundary is one face
     bool layerJoinFailedColumns_ = true;
 
+    //- offset layers: where a layered wall meets a flat boundary at a
+    //- shallow angle and leans over the flow, the hairs of the outer edge's
+    //- points in that boundary stand square to the wall instead of in the
+    //- boundary, and one closing cell per face fills the wedge between the
+    //- column's side, the boundary and the wall (cutLayerColumns.H)
+    bool layerJunctionCells_ = true;
+
+    //- offset layers: a wall face that runs across a sharp concave edge
+    //- between two layered walls, with feet on both (where the layers' outer
+    //- edge was not divided over the edge: beside a sharp convex edge, a
+    //- blade's leading or trailing edge at its root), has the corner under
+    //- it as a cell of its own, with one face on each wall; where that cell
+    //- would not be valid the corner is part of the column's cell at the
+    //- wall, and where that is not valid either the face stays as it was;
+    //- hairs and columns do not change (cutLayerColumns.H)
+    bool layerCornerCells_ = true;
+
     //- offset layers: a sharp concave edge between two layered walls (a
     //- step, a junction without fillet) is followed: the faces of the
     //- layers' outer edge over it are divided midway between the walls and
@@ -373,20 +390,40 @@ public:
     //- nothing, for the caller to refine the cells at instead (see
     //- nextLayerRetreat); lastKnifeEdges: the sharp convex edges of the
     //- layered walls the last cut found, which tell such a place.
-    struct layerRetreat { point at; scalar depth; scalar full; scalar h = 0; };     // (full: the layers' thickness asked for on that wall, 0 if not known; h: the size of the grid cells there, 0 if not known)
+    //- clear: the radius within which the layers are taken away at the place (they failed there again
+    //- although they were thinned: boundaryLayers/retreatClear), 0 where they are thinned
+    struct layerRetreat { point at; scalar depth; scalar full; scalar h = 0; scalar clear = 0; label src = 0; label round = -1; };     // (full: the layers' thickness asked for on that wall, 0 if not known; h: the size of the grid cells there, 0 if not known; clear: no layers within that distance; src: what noted it, 0 the wall check, 1 a face without a column, 2 a column absorbed by the final repair; round: the round of the retreat that made it a place, -1 for a failure not made a place)
     static std::vector<layerRetreat>& failedLayerSpots();
     static std::vector<layerRetreat>& layerRetreatSpots();
     static std::vector<layerRetreat>& layerRefineSpots();
     static std::vector<std::pair<point, point>>& lastKnifeEdges();
     static bool& layerRetreatRefine();          // boundaryLayers/retreatRefinement
+    static bool& layerRetreatClear();           // boundaryLayers/retreatClear
+    static scalar& layerRetreatSlope();         // boundaryLayers/knifeEdgeSlope (the reach of a place)
     static label& layerRetreatRounds();         // rounds allowed (from the settings)
     static label& layerRetreatLeft();           // places noted by the last mesh that no round was left for
+    static label& layerRetreatKeepRounds();     // (with layerRetreatUndone) the rounds whose refinement stays, -1: all but the last
     static label nextLayerRetreat();
+    //- A round that made the wall worse is taken back (see nextLayerRetreat).
+    //- lastWallCheck: what the wall check found on the last mesh, the faces
+    //- that stand off a wall with offset layers by more than 0.15 of the
+    //- layers' thickness and how far the farthest wall point stands off the
+    //- surface (0, 0 before the check has run). layerRetreatUndone: set by
+    //- nextLayerRetreat when it took the last round back; the caller drops
+    //- the refinement it added for that round and meshes once more.
+    static std::pair<label, scalar>& lastWallCheck();
+    static bool& layerRetreatUndone();
 
     //- the patches of the surface that were in the distance field of the last
     //- cut (the walls and every other boundary that is not a flat one cut
     //- exactly), for the wall check of the finished mesh
     static List<bool>& lastCutRegions();
+
+    //- the patches of closed bodies sticking out through the boundary of the
+    //- domain that lay wholly past it in the last cut (the far end of a bar
+    //- through the boundary, as a patch of its own): they get no faces, and
+    //- a wall among them is not a missing wall
+    static wordList& lastPatchesPastBoundary();
 
     //- the same local repair on a finished mesh (after the boundary
     //- layers): merges, interior point moves, absorbing wall cells; patches

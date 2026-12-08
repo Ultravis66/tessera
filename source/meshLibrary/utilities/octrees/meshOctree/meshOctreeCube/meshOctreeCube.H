@@ -102,6 +102,16 @@ class meshOctreeCube
 
 public:
 
+    // Public data
+
+        //- The number of leaves at which a search for the leaves in a box
+        //- stops collecting (dataLeavesInBox, leavesInBox): a box as large
+        //- as the domain holds millions of them. A list that reached this
+        //- number may lack leaves, and a search that reads it may miss
+        //- triangles; the nearest-triangle searches of meshOctree go down
+        //- the tree instead when their list reached it.
+        static const label maxLeavesInBox = 50000;
+
     // Constructors
 
         //- Default constructor

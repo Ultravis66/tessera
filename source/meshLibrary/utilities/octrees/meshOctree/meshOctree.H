@@ -115,6 +115,9 @@ class meshOctree
             DynList<const meshOctreeCube*, 256>&
         ) const;
 
+        //- count a box search whose list of leaves was cut short
+        static void noteBoxSearchCutShort();
+
         void findLeavesContainedInBox
         (
             const boundBox&,
@@ -174,6 +177,22 @@ public:
 
         //- checks if the point is inside or outside the surface
         bool isPointInside(const point&) const;
+
+        //- Box searches so far whose list of leaves was cut short: a box
+        //- search collects at most meshOctreeCube::maxLeavesInBox leaves
+        //- that hold triangles, and a search that reads a list cut short
+        //- can miss triangles. And those among them that a
+        //- nearest-triangle search made up for by a search down the tree,
+        //- which misses none (findNearestSurfacePoint,
+        //- findNearestSurfacePointWithin, findNearestSurfacePointInRegion,
+        //- regionWithinDistance); the rest read the short list.
+        static label boxSearchesCutShort();
+        static label boxSearchesByTree();
+        //- with CFMESH_NEAREST_CHECK set: searches down the tree that were
+        //- compared with every triangle of the surface, and those that
+        //- gave another distance
+        static label treeSearchesChecked();
+        static label treeSearchesWrong();
 
         //- find nearest surface point for vertex and its region. The search
         //- box starts at 0.75 x the leaf size and doubles until it holds a
