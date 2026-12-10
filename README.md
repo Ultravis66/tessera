@@ -11,9 +11,9 @@ This is Tessera 2.1.0. 2.0.0 was the first release under this name (it continues
 Changes are recorded in the [changelog](CHANGELOG.md). If you use it, please [cite it](#how-to-cite).
 Licence GPL-3.0 ([COPYING](COPYING)); origins and credits below and in [NOTICE](NOTICE).
 
-[![Rotor 37 relative Mach number at three blade spans, at 110 kPa back pressure](docs/images/rotor37-relative-mach.png)](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera)
+[![Rotor 37 relative Mach number at three blade spans, at 124 kPa back pressure](docs/images/rotor37-relative-mach.png)](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera)
 
-**NASA Rotor 37** · Three cuts through the computed passage shock on the 1.165-million-cell mesh. A separate tip-layer mesh predicted choking flow within 0.04% of the NASA measurement. [Explore the Rotor 37 project](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera) · [Download the mesh and solved flow](https://github.com/Ultravis66/tessera-validation/releases/download/rotor37-tip-layers-v1/rotor37-tip-layers-4693.zip)
+**NASA Rotor 37** · Three cuts through the computed passage shock at 124 kPa back pressure, on the 1.35-million-cell tip-layer mesh made in the Tessera GUI. The published 1.30-million-cell tip-layer mesh predicted choking flow within 0.04% of the NASA measurement. [Explore the Rotor 37 project](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera) · [Download the mesh and solved flow](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera/blob/main/tessera/README.md#open-the-mesh-and-solved-flow)
 
 ## From geometry to flow
 
@@ -42,7 +42,7 @@ The surface mesh of a four-bladed propeller on its shaft, turned in the viewer.
 | [![Propeller standing through a slice of the volume mesh](docs/images/gallery-propeller-3d-slice.png)](docs/images/gallery-propeller-3d-slice.png) | [![Surface mesh of the propeller blades and hub](docs/images/gallery-propeller-blades.png)](docs/images/gallery-propeller-blades.png) |
 | **Propeller** · The propeller through a slice of the volume mesh, cells coloured by type. | The surface mesh of the blades, hub and shaft. |
 | [![Surface mesh of the NASA Rotor 37 blades on the hub](docs/images/gallery-rotor37-blades.png)](docs/images/gallery-rotor37-blades.png) | [![Rotor 37 blades through a slice of the passage mesh](docs/images/gallery-rotor37-3d-slice.png)](docs/images/gallery-rotor37-3d-slice.png) |
-| **NASA Rotor 37** · Blades of the periodic sector standing on the hub. | The same blades through a slice of the passage mesh. |
+| **[NASA Rotor 37](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera)** · Blades of the periodic sector standing on the hub. | The same blades through a slice of the passage mesh. |
 | [![Leading edges of the Rotor 37 blades in the blade-to-blade section](docs/images/gallery-rotor37-leading-edges.png)](docs/images/gallery-rotor37-leading-edges.png) | [![NACA 0012 wing through a slice of the volume mesh](docs/images/gallery-wing-3d-slice.png)](docs/images/gallery-wing-3d-slice.png) |
 | Wall layers round the leading edges in the blade-to-blade section. | **NACA 0012 wing** · The wing through a slice of the volume mesh, refined toward the wall. |
 | [![Wall layers wrapped round the leading edge of a NACA 0012 wing](docs/images/gallery-wing-leading-edge-layers.png)](docs/images/gallery-wing-leading-edge-layers.png) | [![Section through the NACA 0012 wing mesh](docs/images/gallery-wing-section.png)](docs/images/gallery-wing-section.png) |
