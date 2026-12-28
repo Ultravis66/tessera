@@ -1,5 +1,5 @@
 # Tessera
-## Next update will be released before the end of 2026
+## Next update will be released before the end of 2026. will include major bug fixes and increased functionality.
 
 Tessera is a cartesian mesher for OpenFOAM Foundation 13 and 14, based on cfMesh and extended
 for difficult CFD geometry: turbomachinery passages, propellers, very thin near-wall layers,
