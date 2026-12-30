@@ -34,9 +34,11 @@ Click a screenshot to read the controls at full size.
 
 Meshes made with this build, as the GUI's Mesh tab shows them.
 
-![A propeller's surface mesh turning in the mesh viewer](docs/images/propeller-turntable.gif)
+| Snapped | Cut cells |
+| --- | --- |
+| [![Surface mesh of the Potsdam propeller, snapped](docs/images/gallery-potsdam-propeller-snapped.png)](docs/images/gallery-potsdam-propeller-snapped.png) | [![Surface mesh of the Potsdam propeller, cut cells](docs/images/gallery-potsdam-propeller-cut-cells.png)](docs/images/gallery-potsdam-propeller-cut-cells.png) |
 
-The surface mesh of a four-bladed propeller on its shaft, turned in the viewer.
+The surface mesh of the Potsdam propeller VP1304, made both ways with the next version of Tessera.
 
 | | |
 | --- | --- |
