@@ -1373,8 +1373,11 @@ void cartesianMeshGenerator::optimiseFinalMesh()
                 pts = pointsBefore;
 
                 mesh_.clearAddressingData();
-                finalUntangleRejected_ = true;
-                meshHistory_ = MeshHistory::HardRejected;
+                // (The mesh is as it was before: no cell of it is turned inside out, asked above, and it is as good for the
+                // layers as one whose untangling was accepted. Called unsafe, its layers stayed one thick cell on all
+                // walls. A wing with slats and flaps: 5 faces of 15 million that point the wrong way, 7 after the trial.)
+                finalUntangleRejected_ = openBefore.size() > 0;
+                meshHistory_ = finalUntangleRejected_ ? MeshHistory::HardRejected : MeshHistory::DirtyRecoverable;
             }
             else
             {

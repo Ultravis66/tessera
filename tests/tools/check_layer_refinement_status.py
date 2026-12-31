@@ -46,6 +46,11 @@ class LayerRefinementStatusTest(unittest.TestCase):
         result = classify(*pass_log(0, UNSPLIT), *pass_log(1, ()), 'Quality loop: kept pass 1 with 0 errors')
         self.assert_outcome(result, 'kept-pass', 1, 'not-attempted')
 
+    def test_split_skipped_after_a_rejected_untangling(self):
+        skipped = 'refBoundaryLayers: skipped -- final untangle was rejected, mesh state unsafe'
+        result = classify(*pass_log(0, (skipped,)), *pass_log(1, SPLIT), 'Quality loop: kept pass 0 with 0 errors')
+        self.assert_outcome(result, 'kept-pass', 0, 'unsplit', '-LAYERS-UNSPLIT')
+
     def test_retry_final_rollback_wins_over_earlier_finish(self):
         result = classify(*pass_log(0, (*SPLIT, *UNSPLIT)), 'Quality loop: kept pass 0 with 0 errors')
         self.assert_outcome(result, 'kept-pass', 0, 'unsplit', '-LAYERS-UNSPLIT')

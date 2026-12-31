@@ -101,7 +101,12 @@ class cartesianMeshGenerator
         label separateTouchingPoints(const bool alone);
 
         //- where two walls touch in a point or along an edge from outside: a small cell there goes to the wall
-        label closePinches(const scalar skewness);
+        //  (edgesOnly: only at edges of the boundary with other than two faces)
+        label closePinches(const scalar skewness, const bool edgesOnly = false);
+
+        //- before the layers of a snapped mesh, once they failed: the same two repairs where two walls touch
+        //  along an edge. Returns whether the mesh was changed
+        bool mendTouchingWallsForLayers();
 
         //- join strips of wall faces with a skewness above this to the
         //- wall face of the same cell in whose plane they lie

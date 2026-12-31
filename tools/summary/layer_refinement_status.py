@@ -41,6 +41,9 @@ def classify_refinement(text):
             selection = {'selectedWallFaces': int(match[1]), 'requestedWallFaces': int(match[2])}
         elif line.startswith('Starting refining boundary layers') and current == 'not-attempted':
             current = 'unsplit'
+        elif line.startswith('refBoundaryLayers: skipped -- final untangle was rejected'):
+            # (the layers are there, as one thick cell on each wall)
+            current = 'unsplit'
         elif line.startswith('Finished refining boundary layers'):
             current = 'completed'
         elif line.startswith('Local layer repair rejected at final quality gate:'):

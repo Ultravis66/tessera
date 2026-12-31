@@ -29,6 +29,7 @@ License
 #include "boundaryContacts.H"
 #include "localFaceQuality.H"
 #include "meshOctree.H"
+#include "meshSurfaceEngine.H"
 #include "nearestOfRegions.H"
 #include "parallelLists.H"
 #include "polyMeshGenModifier.H"
@@ -36,6 +37,7 @@ License
 #include "threadBudget.H"
 #include "scopeTimer.H"
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 #include <vector>
@@ -735,13 +737,19 @@ label cartesianMeshGenerator::separateTouchingPoints(const bool alone)
 // meshes for one such point). A cell that lies between the two walls goes to the wall, or two beside each other: the walls
 // are joined there by a face, and the boundary is a closed surface again. No other cell changes. Only cells of the wall
 // itself, whose points are all within half a grid cell of the surface: less than the wall check counts as a dent.
-label cartesianMeshGenerator::closePinches(const scalar skewness)
+label cartesianMeshGenerator::closePinches(const scalar skewness, const bool edgesOnly)
 {
     if( Pstream::parRun() || mesh_.procBoundaries().size() || !octreePtr_ ) return 0;
     std::vector<label> at;
     {
         const boundaryContacts found(mesh_);
-        at=found.points;
+        if( edgesOnly )
+        {
+            for( const auto& e : found.edges ) { at.push_back(e.a); at.push_back(e.b); }
+            std::sort(at.begin(),at.end());
+            at.erase(std::unique(at.begin(),at.end()),at.end());
+        }
+        else at=found.points;
     }
     if( at.empty() || at.size()>256 ) return 0;
     scopeTimer timer_("cartesianMeshGenerator::closePinches");
@@ -804,17 +812,22 @@ label cartesianMeshGenerator::closePinches(const scalar skewness)
         volume/=3;
         return x;
     };
+    // Before the layers of a snapped mesh (edgesOnly) the points and the wall are still to be moved: where no cell can go by
+    // the limits for a finished mesh, one of the first row may, whatever its new wall faces look like yet: a notch of one
+    // cell, which the repair of the wall is still to come for, against the layers of the whole mesh.
+    bool loose=false;
     // whether a point of the wall is close enough to the surface
-    std::map<label,bool> nearSurface;
+    std::map<label,scalar> offSurface;               // (in grid cells)
     const auto close=[&](const label v)
     {
-        const auto it=nearSurface.find(v);
-        if( it!=nearSurface.end() ) return it->second;
+        const scalar limit=loose ? 2 : 0.45;
+        const auto it=offSurface.find(v);
+        if( it!=offSurface.end() ) return it->second<limit;
         point q; scalar d2; label t,r=-1;
         octreePtr_->findNearestSurfacePoint(q,d2,t,r,pts[v]);
         const label leaf=octreePtr_->findLeafContainingVertex(pts[v]);
         const scalar h=leaf<0 ? 0 : octreePtr_->returnLeaf(leaf).size(octreePtr_->rootBox());
-        return nearSurface[v]=r>=0 && d2<sqr(0.45*h);
+        return (offSurface[v]=r>=0 && h>VSMALL ? Foam::sqrt(d2)/h : GREAT)<limit;
     };
     std::vector<char> gone(cells.size(),0);
     // the boundary faces at v with the cells in gone taken away make one ring, or none are left
@@ -875,8 +888,11 @@ label cartesianMeshGenerator::closePinches(const scalar skewness)
         std::sort(choices.begin(),choices.end(),[](const choice& a,const choice& b)
             { return a.cells.size()!=b.cells.size() ? a.cells.size()<b.cells.size()
                 : a.volume!=b.volume ? a.volume<b.volume : a.cells<b.cells; });
+        bool done=false;
+        for( label again=0; again<(edgesOnly ? 2 : 1) && !done; ++again )
         for( const choice& x : choices )
         {
+            loose=again>0;
             bool good=true;
             std::vector<label> points,made;
             for( const label c : x.cells ) gone[c]=1;
@@ -896,7 +912,7 @@ label cartesianMeshGenerator::closePinches(const scalar skewness)
                 const face g=c==own[f] ? face(faces[f]) : faces[f].reverseFace();
                 localRepair::Quality q;
                 localRepair::checkPiece(g,pts,centre(c,v),vector::zero,false,q);
-                good=!q.invalid && q.skew<=skewness;
+                good=loose || (!q.invalid && q.skew<=skewness);
                 // (a cell that would be left with walls on all sides but one stands in the way of the next repair)
                 label inside=0;
                 for( const label k : cells[c] ) if( k<nInternal && !gone[own[k]] && !gone[nei[k]] ) ++inside;
@@ -910,6 +926,7 @@ label cartesianMeshGenerator::closePinches(const scalar skewness)
             for( const auto& a : area ) if( a.second>area[patch] ) patch=a.first;
             for( const label f : made ) toPatch[f]=patch;
             ++nClosed;
+            done=true;
             break;
         }
     }
@@ -970,6 +987,56 @@ label cartesianMeshGenerator::closePinches(const scalar skewness)
     Info<< "Touching walls: " << nCells << " small cells between two walls that touch went to the wall, for " << nClosed << " of "
         << label(at.size()) << " points where they touch" << endl;
     return nCells;
+}
+
+// An edge of the wall with four wall faces, or two wall faces on the same points: the columns of the layers on both sides
+// want the same face there, and the layers cannot be built. Leaving the layers out at its points is no help: a column
+// without height is a column all the same. (A wing with slats and flaps, 15 million cells: one such edge, and the
+// aircraft was left without any layers.)
+bool cartesianMeshGenerator::mendTouchingWallsForLayers()
+{
+    const label nBefore=label(boundaryContacts(mesh_).edges.size());
+    if( !nBefore ) return false;
+    // The points without layers and those between two kinds of wall are known by their place in the list of wall points,
+    // which the repairs change: they are known again by where they are.
+    typedef std::map<std::array<scalar,3>,std::pair<char,std::pair<label,label>>> marks;
+    marks marked;                                   // (1: beside a wall without layers, 2: beside a neutral one; their patches)
+    const auto placeOf=[&](const label v)
+        { const point& x=mesh_.points()[v]; return std::array<scalar,3>{{x.x(),x.y(),x.z()}}; };
+    {
+        const meshSurfaceEngine mse(mesh_);
+        const labelList& wallPoints=mse.boundaryPoints();
+        const auto at=[&](const label b) -> marks::mapped_type&
+        {
+            return marked.emplace(placeOf(wallPoints[b]),marks::mapped_type(0,std::make_pair(label(-1),label(-1)))).first->second;
+        };
+        forAllConstIter(labelHashSet,blNoBlEdgePoints_,it) at(it.key()).first|=1;
+        forAllConstIter(labelHashSet,blNeutralEdgePoints_,it) at(it.key()).first|=2;
+        forAllConstIter(Map<label>,blNoBlPointPatch_,it) at(it.key()).second.first=it();
+        forAllConstIter(Map<label>,blNeutralPointPatch_,it) at(it.key()).second.second=it();
+    }
+    const label nChanged=removeWallFlaps()+closePinches(20,true);
+    if( !nChanged ) return false;
+    {
+        const meshSurfaceEngine mse(mesh_);
+        const labelList& wallPoints=mse.boundaryPoints();
+        blNoBlEdgePoints_.clear();
+        blNeutralEdgePoints_.clear();
+        blNoBlPointPatch_.clear();
+        blNeutralPointPatch_.clear();
+        if( marked.size() ) forAll(wallPoints,b)
+        {
+            const auto it=marked.find(placeOf(wallPoints[b]));
+            if( it==marked.end() ) continue;
+            if( it->second.first&1 ) blNoBlEdgePoints_.insert(b);
+            if( it->second.first&2 ) blNeutralEdgePoints_.insert(b);
+            if( it->second.second.first>=0 ) blNoBlPointPatch_.insert(b,it->second.second.first);
+            if( it->second.second.second>=0 ) blNeutralPointPatch_.insert(b,it->second.second.second);
+        }
+    }
+    Info<< "Boundary layers: " << nBefore << " edges where two walls touch, "
+        << label(boundaryContacts(mesh_).edges.size()) << " left after the repair of the wall there" << endl;
+    return true;
 }
 
 label cartesianMeshGenerator::separateBoundarySectors(scalar target)

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Boundary layers on large snapped meshes
+
+- **Fixed:** when the last untangling before the layers was taken back, the layers stayed one thick cell on all walls, and the mesh passed
+  without a word about it. The mesh taken back is as good for the layers as any other, so they are split now, unless it has cells that are
+  turned inside out. (A wing with slats and flaps, 15 million cells: layers on 0.4 to 4 % of the walls before, on 99.6 to 100 % now.)
+- **Fixed:** one edge at which two walls touch was enough for a snapped mesh to get no layers at all in the passes that mend it, so that its
+  faults stayed. The wall is mended there first, and the layers are tried again.
+- A mesh whose layers were left as one thick cell says so in its status (`LAYERS-UNSPLIT`).
+
 ## 3.0.0, 2026-12-31
 
 ### Videos

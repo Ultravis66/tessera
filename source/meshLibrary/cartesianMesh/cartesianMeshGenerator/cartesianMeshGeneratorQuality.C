@@ -380,9 +380,10 @@ void cartesianMeshGenerator::generateBoundaryLayersSafely()
     // none match) and try again, up to three times; then without the split.
     labelHashSet excludeCells;
     std::vector<std::pair<label, labelList>> record;
-    blRetrySuppressPoints_.clear();
-    if( cutCellMesher::sheetBareSpots().size() )
+    const auto noLayersAtBareSpots = [&]()
     {
+        blRetrySuppressPoints_.clear();
+        if( !cutCellMesher::sheetBareSpots().size() ) return;
         const auto& bare = cutCellMesher::sheetBareSpots();
         boolList near(mesh_.points().size(), false);
         // (asked for here: the first to ask makes the addressing, which the threads may not)
@@ -402,8 +403,9 @@ void cartesianMeshGenerator::generateBoundaryLayersSafely()
                         break;
                     }
         forAll(near, v) if( near[v] ) blRetrySuppressPoints_.insert(v);
-    }
-    label suppressRetries = 0, cutRetries = 0;
+    };
+    noLayersAtBareSpots();
+    label suppressRetries = 0, cutRetries = 0, wallRetries = 0;
     for(label attempt = 0; attempt < 4; ++attempt)
     {
         const bool split =
@@ -425,6 +427,24 @@ void cartesianMeshGenerator::generateBoundaryLayersSafely()
                           : "Trying a fallback.")
                 << endl;
             restoreState();
+            // snapped meshes: where the wall touches itself along an edge no layers can be built, whatever is done to the
+            // splits or to the layers. That is mended first, and all begins again with the mended mesh
+            bool mended = false;
+            if( !cutCellMesher::enabled(meshDict_) && wallRetries < 3 && msg.find("badPoints=(") != std::string::npos )
+            {
+                try { mended = mendTouchingWallsForLayers(); }
+                catch (const Foam::error&) { restoreState(); }
+            }
+            if( mended )
+            {
+                ++wallRetries;
+                before.reset(new layerState(*this));
+                excludeCells.clear();
+                record.clear();
+                noLayersAtBareSpots();
+                attempt = -1;
+                continue;
+            }
             if( !split )
             {
                 // cut cells: remove the cells at the points the audit names
