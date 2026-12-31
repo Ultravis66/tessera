@@ -14,7 +14,8 @@ across thread counts.
 Environment:
   CFMESH_TEST_WORK   work directory for builds and runs (default <repo>/work/regression)
   CFMESH_TUTORIALS   another directory to look for cases that are not in
-                     tests/regression/cases (all golden cases are there)
+                     tests/regression/cases (all golden cases are there); a case that is
+                     in neither place ends the run with an error
   OPENFOAM_VERSION   13 (default) or 14: picks the environment, the golden file
                      (golden.json / golden-of14.json) and the work directory
   OPENFOAM_BASHRC    OpenFOAM environment (default /opt/openfoam<version>/etc/bashrc)
@@ -235,15 +236,13 @@ def main():
     if not golden and not args.cases:
         ap.error('%s does not exist yet: name the cases (e.g. rotor37_coarse) and use '
                  '--update-golden once the meshes are checked' % GOLDEN.name)
-    cases = args.cases or sorted(golden)
-    # stock cfMesh tutorial cases are optional (CFMESH_TUTORIALS); skip the
-    # ones that are not on this machine instead of failing
-    have = lambda n: (HERE / 'cases' / n).exists() or (TUTORIALS / n).exists()
-    missing = [n for n in cases if not have(n)]
+    cases = list(dict.fromkeys(args.cases or sorted(golden)))
+    # A case that is not there (a wrong name, an incomplete copy) is an error, never left out: with
+    # all of the named cases left out, the run used to end with "all cases identical" (2026-12-31)
+    missing = [n for n in cases if not ((HERE / 'cases' / n).exists() or (TUTORIALS / n).exists())]
     if missing:
-        print('skipped (case files not found; set CFMESH_TUTORIALS for the stock cfMesh '
-              'tutorials): ' + ' '.join(missing))
-        cases = [n for n in cases if have(n)]
+        sys.exit('no case was run: %d of %d not found in %s (or in CFMESH_TUTORIALS): %s' % (
+            len(missing), len(cases), HERE / 'cases', ' '.join(missing)))
     WORK.mkdir(parents=True, exist_ok=True)
     if args.build or not (WORK / 'build/bin/cartesianMesh').exists():
         build()
@@ -288,10 +287,11 @@ def main():
         GOLDEN.write_text(json.dumps(golden, indent=1, sort_keys=True) + '\n')
         print('%s updated' % GOLDEN.name)
     elif differences:
-        print('%d case(s) differ from %s' % (differences, GOLDEN.name))
+        print('%d of %d case(s) differ from %s' % (differences, len(cases), GOLDEN.name))
         sys.exit(1)
     else:
-        print('all cases identical to %s' % GOLDEN.name)
+        print('%d of %d cases run, all identical to %s (%d cases there)' % (
+            len(results), len(cases), GOLDEN.name, len(golden)))
 
 
 if __name__ == '__main__':

@@ -11,6 +11,12 @@
   faults stayed. The wall is mended there first, and the layers are tried again.
 - A mesh whose layers were left as one thick cell says so in its status (`LAYERS-UNSPLIT`).
 
+### Tests
+
+- **Fixed:** the regression run (`tests/regression/run.py`) left out cases that it did not find, and ended with "all cases identical" even when
+  none was left. A case that is not there is an error now, and the last line says how many cases were run. (The checks of 3.0.0 are not
+  touched by this: all 102 reference cases are part of Tessera.)
+
 ## 3.0.0, 2026-12-31
 
 ### Videos
