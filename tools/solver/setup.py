@@ -3357,6 +3357,12 @@ def step_relaxation_fields(ctx):
                  n.get('stepRelaxTurbulence', 1.0), min=0.01, max=1, help='The same for the other equations. 1 is the standard value.')] if rest else [])
 
 
+def free_stream_start(ctx):
+    """Is the start a potential flow round a body in a free stream (far field), of a fluid of one density?"""
+    return bool(ctx.m['initial'].get('potentialFlow')) and not ctx.compressible and not ctx.vof \
+        and any(ctx.role(p) == 'farField' for p in ctx.patches)
+
+
 def fv_solution(ctx):
     if ctx.density_based:
         return shock_solution(ctx)
@@ -3417,6 +3423,8 @@ def fv_solution(ctx):
             # a rotor at full speed from the first iteration: from a flow solved to 0.01 a 14 million cell propeller
             # ran away within 6 iterations, from this one it ran (2026-12-26); 85 s on 32 processes
             solvers['Phi'].update({'tolerance': 1e-8, 'relTol': 0, 'maxIter': 25})
+        elif free_stream_start(ctx):
+            solvers['Phi'].update({'tolerance': 1e-12, 'relTol': 0.001})        # (79 s for 21 million cells on 32 processes)
         # minIter 1: with a wall-resolved first cell (1e-5 m) omega in the wall cells is 1e9 to 1e10 1/s, which
         # scales the residual of the whole field below the absolute tolerance, and omega was then never solved
         # again after iteration 10 (propeller, 14 layers, 2026-12-11). One sweep is always done.
@@ -3492,6 +3500,9 @@ def fv_solution(ctx):
         key = 'PIMPLE' if 'PIMPLE' in body else 'SIMPLE'
         body[key].update({'pRefCell': 0, 'pRefValue': ctx.p_file(ctx.m['initial']['p'])})
     body['potentialFlow'] = {'nNonOrthogonalCorrectors': max(ncorr, 3)}
+    if free_stream_start(ctx):
+        # (no boundary holds the velocity potential then, see free_stream_potential in run.py)
+        body['potentialFlow'].update({'PhiRefCell': 0, 'PhiRefValue': 0})
     return case_file(ctx, 'system', 'fvSolution', body)
 
 

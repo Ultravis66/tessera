@@ -11,6 +11,13 @@
   faults stayed. The wall is mended there first, and the layers are tried again.
 - A mesh whose layers were left as one thick cell says so in its status (`LAYERS-UNSPLIT`).
 
+### Potential-flow start in a free stream
+
+- **Fixed:** "Start from a potential-flow solution" gave still air when the outside of the domain is a far field (free stream): the run began
+  with the stream at full speed against air at rest, and on a large mesh it could blow up in the first iterations. The start now goes round
+  the body at the speed of the stream. (A wing in a stream of 68 m/s, 21 million cells: 2 m/s before, 67 m/s now.) It is solved on all
+  cores (79 s there, more than 9 minutes before), and only the velocity is taken from it. Settled results are not touched by the start.
+
 ### Tests
 
 - **Fixed:** the regression run (`tests/regression/run.py`) left out cases that it did not find, and ended with "all cases identical" even when

@@ -343,6 +343,37 @@ def switch_turbulence(case, model, bashrc):
         raise RunError(str(e))
 
 
+def free_stream_potential(case):
+    """0/Phi, the velocity potential that potentialFoam starts from, for a case with a free stream around it -> written or not.
+
+    potentialFoam itself holds the potential at 0 wherever the pressure condition may fix a value, and freestreamPressure
+    counts as one: around a body in a free stream that is the whole outer boundary, nothing drives the flow, and the start was
+    still air (a wing in a stream of 68 m/s: 2 m/s everywhere, and the run blew up within 8 iterations; 2026-12-31). With a zero
+    gradient there the velocity of the free stream goes in and out. It takes a 0/Phi that is there with its conditions. Without
+    another opening the potential needs a reference cell then: potentialFlow/PhiRefCell, written by the setup."""
+    (case / '0/Phi').unlink(missing_ok=True)
+    try:
+        p, control = (case / '0/p').read_bytes(), (case / 'system/fvSolution').read_text()
+    except OSError:
+        return False
+    unit = re.search(rb'\bdimensions\s*\[\s*(\S+)', p)
+    p = p[p.rfind(b'boundaryField'):] if b'boundaryField' in p else b''
+    if b'freestreamPressure' not in p or not unit or unit.group(1) != b'0' or 'PhiRefCell' not in control:
+        return False                            # (no free stream; a pressure in Pa, of a gas; an fvSolution made by hand)
+    out = ''
+    for name, entry in re.findall(r'([^\s{};]+)\s*\{([^{}]*)\}', p[len(b'boundaryField'):].decode('latin-1').lstrip().lstrip('{')):
+        kind = re.search(r'\btype\s+(\w+)\s*;', entry)
+        kind = kind.group(1) if kind else ''
+        if kind in ('freestreamPressure', 'zeroGradient', 'fixedFluxPressure', 'fixedFluxExtrapolatedPressure'):
+            entry = ' type zeroGradient; '
+        elif not re.match('symmetry|empty|wedge|cyclic|nonConformal|processor', kind):
+            entry = ' type fixedValue; value uniform 0; '
+        out += '    %s {%s}\n' % (name, entry)
+    (case / '0/Phi').write_text('FoamFile\n{\n    format ascii;\n    class volScalarField;\n    object Phi;\n}\n'
+                                'dimensions [0 2 -1 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n%s}\n' % out)
+    return True
+
+
 def start(case, model, bashrc, fresh=False, mesh=None):
     """Launch the run. The case files must have been written. fresh removes earlier results first. mesh: what is known
     against the mesh (mesh_verdict.launch_warning), written into the log and the record of the run."""
@@ -402,13 +433,16 @@ def start(case, model, bashrc, fresh=False, mesh=None):
     elif model['initial'].get('potentialFlow') and not continuing and not vof and not started_from:
         failed = ' > log.potentialFoam 2>&1 || fail "the potential-flow start (log.potentialFoam)"'
         frame = model['physics'].get('rotation') and model['physics'].get('rotationMethod', 'frame') == 'frame'
-        if frame and cores > 1:
-            # a rotor in its frame: solved on all cores once the mesh is split, the velocity alone (the pressure of a
-            # potential flow at sharp blade edges, -writep, is no start: a thrust of -362,000 N on a 250 N propeller)
+        free = free_stream_potential(case)
+        if free:
+            failed += '; rm -f 0/Phi processor[0-9]*/0/Phi'
+        if (frame or free) and cores > 1:
+            # a rotor in its frame, a body in a free stream: solved on all cores once the mesh is split, the velocity alone (the
+            # pressure of a potential flow at sharp blade edges, -writep, is no start: a thrust of -362,000 N on a 250 N propeller)
             aftersplit = 'if [ -n "$POTENTIAL" ]; then mpirun %(mpiroot)s -np %(cores)d potentialFoam -parallel' + failed + '; POTENTIAL=; fi'
             potential = 'POTENTIAL=1'
         else:
-            potential = 'potentialFoam' + ('' if frame else ' -writep') + failed
+            potential = 'potentialFoam' + ('' if frame or free else ' -writep') + failed
     # the cells that the surface of a liquid cuts take their share of it (setFields fills whole cells; where this cannot
     # be done the run starts with those)
     shares = '"%s" -B "%s" "%s" > log.fillshare 2>&1 || true' % (sys.executable, Path(__file__).resolve().parent / 'fillshare.py', case)
