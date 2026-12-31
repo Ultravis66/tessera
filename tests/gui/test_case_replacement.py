@@ -51,9 +51,9 @@ class CaseReplacement(unittest.TestCase):
 
     def test_replacement_can_read_its_predecessor(self):
         mcp.new_case(self.request)
-        self.assertEqual((self.case / 'constant' / 'triSurface' / self.surface.name).read_text(), SURFACE)
+        self.assertEqual((self.case / 'constant' / 'triSurface' / self.surface.name.replace(' ', '_')).read_text(), SURFACE)
         mesh_dict = (self.case / 'system' / 'meshDict').read_text()
-        self.assertIn('surfaceFile     "constant/triSurface/input geometry.stl";', mesh_dict)
+        self.assertIn('surfaceFile     "constant/triSurface/input_geometry.stl";', mesh_dict)
         self.assertIn('maxCellSize 0.42;', mesh_dict)
         self.assertEqual((self.previous / 'result').read_text(), 'current')
         self.assertFalse((self.case / 'result').exists())

@@ -22,14 +22,14 @@ export async function run(ctx) {
     const under = (k) => t.all('.setup .smore[data-more=' + k + '] > details.group').map((d) => d.dataset.tab).join(', ');
     t.check(under('sizes') === 'Mesh size' && under('patches') === 'Patches' && under('layers') === 'Boundary layers' && under('regions') === 'Refinement',
       'the groups of a step are right under it: ' + ['sizes', 'patches', 'layers', 'regions'].map(under).join(' | '));
-    // step 3: the method with its descriptions comes first, named plainly, then the numbers; the method is
+    // the method with its descriptions comes before the steps, under the mesh path it goes with, named plainly; it is
     // chosen in one place only, and the rows of step 3 are not repeated in the group under it
     const step3 = t.all('.setup .shead').find((h) => /Boundary layers/.test(h.textContent));
     const method = t.one('.setup .smethod details.group');
-    t.check(!!method && step3.nextElementSibling === t.one('.setup .smethod') && method.querySelector('summary').textContent === 'Boundary-layer method' && method.open,
-      'the method is the first thing of step 3, open, titled "' + (method ? method.querySelector('summary').textContent : '') + '"');
-    t.check(t.all('.card b', method).map((b) => b.textContent).join(', ') === 'Legacy, Legacy enhanced, Constraint planner, Offset layers' && t.all('#tab-settings [data-path], #tab-settings .setting .lbl').filter((x) => /boundaryLayerArchitecture/.test(x.title || '')).length === 0,
-      'four methods, none marked "(default)", and no second chooser of the method anywhere on the tab');
+    t.check(!!method && t.one('.setup .pathNote').nextElementSibling === t.one('.setup .smethod') && t.one('.setup .smethod').nextElementSibling === t.one('.setup .shead') && method.querySelector('summary').textContent === 'Boundary-layer method' && method.open,
+      'the method comes before the steps, right under the mesh path, open, titled "' + (method ? method.querySelector('summary').textContent : '') + '"');
+    t.check(t.all('.card b', method).map((b) => b.textContent).join(', ') === 'Legacy enhanced, Constraint planner, Offset layers' && t.one('#meshPath input[value="cut"]').checked && t.all('#tab-settings [data-path], #tab-settings .setting .lbl').filter((x) => /boundaryLayerArchitecture/.test(x.title || '')).length === 0,
+      'the three methods for Cut cell, none marked "(default)", and no second chooser of the method anywhere on the tab');
     const titles = t.all('#tab-settings .setting .lbl').map((x) => x.title);
     t.check(!titles.some((x) => /^boundaryLayers \/ (layerCellRows|thicknessRatio|maxFirstLayerThickness|boundaryLayerArchitecture)$/.test(x)),
       'the growth ratio, first layer, cell rows and method are not repeated under More: Boundary layers');
@@ -78,8 +78,8 @@ export async function run(ctx) {
     t.check(chat.scrollTop > 0 && page.scrollTop === 0, 'scrolling the chat moves the chat, not the page');
 
     // layers on every boundary -> on the walls
-    t.check(!!t.one('.setup .laypick .snote') && ticked().length === rows().length && t.one('.setup .laypick').previousElementSibling === t.one('.setup .smethod'),
-      'the patches the layers grow on are chosen in step 3, right under the method; layers on every boundary: said, every patch ticked');
+    t.check(!!t.one('.setup .laypick .snote') && ticked().length === rows().length && t.one('.setup .laypick').previousElementSibling === step3,
+      'the patches the layers grow on are chosen first in step 3; layers on every boundary: said, every patch ticked');
     t.click('.setup .snote button');
     await t.until(() => !t.one('.setup .snote'), 'Walls only');
     t.check(ticked().join() === 'upper,lower', 'layers on the walls only: ' + ticked().join(', '));

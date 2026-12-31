@@ -11,9 +11,10 @@ work/assistant_tools/ (the work root of this test; nothing outside it is written
 
 Checked:
   - access: at read level every write tool is refused with the chat's message; the stdio server
-    lists exactly the expected tools at read and at write level and refuses a write tool at read
+    lists exactly the expected tools at read, write and full level and refuses a write tool at read
   - new_case: a case from a geometry file, the original untouched, the same name refused
-  - prep_inspect: patches and checks of a file and of a case's surface; with operations a preview
+  - prep_inspect: patches and checks of a file and of a case's surface; with operations a preview; a new geometry
+    from shapes alone (a NACA airfoil in a disk), refused when the first operation makes no shape
     that writes nothing; the surface open in the Pre-processor tab is not touched
   - prep_apply: the result in <work root>/.preprocess/<name>.fms (where the tab's export puts it),
     the original untouched, an existing name refused, a failing operation writes nothing, newCase
@@ -46,10 +47,19 @@ EXPECTED_READ = {
     'list_cases', 'get_settings', 'explain_setting', 'validate', 'propose_change', 'run_status', 'quality_report',
     'layer_coverage', 'locate', 'compare_runs', 'debug_catalog', 'debug_probe', 'debug_pins', 'app_help',
     'geometry_summary', 'geometry_gaps', 'geometry_measure', 'geometry_at', 'viewer',
-    'prep_inspect', 'solver_get', 'solver_explain', 'solver_problems', 'solver_status'}
+    'prep_inspect', 'solver_get', 'solver_explain', 'solver_problems', 'solver_status',
+    'solver_periodic_check',
+    'results_info', 'results_performance', 'results_aero_point', 'solver_study_status', 'results_propeller_point',
+    'look_at_picture'}
 EXPECTED_WRITE = EXPECTED_READ | {
+    'results_turbo_set', 'results_blade_to_blade', 'results_meridional', 'results_profiles', 'results_speedline',
+    'results_view', 'results_section', 'results_tip_leakage', 'results_planes',
+    'results_aero_surface', 'results_aero_polar', 'solver_study_start', 'solver_study_stop',
+    'results_propeller_history', 'results_propeller_curve', 'results_video', 'solver_snapshot_add',
     'export_mesh', 'apply_change', 'run_mesh', 'remesh', 'parts', 'stop_mesh', 'debug_pin',
-    'new_case', 'prep_apply', 'solver_set', 'solver_write', 'solver_start', 'solver_stop'}
+    'new_case', 'prep_apply', 'solver_set', 'solver_write', 'solver_start', 'solver_stop',
+    'solver_periodic_join', 'solver_rows'}
+EXPECTED_FULL = EXPECTED_WRITE | {'script_run', 'script_status', 'web_read', 'github', 'notes', 'wait_for'}
 
 
 def check(ok, what):
@@ -107,6 +117,7 @@ def main():
             print('        ' + str(text)[:200])
     check(set(mcp.allowed_tools('read')) == EXPECTED_READ, 'read-level tool table: exactly the expected names')
     check(set(mcp.allowed_tools('write')) == EXPECTED_WRITE, 'write-level tool table: exactly the expected names')
+    check(set(mcp.allowed_tools('full')) == EXPECTED_FULL, 'full-level tool table: exactly the expected names')
 
     print('new_case')
     r, err = tool('new_case', {'file': str(stl), 'name': 'channel'})
@@ -134,6 +145,13 @@ def main():
                                                            {'op': 'rename_patch', 'patch': 'wall', 'name': 'duct'}]}, 'read')
     check(not err and abs(r['bounds'][1][0] - 200) < 1e-9 and 'duct' in [p['name'] for p in r['patches']]
           and len(r['done']) == 2, 'operations as a preview: scaled and renamed (%s)' % (r if err else r['done']))
+    r, err = tool('prep_inspect', {'ops': [{'op': 'add_airfoil', 'code': '0012', 'chord': 1, 'z0': 0, 'z1': 0.1},
+                                           {'op': 'add_cylinder', 'p0': [0.25, 0, 0], 'p1': [0.25, 0, 0.1], 'radius': 20,
+                                            'name': 'farfield', 'ends': ['side1', 'side2']}]}, 'read')
+    check(not err and sorted(p['name'] for p in r['patches']) == ['farfield', 'lower', 'side1', 'side2', 'tip', 'upper'],
+          'a new geometry from shapes alone: an airfoil and a disk (%s)' % (r if err else [p['name'] for p in r['patches']]))
+    r, err = tool('prep_inspect', {'ops': [{'op': 'scale', 'factor': 2}]}, 'read')
+    check(err, 'without a file or a case the first operation must make a shape (%s)' % r)
     check(not (work / '.preprocess').exists() and sha(stl) == orig, 'the preview wrote nothing')
     check(prep.STATE['model'] is None, 'the surface open in the Pre-processor tab is not touched (none open)')
 
@@ -158,7 +176,7 @@ def main():
                                          {'op': 'set_type', 'patch': 'duct', 'type': 'wall'}]})
     md = (work / 'channel_prep' / 'system' / 'meshDict')
     check(not err and r.get('case') == str(work / 'channel_prep') and md.exists()
-          and 'duct' in md.read_text() and (work / '.preprocess' / 'channel_prep.fms').exists(),
+          and 'duct' in md.read_text() and (work / 'channel_prep' / 'constant' / 'triSurface' / 'channel_prep.fms').exists(),
           'newCase: a case made from the result (%s)' % (r if err else r.get('case')))
     check(prep.STATE['model'] is None, 'the Pre-processor tab\'s surface is still not touched')
     geometry.pop_viewer_actions(mcp.WORK_ROOT)
@@ -224,7 +242,9 @@ def main():
     r, err = tool('solver_set', {'case': 'channel', 'values': {'physics.turbulence': 'laminar', 'physics.fluid': 'water',
                                                                'run.cores': 1, 'run.iterations': 2000}})
     changed = {c['path']: c['to'] for c in r.get('changed', [])} if not err else {}
-    check(not err and changed.get('physics.turbulence') == 'laminar' and changed.get('run.cores') == 1,
+    # (one core may be what the setup had already: then it is no change)
+    check(not err and changed.get('physics.turbulence') == 'laminar' and changed.get('run.cores', 1) == 1
+          and json.loads(setup_file.read_text())['run']['cores'] == 1,
           'values changed: %s' % (r if err else sorted(changed)))
     check('physics.rho' in changed, 'knock-on changes are reported (the fluid\'s properties: rho %s)' % changed.get('physics.rho'))
     saved = json.loads(setup_file.read_text()) if setup_file.exists() else {}
@@ -324,7 +344,7 @@ def main():
 def mcp_protocol(work):
     """The tool list through the stdio server, as Claude Code or Codex sees it."""
     print('MCP server (stdio)')
-    for access, want in (('read', EXPECTED_READ), ('write', EXPECTED_WRITE)):
+    for access, want in (('read', EXPECTED_READ), ('write', EXPECTED_WRITE), ('full', EXPECTED_FULL)):
         env = dict(os.environ, MESHER_WORK_ROOT=str(work), MESHER_ACCESS=access, MESHER_AI='1')
         msgs = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18'}},
                 {'jsonrpc': '2.0', 'method': 'notifications/initialized'},

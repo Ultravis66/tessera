@@ -1,0 +1,37 @@
+{
+  "reference_sha256": "4a46e0fa3373bea573e7959d78177c4222d90b285c804d0381be162b10046d8f",
+  "walls": [
+    "blade_1",
+    "blade_2",
+    "blade_3",
+    "blade_4",
+    "blade_tip"
+  ],
+  "mesh_walls": [
+    "blade_1",
+    "blade_2",
+    "blade_3",
+    "blade_4",
+    "blade_tip"
+  ],
+  "turn": 0.0,
+  "origin": [
+    0,
+    0,
+    0
+  ],
+  "sheet": false,
+  "airfoil": false,
+  "sections": 600,
+  "rays": 1700,
+  "triangulation": "vtk",
+  "frames": [
+    [
+      "zyx",
+      1020000,
+      1424017,
+      0,
+      8039
+    ]
+  ]
+}

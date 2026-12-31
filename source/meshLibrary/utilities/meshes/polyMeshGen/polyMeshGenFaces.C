@@ -32,7 +32,7 @@ Description
 #include "IOobjectList.H"
 #include "faceSet.H"
 #include "demandDrivenData.H"
-#include "stringListOps.H"
+#include "matchingNames.H"
 
 namespace Foam
 {
@@ -247,9 +247,10 @@ word polyMeshGenFaces::getPatchName(const label patchID) const
 
 labelList polyMeshGenFaces::findPatches(const word& patchName) const
 {
-    wordList allPatches = patchNames();
-
-    labelList patchIDs = findStrings(patchName, allPatches);
+    const labelList patchIDs = matchingNames
+    (
+        patchName, boundaries_.size(), [&](const label p) -> const word& { return boundaries_[p].patchName(); }
+    );
 
     if(patchIDs.empty())
     {

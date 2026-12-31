@@ -128,7 +128,7 @@ def near_wall(case, a, bashrc, version, h):
           and abs(lim_a - 25.0 * (band['outer'] - band['inner']) / (0.35 - 0.08)) < 1e-9,
           'the side wall is %.3g m from the flap: the band is drawn in from 0.35 to %g m, the limits to %.3g degrees and %.3g m (25 and 0.135 without the wall)'
           % (band['gap'] or 0, band['outer'], lim_a, lim_t))
-    info = [x['value'] for x in next(s_ for s_ in S.form(case, mdl)['sections'] if s_['id'] == 'rotation')['fields'] if x.get('label') == 'Band drawn in']
+    info = [x['value'] for x in next(s_ for s_ in S.form(case, mdl)['sections'] if s_['id'] == 'rotation')['fields'] if x.get('label') == 'Reduced deforming region']
     check(len(info) == 1 and 'boundary nearWall is' in info[0], 'the form says so ("%s")' % (info[0] if info else ''))
     # the warning when the band is thinner than BAND_CELLS cells there (wired: the rule's number made huge, then 0)
     keep = S.BAND_CELLS
@@ -136,10 +136,10 @@ def near_wall(case, a, bashrc, version, h):
         S.BAND_CELLS = 1e6
         w_on = [q['message'] for q in S.problems(case, mdl) if q['level'] == 'warning' and q['where'] == 'physics.bodyOuter']
         S.BAND_CELLS = 0.0
-        w_off = [q['message'] for q in S.problems(case, mdl) if 'band is drawn in' in q['message']]
+        w_off = [q['message'] for q in S.problems(case, mdl) if 'mesh-motion distance is reduced' in q['message']]
     finally:
         S.BAND_CELLS = keep
-    w_now = [q for q in S.problems(case, mdl) if 'band is drawn in' in q['message']]
+    w_now = [q for q in S.problems(case, mdl) if 'mesh-motion distance is reduced' in q['message']]
     check(len(w_on) == 1 and not w_off and all(q['level'] == 'warning' for q in w_now)
           and bool(w_now) == (band['outer'] - band['inner'] < S.BAND_CELLS * band['cell']),
           'a band thinner than %g cells is warned of (here %.3g m against cells of %.3g m: %s): "%s"'
@@ -416,7 +416,7 @@ def main():
     mdl_b = S.load(cb)
     start_c, start_q = RM.mover_start(cb)
     errs = [x['message'] for x in S.problems(cb, mdl_b) if x['level'] == 'error']
-    fields = [x for x in next(s_ for s_ in S.form(cb, mdl_b)['sections'] if s_['id'] == 'rotation')['fields'] if x.get('label') == 'Goes on from']
+    fields = [x for x in next(s_ for s_ in S.form(cb, mdl_b)['sections'] if s_['id'] == 'rotation')['fields'] if x.get('label') == 'Continues from']
     turned_half = np.array(mdl_b['physics']['bodyState']['turned']).reshape(3, 3)
     frame = qq if a.free else np.eye(3)            # free about all three axes the frame carries on, else the model's axes again
     check(not errs and np.allclose(start_c, half['centre'], atol=1e-9) and np.allclose(start_q, frame, atol=1e-12)

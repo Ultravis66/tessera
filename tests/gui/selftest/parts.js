@@ -41,7 +41,21 @@ export async function run(ctx, app) {
     t.click(t.one('#partsAdd'));
     await t.until(() => grid()[0].cells.length === 6, 'a fourth column');
     t.check(/^extra solid$/.test(t.one('#partsText').value.split('\n')[3]) && ticks('ring') === '1100', 'Add a part gives a new line and a new column, nothing ticked');
+    // the parts found from the closed volumes of the surface
+    t.check(!!t.one('#partsFind'), 'a button that finds the parts');
+    t.click(t.one('#partsFind'));
+    await t.until(() => !/^extra /m.test(t.one('#partsText').value), 'the parts found', 20000);
+    const found = t.one('#partsText').value.trim().split('\n').map((l) => l.trim().split(/[\s,]+/));
+    const has = (...names) => found.find((l) => names.every((n) => l.slice(2).includes(n)));
+    t.check(!!has('inlet', 'outlet', 'ring') && has('inlet', 'outlet', 'ring')[1] === 'fluid', 'Find the parts: the volume with the inlet and the outlet is a fluid (' + found.map((l) => l.join(' ')).join(' | ') + ')');
+    t.check(!!has('ring', 'paddle') && !has('ring', 'paddle').includes('inlet'), 'the cylinder round the paddle is a part of its own');
+    t.check(found.some((l) => l.length === 3 && l[2] === 'blockWall' && l[1] === 'solid'), 'and the block a solid');
     t.modalButton('Cancel');
+    // the button that meshes them all (nothing is meshed here)
+    await app.openParts(false);
+    await t.until(() => !!t.one('#partsMeshAll'), 'the button that meshes all parts');
+    t.check(/^Mesh all parts again$/.test(t.one('#partsMeshAll').textContent.trim()), 'all parts have a mesh: the button says it would mesh them again');
+    t.modalButton('Close');
     // open one part: it is a case of its own in the mesher
     await app.openParts(false);
     await t.until(() => !!t.one('#partsTable button[data-part="rotor"]'), 'the list again');

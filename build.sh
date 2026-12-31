@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build cfMesh v2 into ./build: build/lib (libmeshLibrary), build/bin (cartesianMesh, meshRepair,
-# meshQualityFields, meshDebug). Sources are copied to build/src first, so the source
+# Build cfMesh v2 into ./build: build/lib (libmeshLibrary, libtesseraQuickRegions for checkMesh), build/bin (cartesianMesh, meshRepair,
+# meshQualityFields, meshDebug, meshRepair, meshFaceTets and meshLayerWalk). Sources are copied to build/src first, so the source
 # tree stays clean. OpenFOAM's bashrc resets FOAM_USER_*, so it is sourced first.
 #
 #   ./build.sh            incremental build
@@ -62,7 +62,9 @@ done
 cd "$B/src"
 wmakeLnInclude -u meshLibrary >/dev/null
 wmake libso meshLibrary > "$B/build.log" 2>&1 || { grep ' error' "$B/build.log" | head -20; exit 1; }
-for exe in cartesianMesh cartesian2DMesh meshQualityFields meshDebug meshRepair; do
+# (only makes checkMesh quicker: a build without it is complete)
+wmake libso quickRegions >> "$B/build.log" 2>&1 || { rm -f "$B/lib/libtesseraQuickRegions.so"; echo "without the quick count of regions for checkMesh, see $B/build.log"; }
+for exe in cartesianMesh cartesian2DMesh meshQualityFields meshDebug meshRepair meshFaceTets meshLayerWalk; do
     wmake "executables/$exe" >> "$B/build.log" 2>&1 || { grep ' error' "$B/build.log" | head -20; exit 1; }
 done
 echo "built in $B: $(ls "$B/bin" | tr '\n' ' ')"

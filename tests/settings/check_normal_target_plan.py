@@ -143,6 +143,54 @@ class TargetPlan(unittest.TestCase):
         md['gapFill']['tipGap']['cellsAcrossGap'] = 3
         md['cutCell'] = {'enabled': True}                                 # cut cells follow a gap with 3
         self.assertFalse(any('cells across a gap' in m for m in general()), general())
+        md = self.settings(boundaryLayerArchitecture='offsetLayers', nLayers=5, maxFirstLayerThickness=5e-5, gapFill=None)
+        md['gapFill'] = {'tipGap': {'patches': ['blade_tip', 'shroud'], 'cellsAcrossGap': 3}}
+        self.assertFalse(any('cells across a gap' in m for m in general()), general())
+        md['cutCell'] = {'enabled': False}                                # offset layers on a snapped mesh
+        self.assertTrue(any('cells across a gap' in m for m in general()), general())
+
+    def test_thin_domain_on_a_snapped_mesh_is_warned_about(self):
+        # NACA 0012 between two planes 0.1 apart, cells of 0.4: half the volume was lost with offset layers on a snapped mesh
+        def thin(md):
+            md.update(maxCellSize=.4, localRefinement={'upper': {'cellSize': .01}})
+            r = plan(md, {'upper': {'size': .01, 'type': 'wall'}}, bounds=[[-.5, 0, -1], [1.5, .1, 1]])
+            return any('geometry is only' in w['message'] for w in r['warnings'] if w['patch'] is None)
+        offset = self.settings(boundaryLayerArchitecture='offsetLayers', nLayers=5, maxFirstLayerThickness=5e-5)
+        self.assertFalse(thin(offset))
+        self.assertFalse(thin(dict(offset, cutCell={'enabled': True})))
+        self.assertTrue(thin(dict(offset, cutCell={'enabled': False})))
+        sheet = self.settings(nLayers=5)
+        self.assertTrue(thin(sheet))
+        self.assertFalse(thin(dict(sheet, cutCell={'enabled': True})))
+
+    def test_first_cell_merged_by_the_final_repair_is_warned_about(self):
+        # the NACA 0012 section (Guide): wall cell 7.8 mm over a 5 um first layer, 30 offset layers at 1.2: the final
+        # repair merged the first two layers (first cell 11 um); at 3.9 mm (aspect ratio 775) every layer stayed
+        md = self.settings(boundaryLayerArchitecture='offsetLayers', nLayers=30, thicknessRatio=1.2, maxFirstLayerThickness=5e-6)
+
+        def merge(size, md=md, mesher='cartesianMesh'):
+            r = plan(md, {'upper': {'size': size, 'type': 'wall'}}, mesher=mesher)
+            return [w['message'] for w in r['warnings'] if w['patch'] == 'upper' and 'final repair' in w['message']]
+        w = merge(1 / 128)
+        self.assertEqual(len(w), 1, w)
+        self.assertIn('cannot bridge that jump', w[0])
+        self.assertIn('about twice as thick (about 1.1e-05)', w[0])
+        self.assertIn('cell size of 0.005 or less', w[0])
+        self.assertIn('maxFirstLayerThickness) of 7.81e-06 or more', w[0])
+        self.assertEqual(merge(1 / 256), [])
+        # snapped: the layers stay as asked for, and checkMesh fails the first cells (measured on the same section)
+        snapped = dict(md, cutCell={'enabled': False})
+        self.assertEqual(merge(1 / 128, snapped), [])
+        told = [w['message'] for w in plan(snapped, {'upper': {'size': 1 / 128, 'type': 'wall'}})['warnings'] if 'checkMesh reports' in w['message']]
+        self.assertEqual(len(told), 1, told)
+        self.assertIn('cell size of 0.005 or less', told[0])
+        self.assertIn('maxFirstLayerThickness) of 7.81e-06 or more', told[0])
+        # the sheet methods only with cut cells (the final repair runs on cut-cell meshes)
+        sheet = self.settings(nLayers=8, maxFirstLayerThickness=5e-6, cappedFirstLayerGrowth='stretch')
+        self.assertEqual(merge(1 / 128, sheet), [])
+        sheet['cutCell'] = {'enabled': True}
+        self.assertEqual(len(merge(1 / 128, sheet)), 1)
+        self.assertEqual(merge(1 / 128, sheet, 'cartesian2DMesh'), [])
 
 
 if __name__ == '__main__':

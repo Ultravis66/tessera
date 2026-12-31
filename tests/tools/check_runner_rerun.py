@@ -29,8 +29,20 @@ def main():
         bashrc = prefix / "bashrc"
         bashrc.write_text(f"export PATH={shlex.quote(str(bin_dir))}:$PATH\n")
         (prefix / "openfoam_bashrc").write_text(str(bashrc) + "\n")
-        executable(bin_dir / "cartesianMesh", 'exit "$MESH_EXIT"')
-        executable(bin_dir / "checkMesh", 'printf "Mesh OK.\\nEnd\\n"; exit "$CHECK_EXIT"')
+        for name in ("faces", "owner", "neighbour", "boundary", "points"):
+            (case / "constant/polyMesh" / name).touch()
+        executable(bin_dir / "cartesianMesh",
+                   """echo '{"status":"meshWritten","wallDamagedFaces":0}' > run_summary.json
+exit "$MESH_EXIT" """)
+        executable(bin_dir / "checkMesh",
+                   'printf "cells: 1\\nMax skewness = 1.1\\nMesh OK.\\nEnd\\n"; exit "$CHECK_EXIT"')
+        executable(bin_dir / "meshFaceTets",
+                   'echo face,owner,neighbour,patch,x,y,z,area,centreFailure,baseFailure > faceTetFailures.csv\n'
+                   'echo pointA,pointB,x,y,z,faces,balance,firstFace,lastFace,firstPatch,lastPatch > boundaryEdgeFailures.csv\n'
+                   'echo point,x,y,z,rings > boundaryPointFailures.csv\n'
+                   'echo "Final boundary points: 0 pinched of 8, 0 at defective edges"\n'
+                   'echo "Final boundary edges: 0 defects of 12"\n'
+                   'echo "Final face tets: 0 faces, 0 affected cells of 1"')
 
         def run(mesh_exit, check_exit, extended, expected):
             env = os.environ | dict(MESH_EXIT=str(mesh_exit), CHECK_EXIT=str(check_exit),
@@ -46,6 +58,15 @@ def main():
         second = run(0, 0, 0, 0)
         assert set(second["checkMesh"]) == {"regular"}
 
+        assert second["acceptance"]["verdict"] == "PASS"
+        sys.path.insert(0, str(RUNNER.parents[2] / "tools/summary"))
+        from mesh_verdict import launch_problem
+        assert launch_problem(case) is None
+        (case / "constant/polyMesh/points").write_text("changed")
+        assert launch_problem(case)
+        executable(bin_dir / "meshFaceTets", 'exit 2')
+        assert run(0, 0, 0, 1)["status"] == "REVIEW(incomplete)"
+        assert launch_problem(case)
         policy = case / "system/boundaryAcceptance.json"
         policy.write_text('{"connectivity":')
         rejected = run(0, 0, 0, 1)

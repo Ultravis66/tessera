@@ -38,6 +38,7 @@ Description
 #include "labelledPoint.H"
 #include "labelledScalar.H"
 
+#include <algorithm>
 #include <map>
 
 # ifdef USE_OMP
@@ -4743,6 +4744,8 @@ void boundaryLayers::createNewVertices(const boolList& treatPatches)
 void boundaryLayers::createNewVertices(const labelList& patchLabels)
 {
     scopeTimer timer_("boundaryLayers::createNewVertices");
+    sectionTimer part_;
+    part_.next("layer points: addressing");
 
     otherVrts_.clear();
 
@@ -4787,6 +4790,23 @@ void boundaryLayers::createNewVertices(const labelList& patchLabels)
     List<label> nDiagLe1e62(nPatches2, 0);
     List<scalar> minDiagDist2(nPatches2, GREAT);
     List<scalar> sumDiagDist2(nPatches2, 0.0);
+
+    part_.next("layer points: made");
+    // The points of every patch, so that a patch costs what it has points: a
+    // wall comes here in thousands of patches, and going over all of its
+    // points for each was nearly all the time of this function.
+    std::vector<label> upTo(nPatches2 + 1, 0);
+    forAll(pPatches, bpI)
+        forAllRow(pPatches, bpI, ppI)
+            ++upTo[pPatches(bpI, ppI) + 1];
+    for(label patchI=0;patchI<nPatches2;++patchI)
+        upTo[patchI + 1] += upTo[patchI];
+    std::vector<label> ofPatch(upTo[nPatches2]), filled(upTo.begin(), upTo.end() - 1);
+    forAll(pPatches, bpI)
+        forAllRow(pPatches, bpI, ppI)
+            ofPatch[filled[pPatches(bpI, ppI)]++] = bpI;
+    patchVertex = NONE;
+    std::vector<label> here;
 
     //- generate new layer vertices for each patch
     forAll(patchLabels, patchI)
@@ -4836,11 +4856,35 @@ void boundaryLayers::createNewVertices(const labelList& patchLabels)
         const label pKey = patchKey_[pLabel];
 
         //- classify vertices belonging to this patch
-        findPatchVertices(treatPatches, patchVertex);
+        here.clear();
+        if( Pstream::parRun() )
+        {
+            findPatchVertices(treatPatches, patchVertex);
+            forAll(bPoints, bpI)
+                here.push_back(bpI);
+        }
+        else
+        {
+            forAll(treatPatchesWithPatch_[pLabel], pI)
+            {
+                const label patch = treatPatchesWithPatch_[pLabel][pI];
+                here.insert(here.end(), ofPatch.begin() + upTo[patch], ofPatch.begin() + upTo[patch + 1]);
+            }
+            std::sort(here.begin(), here.end());
+            here.erase(std::unique(here.begin(), here.end()), here.end());
+            // (as findPatchVertices has it)
+            for(const label bpI : here)
+            {
+                patchVertex[bpI] = PATCHNODE;
+                forAllRow(pPatches, bpI, ppI)
+                    if( !treatPatches[pPatches(bpI, ppI)] )
+                        patchVertex[bpI] |= EDGENODE;
+            }
+        }
 
         //- create indices and allocate maps for new points
         labelLongList procPoints, patchPoints;
-        forAll(bPoints, bpI)
+        for(const label bpI : here)
         {
             if( !patchVertex[bpI] )
                 continue;
@@ -4954,8 +4998,11 @@ void boundaryLayers::createNewVertices(const labelList& patchLabels)
                 treatPatches
             );
         }
+        for(const label bpI : here)
+            patchVertex[bpI] = NONE;
     }
 
+    part_.next("layer points: corners");
     //- create missing vertices for edge and corner vertices
     //- they should be stored in the otherNodes map
     forAll(bPoints, bpI)
@@ -5126,6 +5173,7 @@ void boundaryLayers::createNewVertices(const labelList& patchLabels)
     // untouched and authoritative.
     constrainNeutralSeamCandidatesBeforeSwap();
 
+    part_.next("layer points: exchanged and mended");
     //- swap coordinates of new and old points
     // Serial: OMP parallelism here causes coordinate corruption at BL/BL
     // junctions -- primary source of 67-114 bad pyramid faces per run.

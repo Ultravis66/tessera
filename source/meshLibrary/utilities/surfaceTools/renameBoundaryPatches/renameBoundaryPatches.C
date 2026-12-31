@@ -186,6 +186,10 @@ void renameBoundaryPatches::calculateNewBoundary(labelList* oldToNew)
             patchToNew[patchI] = newPatchI;
             newPatchNames[newPatchI] = mesh_.boundaries()[patchI].patchName();
             newPatchTypes[newPatchI] = mesh_.boundaries()[patchI].patchType();
+            // (defaultType without defaultName: the patches keep their names. "patch" is what a surface without
+            // types gives them; a type written in the surface stays)
+            if( dict.found("defaultType") && newPatchTypes[newPatchI] == "patch" )
+                newPatchTypes[newPatchI] = defaultType;
             ++newPatchI;
         }
     }

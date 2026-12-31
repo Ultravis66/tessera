@@ -1,0 +1,7 @@
+FoamFile { version 2.0; format ascii; class dictionary; object meshDict; }
+// seed 8664 A_slot 1 blocks, offset 0.0001 cells
+surfaceFile "constant/geom.stl";
+maxCellSize 0.10000000000000001;
+localRefinement { floor { cellSize 0.050000000000000003; } blk0 { cellSize 0.10000000000000001; } }
+cutCell { enabled yes; }
+renameBoundary { defaultType patch; newPatchNames { outer { newName outer; type patch; } floor { newName floor; type wall; } blk0 { newName blk0; type wall; } } }

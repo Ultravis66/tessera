@@ -98,7 +98,7 @@ class Locator:
             closest[i], indices[i], squared[i] = location, int(index), float(distance)
         return np.sqrt(squared), closest, indices
 
-    def closer_than(self, points, radius):
+    def closer_than(self, points, radius, measured=None):
         """Find a strictly closer support cell, excluding known-distance ties."""
         indices = np.full(len(points), -1, np.int64)
         squared = np.full(len(points), np.inf)
@@ -110,6 +110,48 @@ class Locator:
             if find(points[i], radius[i], location, cell, index, sub, distance):
                 indices[i], squared[i] = int(index), float(distance)
         return np.sqrt(squared), indices
+
+
+class PatchLocator:
+    """Search for a closer patch using an index per target.
+
+    A uniform grid covering the far field can put tens of thousands of
+    near-wall triangles in one bin. Each grid below has the extent of
+    just its own target, retaining original triangle IDs for the report.
+    """
+    def __init__(self, points, triangles, mapped):
+        self.parts = []
+        for name in np.unique(mapped):
+            ids = np.flatnonzero(mapped == name)
+            used, corners = np.unique(triangles[ids].ravel(), return_inverse=True)
+            xyz = points[used]
+            local = Locator(indexed_polydata(xyz, corners.reshape(-1, 3)))
+            self.parts.append((name, ids, xyz.min(axis=0), xyz.max(axis=0), local))
+
+    def closer_than(self, points, radius, measured=None):
+        # The caller already has the exact closest distance on the named
+        # target. No triangle of that target can beat it by the numeric floor.
+        indices = np.full(len(points), -1, np.int64)
+        best = np.full(len(points), np.inf)
+        valid = np.flatnonzero(radius > 0)
+        for name, ids, lower, upper, index in self.parts:
+            if name == measured or not len(valid):
+                continue
+            # A box test can only discard candidates. The final search
+            # still uses the actual input triangles at full precision.
+            active = valid
+            for k in range(3):
+                x, r = points[active, k], radius[active]
+                active = active[(x + r >= lower[k]) & (x - r <= upper[k])]
+                if not len(active):
+                    break
+            if not len(active):
+                continue
+            d, ix = index.closer_than(points[active], radius[active])
+            take = (ix >= 0) & (d < best[active])
+            indices[active[take]] = ids[ix[take]]
+            best[active[take]] = d[take]
+        return best, indices
 
 
 class Triangles:
@@ -385,7 +427,7 @@ def triangle_reports(data, query, distance, relative, signed, cosines, threshold
     return audit
 
 
-def point_report(data, target, h, all_source=None, floor=0.):
+def point_report(data, target, h, all_source=None, floor=0., measured=None):
     distance, closest, matched = target.locator.closest(data.points)
     data.point_field('vertexDistance', distance)
     data.point_field('closestPointDisplacement', closest - data.points)
@@ -401,7 +443,7 @@ def point_report(data, target, h, all_source=None, floor=0.):
     result = {'vertexDistance': statistics(distance, data.points, data.point_ids),
               'vertexRelativeDistance': statistics(relative_distance(distance, size), data.points, data.point_ids)}
     if all_source is not None:
-        global_distance, _ = all_source.closer_than(data.points, distance - floor)
+        global_distance, _ = all_source.closer_than(data.points, distance - floor, measured)
         nearest = np.minimum(distance, global_distance)
         data.point_field('vertexDistanceToAnyPatch', nearest)
         result['vertexDistanceToAnyPatch'] = statistics(nearest, data.points, data.point_ids)
@@ -417,7 +459,7 @@ def measure_patch(mesh, source, all_source, mapped_target, mapped_name, floor, a
     mq, sq = mesh.samples(), source.samples()
     md, mc, mi = source.locator.closest(mq)
     sd, sc, si = mesh.locator.closest(sq)
-    gd, gi = all_source.closer_than(mq, md - floor)
+    gd, gi = all_source.closer_than(mq, md - floor, mapped_name)
     mr = relative_distance(md, np.repeat(mesh.size, len(SAMPLES)))
     sr = relative_distance(sd, mesh.size[si])
     mnormal = np.repeat(mesh.normal, len(SAMPLES), axis=0)
@@ -445,7 +487,7 @@ def measure_patch(mesh, source, all_source, mapped_target, mapped_name, floor, a
     mesh_thresholds = thresholds(md, mr, msign)
     mesh_thresholds['closerForeignPatch'] = foreign
     mesh_out = triangle_reports(mesh, mq, md, mr, msign, mcos, mesh_thresholds, limit)
-    mesh_out.update(point_report(mesh, source, None, all_source, floor))
+    mesh_out.update(point_report(mesh, source, None, all_source, floor, mapped_name))
     nearest = np.minimum(md, gd)
     weights = np.repeat(mesh.area / len(SAMPLES), len(SAMPLES))
     mesh.field('distanceToAnyPatch', nearest.reshape(-1, len(SAMPLES)).max(axis=1))
@@ -572,7 +614,34 @@ def write_surfaces(scene, path):
         raise RuntimeError(f'could not write {path}')
 
 
-def audit(case, out, *, surface=None, overrides=None, absolute=.0005, components_limit=5, export=True):
+def probe_worst_samples(patches, locators, floor):
+    """Find the closest triangulated patch at each named patch's worst input sample.
+
+    Keep the named result in a tie. This is one point per region, never a
+    substitute for the full distance distribution or proof of connectivity.
+    """
+    records = {name: row['referenceToMesh']['interiorDistance'] for name, row in patches.items()
+               if 'worstLocation' in row.get('referenceToMesh', {}).get('interiorDistance', {})}
+    if not records:
+        return
+    points = np.array([s['worstLocation'] for s in records.values()], dtype=float)
+    distance = np.array([s['max'] for s in records.values()], dtype=float)
+    nearest = np.array(list(records), dtype=object)
+    for name, locator in locators.items():
+        # Use the audit's existing per-patch locators. Keep the search radius
+        # tight on cases with a very small body inside a large far field.
+        radius = distance - floor
+        radius[nearest == name] = 0
+        d, ids = locator.closer_than(points, radius)
+        better = (ids >= 0) & (d < radius)
+        nearest[better] = name
+        distance[better] = d[better]
+    for name, support, value in zip(records, nearest, distance):
+        patches[name]['referenceToMesh']['atWorstInteriorSample'] = {
+            'nearestMeshPatch': support, 'distance': float(value)}
+
+
+def audit(case, out, *, surface=None, overrides=None, absolute=.0005, components_limit=5, export=True, probe_worst=False):
     vtk.vtkSMPTools.Initialize(1)
     settings_path = case / 'system/meshDict'
     settings = load(settings_path)
@@ -590,8 +659,14 @@ def audit(case, out, *, surface=None, overrides=None, absolute=.0005, components
     mesh_edges = vtk.vtkMultiBlockDataSet()
     source_edges = vtk.vtkMultiBlockDataSet()
     source_creases = vtk.vtkMultiBlockDataSet()
-    all_source = Locator(indexed_polydata(sp, st))
+    # For very fragmented inputs, scanning every box at every patch
+    # costs more than a single spatial index. Keep a single index there.
+    if len(st) >= 50000 and len(set(targets.values())) <= 64:
+        all_source = PatchLocator(sp, st, mapped)
+    else:
+        all_source = Locator(indexed_polydata(sp, st))
     mesh_triangles, mesh_regions = [], []
+    probes = {}
     status = case / 'STATUS'
     report = {'schemaVersion': 1, 'case': str(case), 'surface': str(input_path),
               'surfaceSha256': sha256(input_path), 'meshDictSha256': sha256(settings_path),
@@ -618,6 +693,8 @@ def audit(case, out, *, surface=None, overrides=None, absolute=.0005, components
             row.update(meshFaces=count, meshTriangles=len(mt), nonTriangulatedOrDegenerateFaces=dropped)
             if len(mt):
                 mesh = Triangles(mp, mt, ids, h)
+                if probe_worst:
+                    probes[name] = mesh.locator
                 mesh_triangles.append(mt)
                 mesh_regions.append(np.full(len(mt), name, dtype=f'U{len(name)}'))
                 row['meshArea'] = float(mesh.area.sum())
@@ -630,6 +707,9 @@ def audit(case, out, *, surface=None, overrides=None, absolute=.0005, components
             if crease is not None:
                 row['referenceSharpEdgesToMeshPatch'] = crease
         report['patches'][name] = row
+    if probe_worst:
+        probe_worst_samples(report['patches'], probes, floor)
+        probes.clear()
     mt = np.concatenate(mesh_triangles) if mesh_triangles else np.empty((0, 3), np.int64)
     mr = np.concatenate(mesh_regions) if mesh_regions else np.empty(0, str)
     report['junctions'] = interface_reports(sp, st, mapped, mp, mt, mr, mesh_edges, source_edges)
@@ -662,6 +742,8 @@ def main():
     parser.add_argument('--components', type=int, default=5, help='number of largest components detailed per threshold')
     parser.add_argument('--require-component-count', action='store_true',
                         help='fail if the whole written boundary and input have different component counts')
+    parser.add_argument('--probe-worst', action='store_true',
+                        help='find the closest mesh patch at the worst input sample of each named region')
     parser.add_argument('--json-only', action='store_true', help='skip writing ParaView data')
     args = parser.parse_args()
     case, out = args.case.resolve(), args.out.resolve()
@@ -674,7 +756,7 @@ def main():
         parser.error('--absolute must be finite and positive, and --components nonnegative')
     try:
         result = audit(case, out, surface=args.surface, overrides=overrides, absolute=args.absolute,
-                       components_limit=args.components, export=not args.json_only)
+                       components_limit=args.components, export=not args.json_only, probe_worst=args.probe_worst)
     except (KeyError, OSError, RuntimeError, ValueError, re.error) as exc:
         parser.exit(1, f'{exc}\n')
     topology = result['boundaryComponents']

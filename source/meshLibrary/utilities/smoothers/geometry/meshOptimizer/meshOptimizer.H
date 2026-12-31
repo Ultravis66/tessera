@@ -43,6 +43,8 @@ SourceFiles
 #include "HashSet.H"
 #include "boundBox.H"
 
+#include <memory>
+
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 namespace Foam
@@ -53,6 +55,7 @@ class meshOctree;
 class meshSurfaceEngine;
 class plane;
 class partTetMesh;
+struct wallPoints;
 
 /*---------------------------------------------------------------------------*\
                         Class meshOptimizer Declaration
@@ -76,30 +79,18 @@ class meshOptimizer
         //- enforce constraints
         bool enforceConstraints_;
 
-        //- stop untangling after this many global iterations without a
-        //- lower bad-face count (0: off, the stock behaviour)
+        //- stop a round of untangling after this many iterations without a clearly
+        //- lower bad-face count (0: off, five iterations without any lower count)
         label untangleStagnationLimit_;
 
         //- name of the subset contaning tangled points
         word badPointsSubsetName_;
 
-        //- optional surface octree for boundary point re-projection
-        //- during volume optimization. Null by default (no constraint).
-        const meshOctree* surfaceOctreePtr_;
+        //- the walls that the boundary points stay on (none: they go where the untangling puts them)
+        std::shared_ptr<const wallPoints> wall_;
 
-        //- point-patch membership indexed by boundary-point index
-        const VRWGraph* bndPointPatchesPtr_;
-
-        //- mapping: global mesh point label -> boundary point index
-        //- (-1 if interior point). Indexed by global point label.
-        const labelLongList* globalToBoundaryPointPtr_;
-
-        //- boundary points at feature curve corners (3+ patches, fully locked)
-        const labelHashSet* featureCornerPointsPtr_;
-
-        //- feature curve tangent vectors indexed by boundary point
-        //- zero vector = not a feature curve point
-        const vectorField* featureCurveTangentsPtr_;
+        //- faces that the last untangling left inverted
+        label nBadFacesLeft_;
 
     // Private member functions
         //- return mesh surface
@@ -242,7 +233,7 @@ public:
         //- stored into a point subset
         void enforceConstraints(const word subsetName="badPoints");
 
-        //- stop untangleMeshFV after n global iterations that did not
+        //- end a round of untangleMeshFV after n iterations that did not
         //- lower the best bad-face count by at least 2% (the bad faces
         //- left cannot be untangled by moving the free points)
         void stopUntanglingWhenStagnant(const label n)
@@ -250,17 +241,14 @@ public:
             untangleStagnationLimit_ = n;
         }
 
-        //- set optional surface constraint for boundary point re-projection
-        //- during volume optimization. All three pointers must be non-null
-        //- to activate. Pass null to disable (default).
-        void setSurfaceConstraint
-        (
-            const meshOctree* octreePtr,
-            const VRWGraph* bndPointPatchesPtr,
-            const labelLongList* globalToBoundaryPointPtr,
-            const labelHashSet* featureCornerPointsPtr = NULL,
-            const vectorField* featureCurveTangentsPtr = NULL
-        );
+        //- boundary points slide on their patches from now on
+        void keepOnSurface(const meshOctree& octree);
+
+        //- they may leave them again
+        void letGo() { wall_.reset(); }
+
+        //- faces that the last untangling left inverted
+        label nBadFacesLeft() const { return nBadFacesLeft_; }
 
         //- lock the cells which shall not be modified
         template<class labelListType>

@@ -37,6 +37,7 @@ SourceFiles
 #ifndef VRWGraph_H
 #define VRWGraph_H
 
+#include <algorithm>
 #include "labelLongList.H"
 #include "graphRow.H"
 #include "DynList.H"
@@ -189,6 +190,10 @@ public:
 
             //- Reset the size of the given row
             inline void setRowSize(const label rowI, const label newSize);
+
+            //- Room in the tables for so many rows and elements more, see
+            //- LongList::reserveTable
+            inline void reserveTables(const label nRows, const label nElements);
 
             //- Clear the graph
             inline void clear();

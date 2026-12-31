@@ -1,0 +1,11 @@
+case,path,baseline_threads,baseline_matches_one_thread,prior_failures,current_failures,patches,boundary_faces,identical
+propeller_offset_layers,cut,1,True,70,69,4,49845,True
+layer_rows_airfoil_cut_cells,cut,1,True,53,50,7,15614,True
+layer_fallback_acute_notch,cut,1,True,17,16,7,16398,True
+blade_sides_cross,cut,1,True,8,6,4,3649,True
+naca0012_wing_tip_offset_layers,cut,1,True,95,74,4,18215,True
+thin_plate_sharp_edges,cut,1,True,0,0,7,3487,False
+bar_leaning_thick_layers,cut,1,True,2,2,2,10293,False
+hexagonal_prism_fans_in_blocks,cut,1,True,0,0,4,5272,False
+prism_12_sides_fans_in_blocks,cut,1,True,2,1,4,8053,False
+spheres_packed_in_box,cut,1,True,61,57,2,15439,False

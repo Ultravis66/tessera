@@ -1,0 +1,24 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+surfaceFile     "constant/geom.stl";
+maxCellSize     1;
+localRefinement
+{
+    b0 { cellSize 1; }
+    b1 { cellSize 1; }
+}
+renameBoundary
+{
+    defaultType wall;
+    newPatchNames { outer { newName outer; type patch; } }
+}
+cutCell
+{
+    enabled yes;
+}

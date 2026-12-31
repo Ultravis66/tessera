@@ -26,6 +26,7 @@ Description
 \*---------------------------------------------------------------------------*/
 
 #include "triSurfacePatchManipulator.H"
+#include "parallelLists.H"
 #include "helperFunctions.H"
 #include "demandDrivenData.H"
 
@@ -67,59 +68,35 @@ void triSurfacePatchManipulator::allocateFeatureEdges()
 
 void triSurfacePatchManipulator::createPatches()
 {
-    nPatches_ = 0;
     facetInPatch_.setSize(surf_.size());
-    facetInPatch_ = -1;
 
-    const VRWGraph& faceEdges = surf_.facetEdges();
     const VRWGraph& edgeFaces = surf_.edgeFacets();
+    const label nTri = surf_.size(), nEdges = edgeFaces.size();
 
-    forAll(facetInPatch_, triI)
+    //- triangles of the same region that share an edge which is no feature edge, and no other triangle has
+    joinedSets sets(nTri);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nEdges)) schedule(static)
+    # endif
+    for( label edgeI = 0; edgeI < nEdges; ++edgeI )
     {
-        if( facetInPatch_[triI] != -1 )
+        if( featureEdges_[edgeI] || edgeFaces.sizeOfRow(edgeI) != 2 )
             continue;
 
-        labelLongList front;
-        front.append(triI);
-        facetInPatch_[triI] = nPatches_;
-
-        while( front.size() )
-        {
-            const label fLabel = front.removeLastElement();
-
-            const constRow fEdges = faceEdges[fLabel];
-
-            forAll(fEdges, feI)
-            {
-                const label edgeI = fEdges[feI];
-
-                //- check if th edges is marked as a feature edge
-                if( featureEdges_[edgeI] )
-                    continue;
-
-                const constRow eFaces = edgeFaces[edgeI];
-
-                //- stop at non-manifold edges
-                if( eFaces.size() != 2 )
-                    continue;
-
-                label neiTri = eFaces[0];
-                if( neiTri == fLabel )
-                    neiTri = eFaces[1];
-
-                //- do not overwrite existing patch information
-                if( surf_[fLabel].region() != surf_[neiTri].region() )
-                    continue;
-                if( facetInPatch_[neiTri] != -1 )
-                    continue;
-
-                facetInPatch_[neiTri] = nPatches_;
-                front.append(neiTri);
-            }
-        }
-
-        ++nPatches_;
+        const label a = edgeFaces(edgeI, 0), b = edgeFaces(edgeI, 1);
+        if( surf_[a].region() == surf_[b].region() )
+            sets.join(a, b);
     }
+
+    //- a patch is named by its first triangle, and they are numbered in that order
+    const rawList<label>& first = sets.roots();
+    rawList<label> number;
+    nPatches_ = numberInOrder(number, nTri, [&](const label triI) { return first[triI] == triI; });
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nTri)) schedule(static)
+    # endif
+    for( label triI = 0; triI < nTri; ++triI )
+        facetInPatch_[triI] = number[first[triI]];
 
     Info << "Created " << nPatches_ << " surface patches" << endl;
 }

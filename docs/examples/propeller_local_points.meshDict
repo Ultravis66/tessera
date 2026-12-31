@@ -1,0 +1,52 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+
+surfaceFile     "constant/geometry.fms";
+maxCellSize     0.1;
+localRefinement
+{
+    rotor
+    {
+        cellSize                0.00625;
+        refinementThickness     0.00625;
+    }
+}
+
+
+
+
+cutCell
+{
+    enabled true;
+}
+
+objectRefinements
+{
+    pinch39342
+    {
+        type sphere;
+        centre ( 0.89784010750193466 0.10833333333333588 0.33332325928074047 );
+        radius 0.00625;
+        cellSize 0.00078125;
+    }
+    pinch430906
+    {
+        type sphere;
+        centre ( 0.78176095259311262 -0.072896573153389821 -0.050908073639359903 );
+        radius 0.00625;
+        cellSize 0.000390625;
+    }
+    pinch450340
+    {
+        type sphere;
+        centre ( 0.81627185231569688 0.12081547118255037 -0.26670931534623399 );
+        radius 0.00625;
+        cellSize 0.00078125;
+    }
+}

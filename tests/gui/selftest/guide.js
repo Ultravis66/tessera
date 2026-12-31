@@ -16,13 +16,13 @@ export async function run(ctx, app) {
     t.check(/one page/i.test(t.one('#guideText h3').textContent), 'the first section is shown (' + t.one('#guideText h3').textContent + ')');
     t.check(t.all('#guideText ol li').length >= 4, 'a numbered list is rendered');
 
-    // another section: the comparison table of the three wall methods
-    const link = t.all('.guideToc a').find((a) => /Three ways/.test(a.textContent));
-    t.check(!!link, 'the section on the three wall methods is listed');
+    // another section: the table that compares the mesh paths and offset layers
+    const link = t.all('.guideToc a').find((a) => /Choose the 3D mesh/.test(a.textContent));
+    if (!t.check(!!link, 'the section on the 3D mesh paths is listed')) return;
     link.click();
-    await t.until(() => /Three ways/.test(t.one('#guideText h3').textContent), 'that section');
+    await t.until(() => /Choose the 3D mesh/.test(t.one('#guideText h3').textContent), 'that section');
     const cells = t.all('#guideText table.guideTable th').map((x) => x.textContent);
-    t.check(cells.some((c) => /Snapped/.test(c)) && cells.some((c) => /Offset layers/.test(c)), 'its table has the three methods (' + cells.join(' | ') + ')');
+    t.check(cells.some((c) => /Snapped/.test(c)) && cells.some((c) => /Cut cell/.test(c)) && cells.some((c) => /Offset layers/.test(c)), 'its table has both paths and offset layers (' + cells.join(' | ') + ')');
     t.check(t.all('#guideText b').length > 0 && !/\*\*/.test(t.one('#guideText').textContent), 'bold text is rendered, no raw markers left');
 
     // search

@@ -144,7 +144,7 @@ class Run:
     def __init__(self, tid, d):
         self.id, self.dir = tid, d
         self.status = (d / 'STATUS').read_text().strip() if (d / 'STATUS').exists() else 'no STATUS'
-        self.ok = self.status.startswith('PASS') or self.status.startswith('FAIL')   # a mesh was made
+        self.ok = self.status.startswith(('PASS', 'REVIEW', 'FAIL'))   # a mesh was made
         self.passed = self.status.startswith('PASS')
         self._mesh = None
         self._log = None
@@ -966,7 +966,17 @@ cut_generic('C_skew', 'cutCell/repairMaxSkewness 2', repairMaxSkewness=2)
 cut_generic('C_nonOrtho', 'cutCell/repairMaxNonOrtho 60', repairMaxNonOrtho=60)
 cut_generic('C_absorb', 'cutCell/absorbFraction 0.01', absorbFraction=0.01)
 cut_generic('C_drop', 'cutCell/dropFraction 0.5', dropFraction=0.5)
-cut_generic('C_noSlide', 'cutCell/slideLayersAtEndPlanes false', slideLayersAtEndPlanes=False)
+
+
+@test('C_noSlide', 'Cut cells', 'cutCell/slideLayersAtEndPlanes false', base='P',
+      change=lambda md, d: (md.update(cutCell=cut(slideLayersAtEndPlanes=False)), bl(md, **wall_layers())))
+def _(r, R):
+    # (the layers that cross the end planes are left out, and the runner says so: that is what the setting does)
+    ref = R['C_pipe_layers']
+    good = r.status.startswith(('PASS', 'REVIEW(layers)')) and differs(r, ref)
+    return 'works' if good else 'BROKEN', 'without the slide layers are missing at the inlet and the outlet: %s' % r.status.split(' ')[0]
+
+
 cut_generic('C_noVolume', 'cutCell/optimiseVolume false', optimiseVolume=False)
 cut_generic('C_closed', 'cutCell/finalRepairKeepWallClosed true', finalRepairKeepWallClosed=True)
 

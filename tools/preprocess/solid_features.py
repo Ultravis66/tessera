@@ -144,7 +144,7 @@ def clip_edge(shell, planes, name, tol):
 
 def topology(m):
     """Two consistently opposed incident triangles per edge of a closed, oriented shell."""
-    if not len(m.T) or any(m.checks().values()) or not np.isfinite(m.P).all():
+    if not len(m.T) or any(v for k, v in m.checks().items() if k != 'foldedTriangles') or not np.isfinite(m.P).all():
         raise OpError('the edit needs a closed surface with clean triangles; check Repair')
     directed = m.T[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
     edges, inv, _ = m._edges()
@@ -419,8 +419,131 @@ def triangulate_rim(model, directed, centre):
     raise OpError('the planar rim could not be filled without holes or overlapping faces')
 
 
+def rim_loops(directed):
+    """The closed loops of a rim, each as its points in the direction the new faces run along it."""
+    nxt = {int(a): int(b) for a, b in directed}
+    if len(nxt) != len(directed):
+        raise OpError('the selection does not have a closed, unbranched rim')
+    loops = []
+    while nxt:
+        start = cur = next(iter(nxt))
+        loop = []
+        while cur in nxt:
+            loop.append(cur)
+            cur = nxt.pop(cur)
+        if cur != start:
+            raise OpError('the selection does not have a closed, unbranched rim')
+        loops.append(np.array(loop))
+    return loops
+
+
+def band_between(P, a, b):
+    """Triangles of a band between two closed loops of points. Loop a runs the way the band's faces run along it,
+    loop b the same way round (against the band's faces). The band starts at the closest pair of points and takes
+    its next point from the loop that is behind along its length, so loops of different point counts go together."""
+    pa, pb = P[a], P[b]
+    d = np.linalg.norm(pa[:, None, :] - pb[None, :, :], axis=2)
+    i0, j0 = np.unravel_index(np.argmin(d), d.shape)
+    a, b = np.roll(a, -i0), np.roll(b, -j0)
+
+    def along(loop):
+        q = P[np.r_[loop, loop[0]]]
+        t = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
+        if t[-1] <= 0:
+            raise OpError('a rim of the selection has no length')
+        return t / t[-1]
+
+    ta, tb = along(a), along(b)
+    na, nb = len(a), len(b)
+    i = j = 0
+    tri = []
+    while i < na or j < nb:
+        if j == nb or (i < na and ta[i+1] <= tb[j+1]):
+            tri.append((a[i], a[(i+1) % na], b[j % nb]))
+            i += 1
+        else:
+            tri.append((b[(j+1) % nb], b[j], a[i % na]))
+            j += 1
+    return np.array(tri)
+
+
+def segments_cross(P, segments, triangles, chunk=2000000):
+    """True if one of the segments passes through the inside of one of the triangles (pairs that share a point
+    are left out: they meet there)."""
+    if not len(segments) or not len(triangles):
+        return False
+    v0, v1, v2 = (P[triangles[:, k]] for k in range(3))
+    e1, e2 = v1 - v0, v2 - v0
+    eps = 1e-9
+    step = max(1, chunk // len(triangles))
+    for k in range(0, len(segments), step):
+        seg = segments[k:k+step]
+        o = P[seg[:, 0]][:, None, :]
+        dirs = (P[seg[:, 1]] - P[seg[:, 0]])[:, None, :]
+        h = np.cross(dirs, e2[None])
+        det = np.einsum('tk,stk->st', e1, h)
+        ok = np.abs(det) > 1e-300
+        f = np.where(ok, 1.0/np.where(ok, det, 1.0), 0.0)
+        sv = o - v0[None]
+        u = f*np.einsum('stk,stk->st', sv, h)
+        q = np.cross(sv, e1[None])
+        v = f*np.einsum('stk,stk->st', np.broadcast_to(dirs, q.shape), q)
+        t = f*np.einsum('tk,stk->st', e2, q)
+        hit = ok & (u > eps) & (v > eps) & (u + v < 1 - eps) & (t > eps) & (t < 1 - eps)
+        if hit.any():
+            shared = (seg[:, :, None, None] == triangles[None, None, :, :]).any(axis=(1, 3))
+            if (hit & ~shared).any():
+                return True
+    return False
+
+
+def edges_of(triangles):
+    e = np.sort(triangles[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    return np.unique(e, axis=0)
+
+
+def bridge_rims(model, directed, sel, kept):
+    """A band of faces between the two rims a removed feature leaves in two different planes: a gap between two
+    parts of a shaft, a groove round a body. (One flat face cannot close those.)"""
+    loops = rim_loops(directed)
+    if len(loops) != 2:
+        raise OpError('the feature rim must lie in one plane to heal it with one face, or be two closed loops '
+                      'to join them with a band (this selection has %d loops out of one plane)' % len(loops))
+    new = band_between(model.P, loops[0], loops[1][::-1])
+    q = model.P[new]
+    normals = np.cross(q[:, 1]-q[:, 0], q[:, 2]-q[:, 0])
+    size = np.linalg.norm(np.ptp(model.P[np.unique(directed)], axis=0))
+    if np.any(np.linalg.norm(normals, axis=1) <= 1e-14*size*size):
+        raise OpError('the band between the two rims would have faces without area')
+    # the band does not fold back onto the faces it meets along the rims
+    retained = model.T[np.unique(kept)]
+    r = model.P[retained]
+    rn = np.cross(r[:, 1]-r[:, 0], r[:, 2]-r[:, 0])
+    of_edge = {}
+    for t, n in zip(retained, rn):
+        for i in range(3):
+            of_edge[int(t[i]), int(t[(i+1) % 3])] = n
+    for t, n in zip(new, normals):
+        for i in range(3):
+            m = of_edge.get((int(t[(i+1) % 3]), int(t[i])))
+            if m is not None and (n @ m) < -(1 - 1e-9)*np.linalg.norm(n)*np.linalg.norm(m):
+                raise OpError('the band between the two rims would fold back onto a retained face')
+    # nor passes through a retained face, or through itself
+    other = model.T[~sel]
+    pts = model.P[other]
+    lo, hi = q.min(axis=(0, 1)), q.max(axis=(0, 1))
+    pad = 1e-9*size
+    other = other[((pts.max(axis=1) >= lo - pad) & (pts.min(axis=1) <= hi + pad)).all(axis=1)]
+    if segments_cross(model.P, edges_of(new), other) or segments_cross(model.P, edges_of(other), new):
+        raise OpError('the band between the two rims would intersect another part of the surface')
+    if segments_cross(model.P, edges_of(new), new):
+        raise OpError('the band between the two rims would cross itself')
+    return new
+
+
 def remove_and_heal(model, patches, name=None):
-    """Replace the selected connected feature by a cap fitted to its planar rim."""
+    """Replace the selected connected feature by a cap fitted to its planar rim, or, where it leaves two rims
+    out of one plane, by a band of faces between the two."""
     edges, faces = topology(model)
     for patch in patches or []:
         unique_region(model, patch)
@@ -440,8 +563,9 @@ def remove_and_heal(model, patches, name=None):
     centre = pts.mean(axis=0)
     _, s, axes = np.linalg.svd(pts-centre, full_matrices=False)
     tol = np.linalg.norm(np.ptp(pts, axis=0)) * 1e-8
-    if s[1] <= tol or np.max(np.abs((pts-centre) @ axes[-1])) > tol:
+    if s[1] <= tol:
         raise OpError('the feature rim must be planar to heal it with one face')
+    planar = np.max(np.abs((pts-centre) @ axes[-1])) <= tol
     kept = np.where(sel[faces[rim, 0]], faces[rim, 1], faces[rim, 0])
     # Wind the cap against the retained triangles on each rim edge.
     side = {}
@@ -450,8 +574,11 @@ def remove_and_heal(model, patches, name=None):
             a, b = int(t[i]), int(t[(i+1)%3])
             side[min(a,b), max(a,b)] = (b,a)
     directed = np.array([side[tuple(e)] for e in cut])
-    new = triangulate_rim(model, directed, centre)
-    check_cap_clear(model.P, model.T[~sel], new, centre, axes, tol)
+    if planar:
+        new = triangulate_rim(model, directed, centre)
+        check_cap_clear(model.P, model.T[~sel], new, centre, axes, tol)
+    else:
+        new = bridge_rims(model, directed, sel, kept)
     labels = body_labels(model, faces)
     target = labels[np.flatnonzero(sel)[0]]
     if np.any(labels != target):
@@ -471,4 +598,4 @@ def remove_and_heal(model, patches, name=None):
     candidate._drop_empty_patches()
     topology(candidate)
     model.P, model.T, model.R, model.patches = candidate.P, candidate.T, candidate.R, candidate.patches
-    return 'remove and heal ' + ', '.join(patches) + ' into patch ' + name
+    return 'remove and heal ' + ', '.join(patches) + (' into patch ' if planar else ', its two rims joined by a band in patch ') + name

@@ -2324,3 +2324,1475 @@ Scripts (not in the repository): `r14/patch_*.py` (each change), `r14/build_a.sh
 corner of the hub to the mesh), `r14/nearfaces.py`, `r14/large_f.sh`, `audit14.sh` and
 `aud14cmp.py`, `topo14.py`, `newcases14.sh`, `gold14.sh`, `verify_g14.sh`, in the author's test
 folder (not part of the repository).
+
+## Fifteenth round (2026-12-08, evening): the trailing edge at a flat tip, and all threads
+
+The user's NACA 0012 wing with flat tips and 12 offset layers (0.1 mm first, 10 mm in all, cells
+of 1 mm at the wall, 1.35 million cells) came out of release 2.1.0 with its tips "a little
+mangled": the first pass loses the layers at 4 places, both ends of the trailing edge, with 192
+wall faces off the surface up to 2.1 mm, and the retreat then thins the layers there for eight
+rounds and still ends with 682 faces off (228 s on 32 threads). The user then asked how the mesher
+scales with the whole machine (16 cores, 32 threads): on 32 threads 2.1.0 kept six busy on
+average on Rotor 37 and took 120 s there, where release 2.0.0, with one meshing pass and no wall
+check, takes 41 s.
+
+### The changes
+
+1. **A foot in the corner where a fan's line ends** (`cutLayerColumns.H`; `surfaceData::fanEdgeAt`
+   in `cutSurfaceData.H`). The trailing edge, a sharp edge with a fan of wedge columns, ends at the
+   flat tip in a corner among edges without a fan (the outline of the tip). A foot in that corner
+   lies on all of them, and `knifeEdgeAt` takes the last of the edges at the least distance: one of
+   the tip's. That foot was then not on the fan's edge, and the columns over the corner with feet
+   there and on the trailing edge were no wedges but columns on a wall face without area: pinched,
+   made as one invalid cell each, absorbed by the final repair, a lump of wall as high as the
+   layers. Now, where the edge found has no fan, the edges with a fan within the same tolerance
+   are asked too (`fanEdgeAt`), and a foot on one of them stands on the fan's edge.
+2. **Feet on a fan's edge stay where they are in the pointed-face rule** (`cutLayerColumns.H`). A
+   face whose wall image is turned over or without area has its feet put into one point, their
+   mean on the wall (the rule that removed the last lumps on the propeller's blade roots). At the
+   end of the trailing edge a face reaches round the corner, with feet on the edge, on the lower
+   wall and on the tip: its feet went into their mean, and those of a face in the corner into
+   theirs beside it, and the fan's wedges next to them were left with feet off the edge: no column
+   for several, a lump absorbed for another. Now a face with feet on a fan's edge is pointed only
+   into the point most of its feet share (the first such in the face's order), and only when every
+   one of its feet on the fan's edge stands there already (the corner, where the hairs meet);
+   otherwise it keeps its feet.
+3. **Cells closed by topology** (`zipUpCells` in `cartesianMeshGeneratorFinalise.C`, last step of
+   `finaliseMesh`). Change 2 moves a foot into the corner, and the side of its column then runs
+   along the trailing edge from there over the feet of other columns that it does not have: on the
+   user's wing two cells whose edges along there are each in one of their faces, closed in shape
+   but not by topology (`checkMesh -allTopology`: "Open cells found, number of cells: 2. This
+   problem may be fixable using the zipUpMesh utility"; the standard check passes the mesh). As
+   OpenFOAM's `zipUpMesh`: the edges of such a cell that are each in one of its faces are chained,
+   and a chain from one end of such an edge to the other gives the points to put in every face
+   that has that edge, in their order along it; the cell beyond is closed in the next cycle. Unlike
+   `zipUpMesh`, which stops the program at a cell with an edge in more than two of its faces, such
+   a cell is passed over, and a point goes in only where the chain is straight (every point
+   between the ends, in order, within a millionth of the edge's length off it). No point moves and
+   no face changes its shape. On the user's wing: 4 faces in 2 cycles, no open cell left. The log
+   says so ("Zip-up: ..."), and says nothing where every cell is closed.
+4. **All threads, the same mesh.** The stages that ran on one thread now run on all of them and give
+   the same mesh, bit for bit, at any thread count:
+   - the cut-cell repair (`cutCellRepair.H`): every look the loop over the small cells will need in
+     a round is made at the round's start, on all threads, with the cells it reads (three rings
+     round its cells) and the stamp of the last change before it. In its turn the loop takes such a
+     look while none of those cells has changed since; otherwise it has the look made again,
+     together with those of the next items that are out of date. The changes and their order are
+     those of one thread. The faces of each cell and the faces round each point are built in
+     parallel (counted, filled in any order, each list then sorted by face);
+   - the other cut stages: the distance field, clipping by the flat boundaries, closing the cells,
+     planes and repair, the final repair and writing the cut mesh;
+   - the layer columns and fans: the first feet and hairs, the fan's relaxation (the images of the
+     faces measured together first, from the feet as they stand), the pointed-face rule (every face
+     looked at together from the feet as the round finds them, a face with a foot moved earlier in
+     the round again in its turn), and the sweeps that even out the feet. A move in a sweep waits
+     for its own foot's move in the sweep before, for the moves of its lower-numbered neighbours in
+     the same sweep and for those of its higher-numbered neighbours in the sweep before; the moves
+     are put in steps by that (`sweepSteps`), and the moves of a step are made together. Two
+     neighbours' moves always lie in different steps, in the order the sweeps make them, so every
+     move reads the feet the sweeps one after the other give it;
+   - the stages after the cut (`cartesianMeshGenerator*.C` and the mesh classes they use): the mesh
+     quality and its repair, face decomposition, renumbering, the new boundary, the wall check, the
+     skewness smoother, and writing long lists (`asciiListWriter.H`: points, faces, owner and
+     neighbour as text in pieces made on the threads and written in order, into a file or a string
+     only; the writer checks its text of the first entries against OpenFOAM's own).
+
+   The rules throughout: what each item makes goes to its own place in a list sized beforehand;
+   what depends on order is done in that order; no sum of floating-point numbers depends on the
+   order of the threads.
+
+### What went wrong on the way
+
+**The shared point for every pointed face.** Change 2 first applied to every face the rule turns
+to a point: into the point most of its feet share, or not at all. On the 74 stress meshes the thin
+plate with offset layers went from no face off to 11, up to 6.4 mm, and the second blade on the hub
+seam from none to 15: there the mean of the feet was what kept the columns. Kept for faces with
+feet on a fan's edge only.
+
+**The shared point only at a corner, or only on the line.** Two narrower variants, a face with feet
+on the fan's edge pointed only where the shared point is the corner where the fan's line ends, or
+only where it lies on the line: the thin plate with offset layers then took all six rounds of the
+retreat and ended with 74 faces off, up to 50 mm, at one place. Rejected.
+
+**A mesh reader that lost long faces.** The first count of the open cells, with a quick reader of
+the face list, found dozens of open cells round the corner: OpenFOAM writes a face of more than ten
+points over several lines, and the reader missed those faces and numbered the rest wrongly. With
+the reader of `tools/summary/surface_fidelity.py` the count agrees with `checkMesh`: two.
+
+### Results
+
+The user's wing and coarser variants of it, the first pass (`retreatFromFailedColumns 0`), wall
+faces off the surface by the mesher's wall check, release 2.1.0 and now (`offsurf.py` agrees on
+the user's wing: none, the farthest point 0.26 µm off):
+
+| mesh | cells at the wall, layers | 2.1.0 | now |
+|---|---|---|---|
+| the user's wing | 1 mm, 0.1 to 10 mm | 192, up to 2.1 mm, 4 places | 0 |
+| V1 | 4 mm, 0.2 to 20 mm | 76 | 0 |
+| V5 (regression case `naca0012_wing_tip_offset_layers`) | 8 mm, 0.4 to 40 mm | 86, 3 places | 0 |
+| V3 | 2.5 mm, 0.1 to 10 mm | 302 | 77, all under 0.13 mm, along the trailing edge |
+| V2 | 2.5 mm, 0.15 to 15 mm | 325 | 76 |
+| V6 | 4 mm, 0.2 to 20 mm, cells to 0.5 m far off | 218 | 72, one place at a tip |
+| V4 | 6 mm, 0.3 to 30 mm | 199 | 142 |
+
+With the retreat on, the user's wing: 2.1.0 eight passes, 682 faces off after the last, 228 s on 32
+threads; now one pass, none off, 17 s (17 to 19 s from run to run, with change 3 too); release 2.0.0 one pass, 159 faces off up to 2.1 mm (`offsurf.py`), 22.5 s.
+
+Meshing time on the 16-core machine (32 threads). Rotor 37 and the propeller give the same mesh
+with 2.1.0 and now, bit for bit, at every thread count; the user's wing a better one now; 2.0.0
+other meshes, with one pass and no wall check:
+
+| mesh | threads | 2.0.0 | 2.1.0 | now |
+|---|---|---|---|---|
+| Rotor 37, offset layers, 1.26 M cells, 3 passes | 1 | | 289 s | 262 s |
+| | 8 | 43.5 s | 130 s | 69 s |
+| | 16 | | 122 s | 60 s |
+| | 32 | 41.3 s | 120 s | 56 s |
+| propeller, offset layers, 1.78 M cells, 2 passes | 1 | | 174 s | 157 s |
+| | 8 | 45.6 s | 88 s | 46 s |
+| | 16 | | 85 s | 40 s |
+| | 32 | 42.7 s | 85 s | 40 s |
+| the user's wing, 1.35 M cells | 8 | 24.6 s | 228 s | 20 s |
+| | 32 | 22.5 s | 228 s | 17 s |
+
+From 1 to 32 threads Rotor 37 now runs 4.7 times as fast and the propeller 3.9 times (2.1.0: 2.4
+and 2.0). On 32 threads Rotor 37 takes 16.9 times its wall time in CPU time (2.1.0: 6.4; threads
+waiting between parallel loops count too); fewer than 1.5 threads are busy for 2.6 s of its 56 s. Its three passes take 18, 14 and 24 s (the last with
+the quality repair and the writing).
+
+The 74 stress meshes: 72 the same as with 2.1.0 (status, cells, rounds, faces off, farthest point,
+places, coverage); the two blades on the hub seam keep their layers on 3 and 2 more faces of the
+outer edge (single cells without layers 171 to 168 and 208 to 206 faces; coverage 92.8 to 93.0 %
+and 97.7 to 98.0 %), still with no face off. In all: 5667 faces off, 56 meshes without one, 90
+rounds of the retreat, as with 2.1.0; meshing time 3156 s to 3039 s (2 threads each, 8 at a
+time).
+
+### Checks
+
+- **Regression** on OpenFOAM 13 and 14 with the final build: the 42 cases (the 41 before and the new
+  `naca0012_wing_tip_offset_layers`, V5 above, with goldens for both versions) identical to their
+  goldens on one thread; on OpenFOAM 14 with 8 threads the 41 the same as 2.1.0 with 8 threads but
+  for the 4 cases whose threaded runs vary from run to run in 2.1.0 too.
+- **The same mesh at any thread count**: Rotor 37 and the propeller with 1, 8, 16 and 32 threads, and
+  the same as 2.1.0 (by checksum of the written mesh); the regression on 1 and 8 threads; the
+  robustness suite on 1 and 4 threads, every one of its 141 meshes the same.
+- **Robustness suite** (36 cases, 4 paths, 144 runs, one thread) against 2.1.0: 124 runs GOOD with
+  either; 139 meshes the same by checksum and the 3 runs that make no mesh the same by status; two
+  differ, both cut cells with offset layers and both from changes 1 and 2 (the builds with only the
+  parallel stages make 2.1.0's meshes there): `acute_notch` makes 21 faces of the outer edge single
+  cells without layers instead of 29, with the same 200 faces off up to 32 mm as 2.1.0 (the notch
+  is sharper than the cells; verdict AREA with both) and one cell more absorbed by the final
+  repair; `coincident_with_boundary` 17 instead of 27, faces over 70 degrees 16 to 13, no face off
+  with either.
+- **Stress set**: as in the results above. Change 3 changes none of the 74 stress meshes and none of
+  the 141 robustness meshes (byte for byte).
+- **Boundary and topology** on the user's wing and on V5, the final build against 2.1.0:
+  - every cell closed by topology (`ztop.py`, and `checkMesh -allTopology`), as with 2.1.0; without
+    change 3 the user's wing had the two cells of change 3's paragraph;
+  - no cell with a singular least-squares matrix (`lsq2.py`; 2.1.0 has 2 with a ratio under 1e-4 on
+    the user's wing) and no cell open in shape (`opencell.py`);
+  - every edge of the boundary in two boundary faces (`nmedge.py`; 2.1.0 has 2 in 6 and 4 faces on
+    the user's wing, at the corner of the trailing edge and the tip, where `checkMesh` calls the
+    lower side multiply connected; without change 3, 3 edges in one face each);
+  - the boundary audit (`tools/summary/boundary_audit.py`): no open and no non-manifold edge; every
+    wall point on a wall to 2e-17 m (2.1.0: up to 0.70 mm off on the lower side and 0.20 mm on the
+    upper side of the user's wing, 8.3 mm on the upper side and 0.15 mm on the tip of V5); no wall
+    face that cannot be cut into triangles (2.1.0: 14 on the user's wing, 1 on V5); the mesh's walls
+    more than half a cell off the surface nowhere (2.1.0: 11 spots on the user's wing, 5 on V5); the
+    other way, the tip's surface more than half a cell from the mesh's tip at 5 spots on the user's
+    wing (2.1.0: 7; three of them long slivers of the surface's triangles near the lower edge of the
+    tip, 0.8 to 1.0 mm off, the same with both; at the end of the trailing edge 0.7 mm at most, with
+    2.1.0 2.9 mm) and nowhere on V5 (2.1.0: 5); the area of each wall within 0.5 % of the surface's,
+    as with 2.1.0 (V5's upper side 0.17 % over to 0.11 %);
+  - the stricter checks of `checkMesh -allGeometry` find about as many weak cells and faces as with
+    2.1.0, from the cut cells and the layers (the user's wing: decomposition tets 1014 to 814 faces,
+    small determinant 49272 to 48473 cells, concave 39420 to 38674 cells, small interpolation
+    weight 5122 to 5171 faces, small volume ratio 3758 to 3840 faces); change 3 changes none of
+    these counts.
+- **Schema**: `schema/meshDict.schema.yaml` made again from the source (its references to source lines
+  only) and checked by `tests/schema/check_schema.py`.
+
+### Left
+
+- **A turned box with a thick stack and fans in blocks** (`box_fans_in_blocks` of the stress set,
+  12 layers 0.1 m thick on cells of 5 cm): 2449 faces off up to 7.9 mm at 114 places after the six
+  rounds of the retreat, 2235 up to 8.2 mm on the second variant, as with 2.1.0. Without the
+  retreat 5313 faces off up to 102 mm: 285 blocks of the fans fail, 168 of them within a cell of a
+  corner of the box, and the final repair absorbs about 80 whole columns at the corners and along
+  the edges. Where three sharp edges with fans in blocks meet at a corner the blocks of the three
+  fans run into each other; that needs a block of its own for the corner, not a rule for feet.
+- **Open cells that are not straight**: the fans in blocks of the turned box and the swept wing
+  leave cells open by topology whose single edges do not lie in a line (48 and 5 on the
+  regression meshes, 25, 21, 5 and 1 on the stress meshes), as 2.1.0 does; change 3 passes them
+  over. And cells with an edge in more than two of their faces (8 on `propeller_cut_cells`, 1 on
+  `blade_on_slab_seam_cut_cells`, the hub seam and some robustness meshes), as in 2.1.0.
+- **A place at a tip on some sizes**: on V6 one face of the outer edge next to the trailing edge at
+  a tip gets no column (72 faces off); on V2 and V3 76 and 77 faces along the trailing edge, on V3
+  all under 0.13 mm.
+- **The trailing edge into a flat boundary**: the wing between flat walls of the stress set
+  (`R1_naca0012_offset_layers_target`) keeps 243 faces off up to 2.1 mm at 39 places where its
+  trailing edge meets the flat boundary; a junction, not this round's corner, unchanged.
+- **Rotor 37 takes three passes**: the first loses the layers at 28 places, 8 of them whole columns
+  absorbed by the final repair on the blades, the second at 5, the third at none. A pass costs 14
+  to 24 s on 32 threads, and the threads are all busy: a pass fewer is now worth more than any
+  thread.
+- **Work kept between rounds**: the round that remakes the best mesh after the last one is needed
+  on 2 of the 74 stress meshes; keeping that mesh instead was not worth it. A round cannot keep
+  the cut of the round before: it thins the layers where they failed, the outer edge moves there,
+  and the cut follows the outer edge.
+- Carried over: the floor of a fiftieth, very thick stacks, the propeller's blade-root ends, Rotor
+  37 without a tip gap, and an acute wedge of flow at a junction (fourteenth round).
+
+Scripts (not in the repository), in the author's test folder `perf_20261208`: `trun.sh` (one case,
+one build, one thread count, timed with a CPU sampler), `sweep.sh` and `sweep.tsv` (the thread
+sweep), `pana.py` (time and busy threads between log lines), `mtreg.py` and `cmpres.py` (the
+regression on any thread count against a golden or another run), `verify.sh`, `zipver.sh`
+(stress, robustness and audit runs), `audit.sh`, `ztop.py` (cells open by topology),
+`corner/` (the trailing-edge corner: `cornerslice.sh`, `edgeslice.sh`, `slice.py`, the variants
+in `regcand/`).
+
+## Sixteenth round (2026-12-08, night): a corner of a fan, columns on knife edges, a pass fewer
+
+Of the three places left open after the fifteenth round the user asked for two: a place that stays
+at a wing tip next to the trailing edge on some cell sizes, and Rotor 37's three meshing passes. The
+third, the turned box with fans in blocks (a corner where three fans in blocks meet), waits. On
+Rotor 37 the first pass of 2.1.0 loses the layers at 28 places, 8 of them whole columns absorbed by
+the final repair on the blades, and the second at 5: one pass is 14 to 24 s on 32 threads.
+
+### The changes
+
+1. **Two feet on a fan's edge as near as the edge is found are one point** (`cutLayerColumns.H`,
+   where coinciding images share one point). Two feet are one point of the wall where they lie
+   within a millionth of the distance between their cap points. At the corner where the wing's
+   trailing edge (a sharp edge with a fan of wedge columns) meets the flat tip, the foot of one ray
+   stood 0.00026 mm from the corner point beside it: on the fan's edge by the test that finds the
+   edge (a ten-thousandth of the hair), apart by the test for coinciding images. The wedge between
+   them had a face without area, neither layers nor one cell were valid under it, it got no column,
+   and a lump of wall one cell high stood at the corner (V6: 12 layers in cells of 3.9 mm). Now two
+   feet that both stand on a fan's edge are one point too where they lie within a ten-thousandth of
+   the shorter of their hairs of each other.
+2. **A column in front of a sharp convex edge without a fan stands on the edge**
+   (`cutLayerColumns.H`, `endOnKnifeEdge`, after the joins). Rotor 37's leading edges are
+   knife-sharp and slant through the grid, so they get no fan (the fans go along grid directions),
+   and the corners of the blunt trailing edges are sharp too. A column in front of such an edge has
+   the hairs of its cap points running to the edge and its feet spread along the walls on both
+   sides: its wall face is a strip a few hundredths of a millimetre wide along the edge, with the
+   cell's centre far to its side (skewness 7 to 17 on such faces, the cell otherwise valid). Where
+   neither layers nor one cell were valid there, or the one cell's boundary faces stayed over the
+   skewness limit (3.2), and no join with a neighbour helped, the final repair removed the cell: a
+   lump of wall as high as the layers. Now, where every foot of such a column lies within a tenth of
+   its hair of one line of sharp edges without a fan, the feet are put on the edge (each on the
+   nearest point of that line), if they then stand in one straight line: the column stands on the
+   edge like a wedge of a fan, one cell with no wall face, and the walls beside the edge keep their
+   faces up to it. Its feet become points of the line of sharp edges, as a fan's feet are, so that
+   every face along the edge (the walls beside it, the side faces of the columns) takes every such
+   point between its ends and divides the line the same way. The columns next to it that are one
+   cell or none and stand as near the same line go with it (64 at most): such columns come in rows
+   along the edge, and each alone left its neighbour leaning further. Kept only where every column
+   moved is then one valid cell with its other boundary faces within the limit, and every column
+   that shares a foot with them is as valid as before (one with layers still fits them, one cell no
+   more skewed than before or within the limit); else everything is put back. Not beside a fan or a
+   fan's block, nor with a foot that another rule placed (a rim, a flat boundary, a square hair, a
+   bent one). Up to four sweeps over the candidates, until one moves nothing; the log counts the
+   cells ("... stand on the edge instead of a sliver of wall beside it").
+3. **The layers taken away a round sooner where they are a tenth already** (`cutDistanceField.H`,
+   where the places of the retreat are read in). The retreat thins the layers towards a place to a
+   tenth of their thickness, and takes them away where they failed again (a fiftieth within three
+   quarters of a cell). Where the layers are as thin as a tenth already (towards the rim they share
+   with a wall without layers, in a narrow gap), the thinning changes nothing: the next mesh keeps
+   the lump, and only the round after takes the layers away. Rotor 37's second pass had one place
+   only, a face of the layers' outer edge left as wall 0.023 mm high where the layers thin towards
+   the rim of a blade's tip; its third pass took them away there. Now such a lump of the wall check
+   (by the thickness asked for there without the retreat), under a fifth of the layers' thickness
+   and not at a sharp convex edge, has the layers taken away at once, where that round is sure to
+   come and to find the lump as it is: another place of the same round thins the layers to half or
+   less, so the next mesh is made anyway, and no place of the round that is not such a lump reaches
+   as far as this one's thinning (each with its own radius and the slope back to the full layers,
+   half a cell more). A group of such lumps within reach of each other goes together.
+
+### What went wrong on the way
+
+**Layers in the column on the edge.** Change 2 first kept layers in a column on the edge where they
+fitted: the first cells were thin wedges on the edge, and three of them came out invalid in the
+finished mesh. One cell only.
+
+**A neighbour that leans further.** The next form let a neighbour that already leaned (skewness 3.2
+to 3.5, which the final repair had let stand) lean further: the final repair then removed it. A
+neighbour must stay as valid as it was; the rows along the edge, where each column was refused
+because of the next, then move together.
+
+**Open cells on the propeller and Rotor 37.** The logs of the propeller showed a warning of one open
+cell after the repair and a validity error in the end, and the audits (`checkMesh -allTopology`,
+`nmedge.py`) showed more: on the propeller 2 cells open by geometry (up to 0.07 % of their faces'
+area), 5 open by topology and 19 edges of the wall in one boundary face only; on Rotor 37 3 cells
+open by geometry (by 1.4e-6, just over checkMesh's limit), 11 by topology and 36 edges; 2.1.0 has
+none of them on either mesh. Two causes. Feet put on a curved edge across a bend of it: the wall
+face the column goes without then has area (the propeller's cell, near (0.778, 0.051, -0.072)); a
+column's feet on the edge must now stand in one straight line. And the line of the edge divided at
+a column's feet by its side faces but kept whole by the wall face beside it, where a neighbour's two
+feet span the column's: each edge of the line was then in one face of the cell and in one boundary
+face; the feet are now points of the line as a fan's feet are, and every face along it takes them.
+Both meshes then have none of these, as with 2.1.0. The repair of the cut cells had spent 41 rounds
+twice on the propeller's open cell, 9 s of its 47.
+
+**Fans in blocks on Rotor 37.** With `knifeEdgeFansOblique` the leading edges get fans in blocks:
+the first pass lost the layers at 202 places. Not a way.
+
+**Taking the layers away at once everywhere.** Change 3 first took them away at every lump where
+they are a tenth already. The robustness suite's long pipe, whose layered wall ends at its open
+ends, has all four places of its first pass beside the ends, where the layers thin to nothing:
+thinning there changed nothing, and the retreat ended after the second mesh (2.1.0: 76 faces off).
+Taken away at once, two of them went, but the walls round them changed, the other two (lumps of the
+cut 2.8 mm high where there are no layers) were taken away and given back, and the third mesh had
+84 faces off. Then only where another place of the round changes the layers: on the stress set a
+blade leaning in a gap has eight places where the gap keeps the layers at a tenth or a little more;
+taking one of them away while the others were thinned (by under 15 %) set off three more rounds and
+814 faces off, where 2.1.0 thins them all, sees nothing change, takes them all away and has none.
+Hence the reach of the other places and "half or less": with both, no stress or robustness mesh
+changes by change 3.
+
+### Results
+
+Rotor 37 (offset layers on every wall, cells of 1 mm at the walls, 0.45 mm of layers; 32 threads):
+
+| | 2.1.0 | now |
+|---|---|---|
+| places where the first pass loses the layers | 28 | 21 |
+| of them columns absorbed by the final repair | 8 | 5 |
+| places of the second pass | 5 | none |
+| meshing passes | 3 | 2 |
+| faces off the surface in the end (wall check), farthest | 159, 0.018 mm | 159, 0.018 mm |
+| cells | 1 264 497 | 1 264 315 |
+| wall time on 32 threads (the tree before this round beside it) | 53 s | 40 s |
+
+Change 3 changes no mesh of Rotor 37, only the number of passes: with changes 1 and 2 in their
+form before the last two conditions, three passes made the same mesh, bit for bit, as two passes
+with change 3. 30 columns stand on edges in the first pass, 28 in the second.
+
+The times are of that form (`ver19.sh`), on 1, 8, 16 and 32 threads 188, 50, 42 and 40 s, the
+tree before this round 53 s on 32 threads beside it, with the machine otherwise idle; the final
+form makes the same cells in the same passes and only adds points along the edges. When it was
+timed, the machine was busy with other work (both trees took a quarter longer); side by side
+there it took 0.73 of the time of the tree before on Rotor 37 (51 s against 70 s, four runs of
+each), as the earlier form did on the quiet machine (0.75: 40 s against 53 s), and the same time
+within one per cent on the propeller (47 s).
+
+The propeller (offset layers, 1.78 M cells): the first pass loses the layers at 5 places instead of 7
+and refines the cells at none instead of 2 (17 columns on edges), 3174 cells fewer; after its two
+passes the same 11 faces off, up to 0.21 mm, and no validity error.
+
+The wing with flat tips and its coarser variants of the fifteenth round, the first pass
+(`retreatFromFailedColumns 0`), faces off by the wall check:
+
+| mesh | cells at the wall, layers | fifteenth round | now |
+|---|---|---|---|
+| V6 | 4 mm, 0.2 to 20 mm, cells to 0.5 m far off | 72, up to 3.9 mm, one place at a tip | 23, up to 0.056 mm |
+| V4 | 6 mm, 0.3 to 30 mm | 142, up to 3.9 mm, one place | 64, up to 0.56 mm |
+| V2 | 2.5 mm, 0.15 to 15 mm | 76, up to 1.3 mm, one place | the same mesh |
+| V3 | 2.5 mm, 0.1 to 10 mm | 77, all under 0.13 mm | the same mesh |
+| V1, V5, the user's wing | | none | the same meshes |
+
+The user's wing (1.35 M cells, 12 layers 10 mm thick) is the same mesh as before, bit for bit; so
+is V2 with the layer retreat on (two passes: 76 faces off up to 1.3 mm in the first, 16 up to
+0.027 mm in the end).
+
+### Checks
+
+- **Regression** on OpenFOAM 13 and 14, one thread: 41 of the 42 cases identical to their goldens;
+  `box_fans_in_blocks` changes by change 1 on both versions (10 points fewer in its first pass where
+  feet on its fans' edges merge, one cell fewer left open by topology at the end, 47 instead of 48;
+  the same 288 faces off up to 3.0 mm and 29 places, the same cells, skewness and non-orthogonality),
+  and its goldens are updated. On OpenFOAM 14 with 8 threads the 41 cases of 2.1.0's 8-thread run
+  the same but for that one and the 4 cases that vary from run to run in 2.1.0 too.
+- **New regression case** `cube_rotated_offset_layers` (43 per version): the robustness suite's
+  turned cube, where one column stands on an edge (`readme.txt` in the case); goldens for 13 and
+  14, the same mesh on a second run, no cell open and no edge of the wall outside two boundary
+  faces. No regression case shows change 3 (see Left).
+- **Stress set** (74 meshes): all PASS, 73 the same as with 2.1.0; the blade on a hub seam has one
+  point fewer in its first pass (two feet merged) and 3 more cells in the end, with the same faces
+  off (none), places and coverage. In all 5667 faces off, 90 rounds of the retreat, 56 meshes with
+  no face off, as with 2.1.0.
+- **Robustness suite** (144 runs, one thread): 138 meshes the same as with 2.1.0 by checksum, the 3
+  runs that make no mesh the same by status; three cut-cell runs with offset layers differ, all
+  better or the same: `coincident_with_boundary` meshes in one pass instead of three (17 faces off
+  in its first pass and 34 in its second, now none; 46566 cells instead of 48714,
+  non-orthogonality 79.8 to 79.4 degrees, 9 faces over 70 instead of 13), `thin_plate` in one
+  instead of two (16 faces off in its first; skewness 2.73 to 2.53), and `cube_rotated` has one
+  column on an edge (2 cells more, the same quality). The
+  long pipe of the paragraph above is 2.1.0's mesh, byte for byte.
+- **The same mesh at any thread count**: Rotor 37 and the propeller on 1, 8, 16 and 32 threads, the
+  user's wing on 1, 8 and 32, V4 and V6 on 1 and 32; the regression on 1 and 8 threads differs in
+  3 of the 4 cases that vary from run to run in 2.1.0 too, the robustness suite on 1 and 4 threads
+  in none of its 144 runs.
+- **Audits** of the meshes that change (`audit.sh`: `checkMesh -allGeometry -allTopology`, `lsq2.py`,
+  `opencell.py`, `nmedge.py`, `offfaces.py`, the boundary audit), each against 2.1.0's: no cell with
+  a singular least-squares matrix and none open by more than 1e-4 of its faces' area; on Rotor 37
+  and the propeller no cell open by geometry or topology and no edge of the wall outside two
+  boundary faces, as with 2.1.0; every patch's area and largest distance from the surface the same
+  or better (Rotor 37's hub 0.13 to 0.045 mm, V6's upper side 3.7 to 2.1 mm), the faces of
+  `checkMesh`'s other warnings within a few per cent. Edges of the wall in four faces where a fan's
+  trailing edge meets a tip, of a kind 2.1.0 has too: V6 from 1 to 2 (one place, an edge with a
+  zero-length edge beside it), V4 from 7 to 1; the box's 143 edges not in two faces 140 and its
+  cells open by topology 47 instead of 48, `coincident_with_boundary` 6 and 2 as before.
+  A check of the propeller (the warning "open cells after the repair" and "validity errors" in the
+  log of every changed mesh) belongs to every round: this round's first form passed the regression,
+  the stress set and the robustness suite with it.
+
+### Left
+
+- **A turned box with a thick stack and fans in blocks**: as in the fifteenth round.
+- **A column at a wing tip on V2**: at the lower edge of a tip, 14 mm ahead of the trailing edge, a
+  column 1.3 mm high is absorbed by the final repair in round one of its repair, with 60 inner faces
+  and 7 invalid ones; not the corner of change 1. V3's 77 faces along the trailing edge, all under
+  0.13 mm, as before.
+- **Rotor 37's first pass**: 21 places, 5 of them columns absorbed by the final repair: at a crease
+  of 64.7 degrees on a blade (under the 70 degrees of a sharp edge, so change 2 does not see it); in
+  two rows at a leading edge where change 2 is refused, a neighbour's layers would not fit (one row)
+  or its skewness would go from 3.09 to 4.13 (the other); and a cut cell without a column where a
+  blade meets a periodic boundary (non-orthogonality 83.4 degrees). The retreat clears them in one
+  round now.
+- **A regression case for change 3**: only Rotor 37 with its tip gap shows it. A coarser Rotor 37
+  (blades in cells of 2 mm, edges of 0.5 mm; still 1.03 M cells) shows all three changes (3 passes
+  instead of 4, 102 faces off in the end instead of 128, 9 columns on edges, one lump taken away at
+  once), but it would take about four minutes on one thread and needs the surface with the gap
+  (5.6 MB) in the repository; `rotor37_coarse` has no gap.
+- Carried over from the fifteenth round: open cells that are not straight, the trailing edge into a
+  flat boundary, work kept between rounds, and the older items.
+
+Scripts (not in the repository), in the author's test folder `r16_20261208`: `drun.sh` (one case,
+one build, one thread count, with extra environment), `e1.sh`, `wing.sh` (the wing variants with
+the build before and after), `ver21.sh` (the checks of this round's final build; `ver19.sh` the
+same for the form without the last two conditions), `topo.sh` (`checkMesh -allTopology`,
+`opencell.py`, `nmedge.py` on an ASCII copy), `sumaud.py` (one block per audited mesh),
+`audcmp16.py` (each patch's area and largest distance, two audits side by side), `timing2.sh`
+(the two trees timed in turn), `nearpatch.py`
+and `pslice.py` (the boundary faces round a point, and a slice of them), the debug output of
+change 2 (`CFMESH_LAYER_DEBUG=<prefix>` writes `<prefix>.edgeend`: each try, what it moved or why
+not) and of change 3 (`CFMESH_ABSORB_DEBUG=1`: "RETREAT thin already?" lines).
+
+## Seventeenth round (2026-12-09): the turned box with thick layers and fans in blocks
+
+The place left open since the fifteenth round: a box turned against the grid, 12 layers 0.1 m thick
+on wall cells of 12.5 mm (eight cells), fans in blocks on. 2.1.0 and the round after it: 2449 faces
+off the surface, up to 7.9 mm, at 75 places after seven meshing passes. The first pass alone, with
+the final repair, the quality loop and the retreat off, shows what the layers themselves do: 173 of
+58 557 cells of the columns not valid as built (120 in blocks of a fan, 53 in columns on a wall; 99
+of them not closed), 38 faces of the layers' outer edge without a column, 29 columns as one cell.
+The final repair and the retreat only work on what that leaves. The aim of the round: no invalid
+cell as built and no face without a column in the first pass, first on two such boxes (J1: the one
+above; J2: 15 layers), then on a family of turned bodies, then the whole pipeline.
+
+### What was wrong: two positions for one point
+
+A fan in blocks is a lattice round the sharp edge: rays at whole bands `a` of the turn (0 on one
+wall, `keLineBands` on the other), planes across the edge at whole steps `t`, and beyond each end of
+the edge in a corner a cone of points that stand on the corner. A point of the layers' outer edge
+has a place (`fanCoord`: line, edge, `t`, `a`, corner). A point near a ray or a plane is *put on
+it*: its place is rounded, the point itself stays where the cut made it, up to a tenth of a band
+(8 mm at 0.1 m) from the ray. From there on the code used both: the label to group faces into
+blocks and to choose feet, the position to find where an edge of the cut crosses a ray or a plane,
+to place the points it makes, and to find a point's place on the fan of another edge (by nearness,
+rounded again on each line). With layers one or two cells thick the two agree to a fraction of a
+cell. With eight cells they do not:
+
+- a face is turned over or has no area by the places of its points while it is a good face in
+  space, or the other way round, and the block made of it is inside out;
+- a point made where an edge crosses a ray stands, by the positions of the edge's ends, on the
+  wrong side of a plane the ends were put on;
+- two fans that meet in a corner each find a place for a point of the other by nearness, and each
+  rounds it for itself: one point, two places that do not go together.
+
+### The changes
+
+1. **Where a point stands by its place** (`cutLayerFans.H`: `standsAt`, `stands`, `movedBy`,
+   `unsnapped`). A point put on the lattice keeps a second position Q, where its place says it
+   stands: its own position turned round the edge by the bands and moved along the line by the
+   steps its place was rounded by. Every decision of the fan is taken in Q: the side of a ray or
+   plane, the crossing of an edge with it, the place on another line's fan (`rawPlace` of Q on
+   that line, whole numbers kept within 1e-6; no rounding per line any more). A point made on an
+   edge of the cut gets its position on the edge itself at the same share of the edge's length,
+   and its Q on the lattice line.
+2. **A point is only put on the lattice where the faces allow it.** After the rounding, every
+   face is looked at by Q: where its area is under a fifth of its area in space, or turned over,
+   the point moved farthest keeps its own place (up to 20 rounds; reported as "points within reach
+   of a line of the lattice not put on it").
+3. **The crossing at a fan's end** (E1) is found in Q and only taken where it is local: the
+   nearest point of the sharp edges to the crossing is the corner, within 1.5 times the edge's
+   reach. The old "edge rule" (a second way to decide which edge of a face is cut) is gone. The
+   point where the ends of two fans meet over a corner on a wall (C) is made on the straight
+   line between the arc point and the ray point beside it, at the share their distances from C
+   give; at C itself it stood up to 2 mm outside the face it divides when the ray point had been
+   put on its ray from 3 mm away.
+4. **Dividing a face along a ray or plane** (`chordsAlong`, `divideByChords`, `beyondBy`,
+   `chordEnds`). All pairs of points of the face on the line, in order along it, not next to each
+   other in the face, with the face between them (the midpoint inside by an even-odd test in the
+   line's own coordinates): one cut each. This covers a face that touches the line from outside
+   at one point, a face with three points on the line, and a face that reaches beyond the end of
+   a fan twice (the cone and the next fan: an octahedron's corners, four fans). A point of the next
+   fan beyond the end of a line counts as on the side of the wall it stands over. A face is
+   looked at again after a division (the other line's ray was left uncut on a pentagonal prism).
+   A cut that leaves a piece under a millionth of the face, or turned over, is not made (three
+   points in a line on one cell edge made a "face" that then had no column). Where the points on
+   the line all stand at one place along it, the one run of points to one side is cut off.
+5. **A grid-aligned sharp edge that ends in a corner where a fan in blocks ends gets a fan in
+   blocks too** (`cutDistanceField.H`). The corner's lattice needs every fan that ends in it.
+6. **A blunt convex edge that ends where sharp edges meet is a sharp edge, with the fans in
+   blocks** (`cutDistanceField.H`, `addKnife`). Walls turning by 40 degrees or more, layers thick
+   against the cells there (`knifeEdgeFansFrom`). A hexagonal prism has sharp rims and side edges
+   of 60 degrees, under the 70 of `knifeEdgeAngle`: each rim was one closed line that turns 60
+   degrees at six vertices. A closed line has no ends, so no cone and no plane of the lattice at
+   a vertex; the points beyond the end of each edge were held at the vertex's step as points of
+   one fan with their feet on the vertex, the faces across the turn were not divided (all their
+   points on the ray at one step), and blocks stood on a point. With the side edges sharp each
+   vertex is a corner of three lines like a box's. (Diagnosis by a subagent, three classes of
+   failure, all from the vertex without a corner.)
+7. **A narrow column for which one cell does not fit gets its layers, with the fans in blocks**
+   (`cutLayerColumns.H`, `modeOf`). A face under `minColumnAreaFraction` of a grid face that is not
+   tall gets one cell, not layers. Beside a fan its outer points stand off their ray and their
+   feet on the edge: 99 mm of layers leaning 7 mm over a face 4.6 mm wide. As one cell the lowest
+   pieces of its long side do not see its centre (by 0.1 mm); as layers each cell sees its own.
+   It was just under the height of a tall column (3 cells).
+8. **Final repair: a cell on a layered wall that passes the mesh check is not absorbed where its
+   pit would show in the wall check** (`cutCellRepair.H`, where candidates for absorbing are
+   listed). The guard for whole columns measures the pit against 0.75 of the layers' thickness
+   and twice the width of the wall face; a single layer cell is 2 to 4 mm high and never a
+   column by it. The new test: deeper than a twentieth of the square root of its wall area on
+   the layered wall, the wall check's own measure. A cell that fails the mesh check may still go.
+   (Diagnosis by a subagent on a turned cube with 15 layers: five layer cells of ordinary columns
+   on narrow strips of wall beside a fan, their side faces against the fan's blocks at 81 to 85
+   degrees; two of them were taken by the fallback "largest gain" although absorbing did not
+   meet the targets either.)
+9. **Final repair: a point that slides in its plane does not cross the border of its flat part**
+   (`cutCellFinalRepair.H`, `slidePlanes`; `cutCellRepair.H`, where moves are tried). A boundary
+   point whose boundary faces all lie in one plane may slide in it, up to 0.3 of its longest
+   edge. That is meant for flat patches; a flat wall of a body ends at the body's edges, and the
+   plane goes on where the surface does not. Each sliding point now carries the border edges
+   among its own boundary faces (both points of the edge stay put), and a move must leave a tenth
+   of its distance from each edge's line.
+
+### What went wrong on the way
+
+- **Rounding per line.** The first form of change 1 still rounded a point's place on each other
+  line: J2 kept one face without a column. Places on other lines come from Q alone now.
+- **C at its ideal position** (change 3) regressed J2 (8 cuts refused) before it was put on the
+  straight line.
+- **`reachesBeyond`**, a first test for faces across two fans beside a corner, blocked the faces it
+  was meant to pass on to the division at the end; `beyondBy` classifies the points instead.
+- **One division per face per pass** left the second line's ray uncut.
+- **The slide limited by a distance.** The first form of change 9 capped the move at nine tenths of
+  the distance to the nearest border edge or border point, whatever the direction. On one prism a
+  slide along the border that had repaired a cell was cut short, the cell failed the mesh check
+  and was absorbed (5 faces 2.1 mm off, where there were none). The test by side keeps slides
+  along the border.
+- **A patch script that did not apply** (a marker matched three times): the build and the run
+  after it were the build before. The scripts assert their markers; that one asserted too late.
+
+### Results
+
+First pass alone (final repair, quality loop and retreat off), build of this round against the
+released one where it prints the count:
+
+| | invalid cells as built | faces without a column | columns as one cell |
+|---|---|---|---|
+| J1 (12 layers 0.1 m, wall cells 12.5 mm) | 173 to 0 | 38 to 0 | 29 to 1 |
+| J2 (15 layers 0.15 m) | 165 to 0 | 139 to 0 | 61 to 1 |
+
+A family of bodies turned against the grid, each with three layer set-ups (12 layers 0.1 m; 15
+layers 0.15 m; 6 layers 0.05 m) and three cell sizes (wall cells 12.5, 25 and 10 mm): five boxes,
+a cube on its corner, a triangular prism, a hexagonal prism, a tetrahedron (81); a pentagonal
+prism and an octahedron (18); prisms of 8, 12 and 18 sides at one cell size (9). First pass
+alone, cases with no invalid cell, no face without a column and no face off the surface: 27 of the
+81 at the start of the round's last stretch, then 48 (change 1), 54 (3), 67 (4), 72 (5), 80 (6,
+7); 17 of the 18.
+
+Whole pipeline, the 81: 80 clean in one pass and no face off the surface on any, against 6 clean,
+144 627 faces off in the end and 6 not finished in 15 minutes with the released build (3067 faces
+without a column in the first pass to 2; columns as one cell 2126 to 171; retreat rounds 388 to
+1; validity errors 2 to 0). The 18: no face off, one pass each. J1: 2449 faces off after seven
+passes (134 s on 4 threads) to none in one (4 s); J2: 2235 to none (514 s to 3 s).
+
+Changes 8 and 9 on the family (whole pipeline, 108 bodies): faces off in the end on the cube with
+15 layers (6, 3.7 mm) and the octahedron (2, 1.3 mm) to none; three more bodies lose the faces
+their first pass had off (3, 5 and 27) without a second pass; face-tet failures of all 108
+together 67 920 to 68 312, the largest skewness 3.70 on both, 0 validity errors on both.
+
+### Checks
+
+Two batteries, each against the sixteenth round's meshes by checksum: one on the fan work alone
+(changes 1 to 7), one on everything (with changes 8 and 9, which act on any mesh).
+
+- **The fan work alone** changes only meshes that set `knifeEdgeFansOblique`: 2 of the 43
+  regression cases (OpenFOAM 13 and 14, one thread; 14 with 8 threads), 4 of the 74 stress meshes,
+  none of the 144 robustness runs (1 and 4 threads), and not Rotor 37, the propeller, the user's
+  wing, V2, V4 or V6 at any thread count.
+- **Regression**, 46 cases with the three new ones, every one exits 0 and passes `checkMesh`.
+  `box_fans_in_blocks`: 92 791 cells to 90 058, seven passes to one, 288 faces off (3.0 mm) to
+  none, cells absorbed 19 to none, face-tet failures 647 to 91, non-orthogonality 80.0 to 75.3,
+  47 cells open by topology and 140 edges of the wall outside two faces to none of either.
+  `swept_wing_fans_in_blocks`: 122 872 cells to 122 894, face-tet failures 135 to 39, skewness
+  3.49 to 3.27, non-orthogonality 74.57 to 74.71 (the one number that is worse), 5 cells open by
+  topology to none. `propeller_offset_layers` (changes 8 and 9): the one cell absorbed stays, 7
+  faces off (0.20 mm) to 3 (0.11 mm), the same quality. Goldens of the three updated on both
+  versions, volume and patch areas within the tolerances.
+- **New regression cases** `box_turned_thick_fans_in_blocks` (J1), `hexagonal_prism_fans_in_blocks`
+  and `octahedron_fans_in_blocks`: one pass, no face off (farthest point 9e-16 m), no cell
+  absorbed, 0 validity errors, 299, 144 and 410 face-tet failures, skewness 3.4995, 3.4877 and
+  3.4976; the same mesh on 1 and 8 threads.
+- **Stress set** (74 meshes): all PASS; 62 the same as before. The four with fans in blocks: the
+  two boxes from 2449 and 2235 faces off (seven passes each) to none in one pass, with 153 104
+  cells to 93 113 and 140 891 to 51 054; the two swept wings have no face off before or after
+  (one of them a pass fewer). Eight change by changes 8 and 9: fewer cells absorbed on seven of
+  them (the two propellers 40 and 43 in their first passes to 30 and 31), faces off 14 to 4 and 286
+  to 264 on the propellers and the same on five; face-tet failures up by 59 and 22 on the
+  propellers (of 2553 and 3795), down on three, the same on three; skewness within 3.5 on all. The
+  eighth is the one that is worse in part, see Left.
+- **Robustness suite** (144 runs, 1 and 4 threads): the 141 meshes the same as before by checksum
+  and the same on 1 and 4 threads, the 3 runs that make no mesh the same by status.
+- **Rotor 37, the propeller, V4 and V6** change by changes 8 and 9; the user's wing and V2 do not.
+  Rotor 37: two passes, 159 faces off in the end to 142 (0.018 mm as before), cells absorbed in
+  the three final repairs 7, 1, 0 to 6, 0, 0, face-tet failures 2610 to 2604. The propeller: 11
+  faces off (0.21 mm) to none, absorbed 2, 2, 0 to 2, 0, 0. V6: 23 faces off to 16; V4: 64 (0.56
+  mm) to 23 (0.055 mm), absorbed 10 to 5; face-tet failures up by 4 and 6 (of 2415 and 2492).
+  Skewness and non-orthogonality the same on all four. Wall time as before (Rotor 37 42 s, the
+  propeller 38 s on 32 threads).
+- **The same mesh at any thread count**: Rotor 37 and the propeller on 1, 8, 16 and 32 threads, the
+  user's wing on 1, 8 and 32, V4 and V6 on 1 and 32; the regression on 1 and 8 threads differs in
+  the 3 cases that vary from run to run with the sixteenth round's build too.
+- **Audits** of the meshes that change (as in the sixteenth round, 34 audits, each against the mesh
+  before): no cell with a singular least-squares matrix, none open by more than 1e-4, no patch
+  missing or empty, every patch's area error the same or smaller. Edges of the wall outside two
+  boundary faces: V6 2 to 0, V4 1 to 0, the boxes with fans 140, 188 and 176 to 0; cells open by
+  topology on the six meshes with fans in blocks 1 to 47 to none. Topology of Rotor 37 and the
+  propeller as before (2 duplicate faces each, 29 and 4 faces with shared points that are not
+  consecutive, no open cell). One stress box with fans in blocks reports one wrongly oriented face
+  pyramid under `-allGeometry` in the audit's copy, written with 6 digits; the mesh as written
+  passes.
+
+Results and scripts (not in the repository): `r17_20261209` (`ver_h7/`, `ver_h11/` with `cmp.txt`,
+`det.txt`, `aud.txt`; the family in `fam/` and `runs/`, tables `famsum_*.txt`).
+
+### Left
+
+- **A rim that turns at a vertex where no other sharp edge ends.** Under 40 degrees the side edges
+  stay blunt and the rim is one closed line: no plane at the vertex, the points beyond each edge's
+  end held at the vertex. Prisms of 12 and 18 sides (30 and 20 degrees): up to 8 faces without a
+  column and 6 invalid cells in the first pass; two of six variants end with faces off (756 and
+  185). With the side edges made sharp at 25 and 15 degrees the corners of three lines with a fan of
+  one narrow band are no better. Round rims of 36 and 72 sides with layers 0.1 and 0.15 m thick: 1
+  to 3 faces and up to 10 invalid cells in the first pass, blocks with feet 1 to 4 mm from a vertex.
+  Whole pipeline: 547 and 67 faces off in the end on 36 sides (before the round: 1391 and 227), none
+  on 72 after two or three rounds of the retreat (before: 933 and 1024); the prisms of 12 and 18
+  sides before the round: faces off on five of six, 2417 in all. The cause is the same at every
+  angle: the place along the line is held where a point is beyond its edge's end (`fanPlace` clamps
+  the share along the edge), so on the outer side of the turn a sector of points shares one step,
+  and on the inner side the step jumps. The remedy would be a place that is continuous across the
+  vertex: the share along the edge measured between the two planes that halve the turn at the edge's
+  ends, not between the planes square to it, with the foot at that share of the edge. That changes
+  `fanPlace`, `movedBy`, the choice of the edge and the feet together; not in this round.
+- **The retreat with fans in blocks.** Thinned layers change the lattice; on the hexagonal prism
+  before change 7 one place grew to 17 in six rounds. The first mesh is kept then.
+- **Concave faces of the cut over a wall beside a ray**: two faces on one hexagonal prism (a notch
+  of 4 mm at a point over the wall) get neither layers nor one cell; one retreat round clears
+  them. A division from the notch would.
+- **A point 0.6 mm from the meeting point C of two fans' ends** stays a point of its own (putting
+  it on C would leave its face without area, change 2): two wedge cells 16 µm from valid on one
+  pentagonal prism; no effect in the end.
+- **A stress variant of `shallow_junction_flat_wall`** (changes 8 and 9; the one mesh of the
+  checks that is worse in part). Where its wall meets the outlet plane, three outlet faces have
+  skewness 3.6 after the first final repair. Before, a point slid 0.018 mm across the border of
+  the outlet and cured them (3 faces off by a twentieth of their size, kept). With change 9 no
+  slide cures them: not with the limit at the border itself instead of a tenth of the distance,
+  and not with the move cut back to the limit instead of refused (both tried). The quality loop
+  then refines there, the refined mesh loses ten layer columns along the outlet to the final
+  repair, and the layers retreat. Kept in the end: 1 face off (0.004 mm), 132 face-tet failures
+  (224), 89 faces above 70 degrees (580), but three faces at 88 to 89 degrees where the layers
+  thinned to a fiftieth meet the full ones (83.8 at most before), 47 305 cells (40 360), 36 s
+  (10 s). What would help is a cure for a skewed boundary face at the border of its patch that
+  does not need the border (a split of the face), or a quality loop that weighs three faces at
+  3.6 against what a refinement beside layers costs.
+- Carried over: the column at a wing tip on V2, Rotor 37's first pass, and the older items.
+
+## Eighteenth round (2026-12-09): rims that turn at their vertices, and two open ends of the seventeenth
+
+Three places the seventeenth round left: a line of sharp edges that turns at vertices where no
+other sharp edge ends (a round rim, a prism of 12 or more sides), the stress variant of
+`shallow_junction_flat_wall` that took a pass more, and the face-tet failures that went up on four
+meshes. Measured as in the seventeenth round: the first pass alone with the dumps, then the whole
+pipeline, on 15 bodies (prisms of 8, 12 and 18 sides, rims of 36 and 72 sides; 12 layers 0.1 m
+thick, 15 layers 0.15 m thick, 6 layers 0.05 m thick; wall cells of 12.5 mm), then the family of
+114 turned bodies, then the checks.
+
+### The rim: what was wrong
+
+Where the walls of a rim turn by less than 40 degrees at a vertex, the side edge that ends there
+is no sharp edge, the vertex is no corner of the lattice, and the rim is one closed line of sharp
+edges that turns at each vertex. The seventeenth round measured a point's place along such a line
+on each edge by the foot of the perpendicular, held at the edge's ends, with the frame of the fan
+(the two walls' normals and the axis) running from the mean of two edges' frames at one vertex to
+the mean at the next. Between the planes square to the two edges at a vertex, on the outer side of
+the turn, lies a wedge of space: every point in it had the vertex's own place. At 0.1 m from a
+vertex of 30 degrees that wedge is 52 mm wide, four steps of the lattice: no plane divided it, and
+a block of a fan there stood on one point or, across the vertex, on feet that lie on both edges.
+First pass on the 15 bodies: 39 cells not valid as built, 25 faces without a column, 5 bodies
+clean; in the end 1555 faces off the surface on four of them.
+
+### The changes
+
+1. **The place along a line that turns runs between the planes that halve the turns**
+   (`surfaceData::fanShare`, used by `fanPlace`, `lineParam` and `movedBy`). The share `u` of a
+   point `x` along an edge from `A` to `B` is the one whose plane holds `x`: the plane through
+   `A + u (B - A)` with the normal `(1 - u) axisA + u axisB`, where `axisA` and `axisB` are the
+   means of the edge's axis with its neighbours' (the planes that halve the turns at the two
+   vertices). That is a quadratic in `u` with one root between the two end planes; beyond an end
+   plane the point belongs to the next edge of the line (`keTurnA`, `keTurnB`). The frame at `u`
+   is the same mean as before, and a ray's point `A + u (B - A) + h n(u)` lies in the plane of its
+   own share where the rim turns in the plane of one wall (the two cross terms cancel there; on
+   other lines it lies near it, and the feet are placed by the same measure, so what counts, that
+   the place is continuous across a vertex, holds on every line). A point
+   moved by bands and steps (`movedBy`) is taken apart into share, distance and angle and put
+   together at the new place of the line (`surfaceData::lineAt` walks the line through its
+   vertices), so a point moved across a vertex turns with the line. Edges of a line that does not
+   turn, and every fan that is not in blocks, are measured as before, bit for bit.
+   *Alone this made things worse* (48 cells not valid, 33 faces without a column): the places now
+   ran smoothly through a vertex, and a block of the fan that spans a vertex has feet on both
+   edges. Three feet on a bent line are a triangle, and for about half of such faces it is turned
+   over against the face: the lowest layers have negative volume (one face on the prism of 12
+   sides: feet at 3.0 and 1.1 mm on one edge and 7.2 mm on the next, layers 0 to 2 inside out).
+2. **A plane of the lattice at every vertex where the line turns** (`cutDistanceField.H`, after the
+   step of each line is set; `keLen`, `keT0`, `keLineTotal`, `keLineLength`). The edges between two
+   such vertices count as a whole number of steps: their lengths as the places count them are
+   stretched or shrunk by the same factor (the last edge of a span takes what is left, exactly).
+   A span shorter than 0.6 of a step joins the next (a rim of 360 sides with edges of 3.1 mm under
+   cells of 12.5 mm: a plane at every third vertex). No block spans a vertex with a plane; its
+   feet lie on one edge, or on edges that turn by less between two planes than the lattice
+   resolves. `linePoint`,
+   `knifeLinesAt` and the feet all measure by `keLen`. After 1 and 2: 2 cells not valid as built
+   on the 15 bodies, 34 faces without a column, 7 clean.
+3. **A closed line has a whole number of steps** (`sameTurn` in `cutLayerFans.H`). The place of a
+   point on the far side of a closed line's start is brought to the turn of the point it is
+   compared with by whole turns of `length/step`; that quotient was a whole number only to
+   rounding. On the prism of 12 sides a face across the start of its line (places 83.50 to 84
+   on one side, 0 to 2.18 on the other) was not divided at the plane there. Rounded now. 9 clean, no cell not valid as built, 19 faces without a column.
+4. **Beside the fan's first or last ray the points over the wall stand along the line as the ray's
+   points do** (`cutLayerFans.H`, E; `layerFanData::carriedFoot`; `cutLayerColumns.H`). What was
+   left were columns on the wall right under the last ray at a vertex. The ray over a blunt side
+   edge is nearest the vertex all the way across the edge's turn, and by 1 its points stand on the
+   rim to both sides of the vertex, each at its place; the points of the wall below them stood on
+   their nearest point of the wall, on the blunt edge straight under the vertex. A face between
+   two points of the ray (feet 3.3 and 5.4 mm along the rim) and two points of the wall (feet 5.1
+   and 7.9 mm down the edge) had four feet that are a quadrilateral crossing itself, and its
+   column had cells inside out. Now a point over the wall, outside the fan, with a place on a
+   line that turns, stands as far along the line from its own nearest point of the wall as the
+   ray's point at its place and its distance stands from its nearest point (`Lt - nearest(Lt + h n)`,
+   which is nothing where the planes are square to the edge and on the flat side of a rim), less
+   in proportion to its depth below the ray and nothing from the layers' thickness on. Such feet
+   are not moved by the sweeps that even the feet out. On the prism of 12 sides with 12 layers:
+   2104 such points. After 4: all 15 bodies clean in the first pass.
+5. **Cut-cell repair: a boundary face over the targets combined with a face in its plane where no
+   other change helps** (`cutCellRepair.H`: `rscore::nOver`, `evalCombineExact`, the last choice
+   in `decide`). See the next section.
+
+Tried and dropped for the columns under the ray: planes that turn from the plane halving the turn
+to the plane square to the edge within one step of the vertex rather than along the whole edge
+(the feet of ray and wall then differ by 8 mm rather than 27; fewer faces off in the first pass,
+787 for 1029, but 10 cells of the blocks not valid as built where there were none: the frame of
+the fan has a kink one step from each vertex); and the side edges counted as sharp from 15 degrees
+(the corner of the lattice at each vertex, as on the hexagonal prism: 2 of 6 prisms clean, 62 cuts
+along lines of the lattice refused).
+
+### The shallow junction: a cure that the repair had and did not take
+
+(An Opus agent took the mesh apart; its findings were checked against the code and by runs.)
+The three outlet faces at skewness 3.56 to 3.60 are narrow slices at the ends of one sliver cell
+along the outlet (1.6 mm long, at most 0.058 mm thick), which also has a face of 82.4 degrees to
+its neighbour. The repair judges every change by the worst face of its region, and the worst face
+there is the one at 82.4 degrees (over the 80 the repair aims at, within what the mesh check
+allows): no change of the region mends it, so a change that brings the skewed faces within the
+target neither passes nor counts as an improvement (the bar is half a percent of the worst
+score). Among the changes the repair worked out was the cure: two of the outlet faces combined in
+their plane. The seventeenth round's finding that the round before had cured the faces by a slide
+across the border stands; that slide also left an outlet face that crosses itself.
+
+The rule: where no change improves the worst face of the region and the item is a boundary face,
+that face is combined with a face beside it in its plane if this brings faces within the targets
+(fewer over them than before), leaves nothing invalid and the worst no worse. Judged with the
+cell's centre as the combined face leaves it (`evalCombineExact`): a cell's centre is worked out
+from its faces and moves when two become one, in a sliver by enough to matter; the candidate's
+usual score keeps the centre. The second part of the agent's finding, that the ten layer columns
+absorbed in the second pass fail the mesh check by themselves (skewness 5.3 at the wall foot) and
+are absorbed by the build before as well, needs no change once the first pass is clean.
+
+Tried and dropped: the same rule for points moved (with moves and combined faces the stress mesh
+had 239 face-tet failures for 216 with combined faces alone, and with moves alone a cell failed
+the mesh check in the first pass); the rule judged with the cells' centres as they are, and for
+faces between cells (of the 114 bodies three meshes changed, and the repair in the quality pass
+left one of them at skewness 3.63 for 3.52). As it stands the rule changes none of the 114.
+
+### Face-tet failures: what the seventeenth round traded, and a wider repair as the last step
+
+(Two Opus agents: one took the four meshes apart, one tried cures in a copy of the source. Their
+findings were checked against the code and by runs here.)
+
+**What went up.** The 4 to 59 more face-tet failures of the seventeenth round on four meshes are
+a trade at the trailing edges: cells the absorb rule now keeps are merged into a neighbour
+instead, and a merged cell is not convex. On the wing V4: 24 new failing faces, 18 cured, for
+41 fewer faces off the surface; V6 the same in small. The two stress propellers differ all over.
+
+**What the face-tet repair left.** `repairFaceTets` turns a failing face into a fan of
+triangles around one new point. It passed over every face under half the largest face of one of
+its cells (most of what fails: 1584 of 2498 on V4), looked for the fan point of a face between
+cells at 21 places on the normal through the vertex average only (a warped quad at a trailing
+edge: -25 um there, +61 um a third of the way to a corner), and undid every split of a cell that
+got worse by one count (909 of 1047 cells undone on V4 for one more face above 70 degrees: a
+face at 72 split into four triangles at 72).
+
+**The wider repair** (`repairFaceTets(target, last = true)`):
+
+- thin faces are candidates;
+- a fan of a face between cells is measured before it is made, by the formulas of the cell
+  check: no triangle more non-orthogonal than the face or 70 degrees, no more triangles above 70
+  or above the skewness target than the face was (so one at most), none more skewed than the
+  face or the target;
+- where the normal line has no point: seeds a third and two thirds of the way from the average
+  to each vertex and each edge middle at five heights, then a compass search in the face's plane
+  and along its normal (step halved when nothing gains, 120 evaluations at most; a fixed order,
+  so the mesh is the same at any thread count);
+- the fan point stays a quarter of the vertex average's distance away from every edge (without
+  it: edges of 3 um on a propeller whose shortest was 0.13 mm);
+- a split may raise a cell's largest non-orthogonality and skewness only to what the mesh has
+  somewhere already and not above the cut-cell repair's targets (`repairMaxNonOrtho`,
+  `repairMaxSkewness`).
+
+**Where it runs.** In place of the old step, before the cut-cell repair, it brought V4 from 2498
+to 1517 and V6 from 2419 to 1513 with no other number of the mesh worse. But the cut-cell repair
+works on what it is handed: on the shallow-junction stress mesh, with 55 faces split for 15, it
+stopped with a face at skewness 3.57 it had cured before (a face at 84.1 degrees as well; the
+best move improves it by 0.49 % where the bar is 0.5 %), and the second quality pass was back,
+with 281 face-tet failures; two of 153 bodies of the family ended higher in skewness (a
+hexagonal prism 3.59 for 3.52). So the old step stays where it was, as it was, and the wider
+repair is the last step of the quality pass, after the cut-cell repair. Nothing works on the
+mesh after it, and it keeps a split only where no cell is worse, so a pass is no worse for it by
+construction: cells, quality passes, retreat rounds, the wall check and every maximum are those
+of the mesh without it. The 153 bodies: no column of the table but the face-tet failures
+changes, and those go from 99 512 to 16 892 in sum. The shallow junction: one pass, 187
+face-tet failures (224 before the seventeenth round).
+
+Two things the first full check of that order showed, and their rules:
+
+- **Symmetry planes first.** The points of a symmetry plane are put back on the input plane at
+  the end of a pass. With that after the last step, a snapped S-bend (3163 points back by up to
+  0.034) had one of the new triangles invalid and kept its second pass for the first, with 12 616
+  more cells. The points go back before the last step now; after it only its own new points do,
+  which are on the input surface already.
+- **A wall face that stands off the surface stays one face.** A wall face is split only where
+  every triangle lies on the surface by the wall check's measure (no point farther from the
+  patch's surface than a twentieth of the triangle's size). Split, each triangle that holds the
+  point that is off counts as a face off, and a smaller face is off by a smaller distance: four
+  stress meshes at a curved outer boundary counted 9, 61, 25 and 20 faces off as 14, 84, 48 and
+  34 with no point moved. With the rule the counts are as before, for one face-tet failure more
+  on three of them.
+
+- **One round.** Up to three rounds were run as for the old step. The second and third cost as
+  much each and cure little (Rotor 37: 578 faces split in the first, 17 in the second; a
+  propeller 1265, 28 and 3). With one round the step takes 2 to 5 % of a run instead of 7 to 14
+  (Rotor 37 on 16 threads 1.3 s of 45 s for 3.7 s; the propeller 2.2 s of 41 s for 6.4 s) and
+  leaves 5 to 44 failures more on a large mesh.
+
+Tried and dropped, on the way: the wider search alone (V4 2003) and the thin faces alone (2389);
+both without the prediction (1864, V6 lost a cell); no caps (1482, but the cut-cell repair
+reworked 104 triangles above its 80 degrees, 60 cells gone and V6's skewness up); fixed caps of
+70 degrees and 0.9 of the target (1991). Against the shallow-junction effect with the wider
+repair in the old place: the cut-cell repair refusing a change that puts more faces over the
+targets (the junction cured, but 11 of 153 bodies higher in skewness, up to 3.77 for 3.50: a
+change that lowers the worst face and raises another is often a step on the way); the combine
+rule for faces between cells; no triangle at all above the skewness target; cells with a face
+above the target left alone. None of the last three changed the outcome.
+
+### Results
+
+Rims, OpenFOAM 14, 2 threads, before = the seventeenth round:
+
+| set | measure | before | now |
+|---|---|---|---|
+| 15 round bodies of the family (12 to 72 sides), first pass | cells in blocks not valid as built | 39 | 0 |
+| | faces without a column | 25 | 0 |
+| | clean in the first pass | 5 | 15 |
+| the same, whole run | clean in one pass / faces off in the end | 5 / 1555 | 15 / 0 |
+| 39 finer rims and prisms (24 to 360 sides, three grids), first pass | cells not valid as built | 232 | 3 |
+| | faces without a column | 52 | 0 |
+| the same, whole run | clean in one pass | 8 | 36 |
+| | faces off in the end | 10 989 on 10 bodies | 0 |
+| | rounds of the layer retreat | 60 | 2 |
+| all 54 round bodies | clean in one pass | 13 | 51 |
+| | faces off in the end | 12 544 on 14 bodies, up to 99 mm | 0 |
+| the other 99 bodies of the family (lines that do not turn) | meshes changed by the rim work | | none, bit for bit |
+
+All 153: no validity error, no face off the surface in the end, 148 clean in one pass.
+
+Face-tet failures, the build before the wider repair to the final build (cells, quality passes,
+retreat rounds, wall check and max skewness the same on every line):
+
+| mesh | face-tet failures |
+|---|---|
+| Rotor 37, 1.26 M cells | 2604 to 2045 |
+| propeller, 1.78 M cells | 2372 to 1089 |
+| wing V4 / V6 / V2 / the offset-layers wing | 2498 to 1517 / 2419 to 1506 / 4541 to 2812 / 617 to 339 |
+| stress propellers R1 / R2 | 2612 to 1478 / 3817 to 2315 |
+| shallow junction, stress variant R2 | 229 to 187 (224 before the seventeenth round; one pass) |
+| 49 regression cases, sum | 7206 to 4189 |
+| 74 stress meshes, sum | 13 808 to 7681 |
+| 141 robustness meshes, sum | 2534 to 1636 |
+| 153 boxes, prisms and rims with fans in blocks, sum | 99 512 to 16 892 |
+
+### Checks
+
+The battery of the seventeenth round, run by an Opus agent four times as the last step took its
+shape (the order with the symmetry planes, the wall faces off the surface, one round), the last
+time on the final source; its tables were read here and the exceptions followed up. Compared by
+numbers against the build without the last step, 516 meshes: regression on OpenFOAM 14 and 13 on
+one thread and on 14 on 8 threads (49 cases), the stress set (74), the robustness suite on 1 and
+4 threads (141 meshes each; the same three inputs refused), and Rotor 37, the propeller and four
+wings on 1 to 32 threads (16 runs).
+
+- No mesh fails the mesh check; no validity error but the three the snapped `elbow_90degree`
+  had and keeps, and the 8-thread variation below. Cells, quality passes, kept pass,
+  retreat rounds, cells absorbed and the wall check are the same on every mesh. Faces off the
+  surface (stress set, measured on the written mesh): 949 to 949 in sum, the same on each.
+- Worse in a number of quality: `elbow_90degree`, one face more above 70 degrees (274 to 275).
+  Nothing else. Layer coverage, which counts wall faces of the written mesh, moves by 0.1 to 1.1
+  points on five stress meshes, up on three and down on two: a split wall face counts as its
+  triangles.
+- The same mesh on 1 and 8 threads for every regression case but the four that vary from run to
+  run on 8 threads since 2.1.0; the large cases one mesh each over all thread counts.
+  `sBendOctree`: in the 8-thread regression run of the final build it came out as another mesh
+  with 4 validity errors. Followed up with 16 interleaved runs of three builds and 40 of a build
+  that measures before and after the last step: the other mesh comes from the snapped mesher's
+  layer optimisation, long before the repairs (a pyramid check that passes or fails by thread
+  timing), with the seventeenth round's build as well (1 of 16 each); in the one such run of the
+  40, the validity errors were all there before the last step (40 before, 40 after).
+- Extended mesh check (`-allGeometry -allTopology`) on Rotor 37, the propeller, two wings and
+  the shallow junction: the same number of failed checks (5); its own count of face-tet faces
+  3750 to 3149, 2776 to 1508, 4283 to 2997, 4225 to 3013, 365 to 334; cells of small determinant
+  fewer or equal. More, because a split face is more faces: concave cells by 0.1 to 2.9 %, faces
+  of small interpolation weight by 1 to 16 % (Rotor 37 1746 to 1853, the propeller 118 to 137),
+  short edges on the wings (2511 to 2579, the shortest as before), and the smallest face area
+  on the wings (5.6e-11 to 7.2e-12).
+- Boundary audits of the new cases, the large meshes and every exception: no open cell, no
+  boundary edge outside two faces, no singular least-squares cell.
+- The combine rule alone (the battery before the last step existed): of all meshes only the
+  shallow junction's stress variant and Rotor 37 change (one merge and one combined face fewer:
+  one cell and one concave cell more, nothing else).
+- Goldens for 49 cases on both versions; 33 changed by the last step, three are new.
+
+### Left
+
+- **Thin faces without a fan point**: about half of the face-tet failures left on a wing. They
+  need the cell merged or its centre moved.
+- **Rims of very short edges on a coarse grid**: 3 cells in blocks not valid as built on 2 of 39
+  bodies (a foot on a bent line inside one block where spans are joined); mended by the final
+  repair. The two leftovers of the seventeenth round on a hexagonal and a pentagonal prism
+  stand.
+- **The cut-cell repair judges by the worst face of a region** and takes no change that gains
+  under half a percent. The combine rule covers boundary faces; a face between cells over the
+  skewness target beside a worse one that nothing mends is still left (seen with the wider
+  face-tet repair in the old place; not on any mesh of the checks as the steps stand).
+- **The shallow junction's stress variant** against the release before the seventeenth round:
+  one pass again, fewer face-tet failures, lower angles, no face off; 587 faces above 70 degrees
+  for 580, which the slide rule of the seventeenth round brought.
+- **The snapped mesher on 8 threads** (`sBendOctree` and three more cases): run-to-run
+  variation since 2.1.0, not touched.
+- Carried over: the column at a wing tip on V2, Rotor 37's first pass, the retreat with fans in
+  blocks.
+
+## Nineteenth round (2026-12-09): the open ends of the eighteenth, and what a failed place costs
+
+The eighteenth round left five open ends: four regression cases that vary from run to run on 8
+threads, thin faces that fail the face-tet check, one more face above 70 degrees on
+`elbow_90degree`, leftovers of the fans in blocks, and first passes that lose a few columns
+(Rotor 37, a wing tip). A scale probe then showed that the last of these is what run time at
+scale hangs on.
+
+### Run-to-run variation on 8 threads
+
+One cause for all four cases. `generateHairEdges` (and its copy in the legacy layers) collected
+hair edges per thread with a dynamic schedule and copied each thread's list into the result
+inside a critical section, so the list came out in the order in which the threads got there.
+The layer optimisation sums neighbour hair vectors in that order (`sBendOctree`: points first
+differ after `optimiseHairNormalsAtTheBoundary`, and the small differences flip later
+accept and reject decisions), the layer rows accumulate along it, and the legacy refinement
+numbers its split edges by it. Now each thread takes one contiguous range of boundary faces and
+the lists are joined in thread order: the order of the boundary faces, as on one thread. Every
+1-thread mesh is unchanged. Before: 20 runs on 8 threads gave 3 different meshes of
+`sBendOctree` and 20 of each of the other three. After: 30 of 30 runs on 8 threads and 10 of 10
+on 2 and on 16 give the 1-thread mesh. No measurable cost (0.3 s of 180 s on Rotor 37).
+
+The legacy refinement also numbered its new points in as many interleaved series as three times
+the machine's processors (the threads of a team it asked for), so the mesh was numbered
+differently on a machine with another processor count. The series are now a fixed 96, which is
+what the reference mesh was made with, and the loop runs on the ordinary team.
+
+### Fans in blocks: the strip beside the fan and the flat triangle on a bent rim
+
+On rims of very short edges a failed block was taken apart into single faces. Two kinds of part
+then got layers whose first cells were inside out: a strip between the fan's last ray and the
+wall points beside it (0.2 to 3 mm wide), and a flat triangle with its feet spread along a bent
+rim. The test took the edge between two feet as straight, where the built face follows the
+sharp edge's points; and the numbering joined the first layers of a wedge by the aspect rule
+without testing the joined cell.
+
+- The test follows the bend (`bendBetween`): the surface's vertices on the line of sharp edges
+  between two feet, the short way round a closed line, in the level-0 loops and in the lowest
+  side piece.
+- A block's joined first cell takes in a failed layer right above it, within the lower half of
+  the stack, before the block is given up.
+- Where a block is taken apart, a part that carries no layers alone, or whose joined first cell
+  would not see its side pieces (`wedgeCoreFits`, the numbering's aspect rule replayed), is
+  joined with the part beside it along their longest shared edge, if the two carry layers as a
+  smaller block.
+- At the numbering, a wedge's joined first cell that does not see its side pieces grows by
+  further layers until it does.
+
+Tried and dropped: joining every narrow part with its neighbour changed 60 of 153 bodies and
+raised the largest skewness on three straight-edged ones; growing the first cell at the
+numbering alone did not cure the strip (its joined cell sees nothing for any number of layers).
+
+Family of 153 bodies: cells not valid as built 5 to 0, clean in one pass 148 to 151, 4 bodies
+change, no regression case changes.
+
+### What a failed place costs
+
+The propeller at half its cell size (5.9 million cells, 16 threads) took 613 s in six meshing
+passes of about 100 s (on a busy machine; about 65 s a pass and 400 s on a quiet one, see
+Speed and scaling below): 127, 45, 24, 11 and 7 places where the layers could not be kept. Per
+pass the mesher scales; the passes multiply. Two things feed them. The first pass builds cells
+it could know to be invalid: of 44 cells not valid as built on the 1.8 million cell propeller,
+all were cells without layers, most of them joined pairs, with a side piece that does not see
+the centre, and the columns the final repair absorbed were among them. And a place thinned in
+one pass leaves a new failure near it in the next about every second time (on the slope of the
+thinning, or in the cells refined there), so the tail is long: every lump, however few, costs a
+whole pass.
+
+### Columns in a few cells
+
+`columnSplit(f, skewMax, m, t)` looks for a form between layers and one cell: the first m
+layers as one cell, the last t as one, and single layers between them. Each cell must have
+volume, see every face (worst pyramid over 0.01 of an even share), see every piece of its sides
+(`piecesSee` with `always`: the sides are built one face per layer of the column beside it), and
+pass a face-tet test of its level faces and side pieces (triangles round the face centre and
+from a corner, each seeing the centre from at least a twentieth of the face's own height). The
+faces between the cells may lean at most 70 degrees to the line of the centres, and the first
+cell's wall faces may be no more skewed than `skewMax`. The fewest cells win, then the better
+worst cell. `cellOf` already numbered a first and a last joined cell for the blocks; the split
+writes `core`, `top` and mode 0.
+
+Used in three places:
+
+- **A cell without layers with an unseen side piece** ("blind"). In the join of failed columns
+  it is a candidate like a skewed cell: first split on its own, then joined with a neighbour
+  if the joined cell sees all its pieces, or if the two together split. Before the cells are
+  numbered, any such cell left is split if it can be.
+- **A cell without layers whose wall face would be skewed** (over 3.2). It is split on its own
+  first: the first cell's centre lies low over the wall face, and no neighbour gives up its
+  layers. On the propeller 385 of about 620 such cells; a column with a wall face of skewness
+  8.0 as one cell has 0.3 to 1.7 with its first one to four layers as the first cell.
+- **Joins take a sound partner first**: every candidate is tried for a joined cell that sees
+  all its side pieces before any that merely passes with whole sides.
+
+What it gives: see Results. What it costs: columns split side by side in a row share sides
+that are one face with every point of both hairs on it, and those often fail the face-tet
+check (collinear points: the fan from any corner has triangles without area). On 9 of 74 stress
+meshes the face-tet count rose for that. Restricting the split to columns among layered
+neighbours removed the rise and the gain (the propeller's first pass back from 6 places to 38:
+the skewed cells stand in rows there too), so the split is not restricted.
+
+What is left of the first pass on the 1.8 million cell propeller: 4 cells not valid as built
+(joined pairs of a sliver and a large face at a sharp edge whose lower part is inside out for
+every split) and 2 faces under which nothing fits. One absorbed cell there still costs a pass.
+
+### Face-tet failures: a second round
+
+The remaining failures by cause, on four large meshes: faces with a fan point that passes the
+step's filters (most of Rotor 37's), faces where every split makes a face above 70 degrees, and
+thin faces with no fan point at all (most of a wing's). For many of the first kind a good split
+existed and was undone: the step takes back all splits of a cell that got worse, so one split
+that is bad on its own, often the one at the point of largest margin, undid the good ones in
+its cells (Rotor 37: 470 faces had another point whose split is good on its own).
+
+The cure is a second round as the last step. The first runs as before. The second goes over
+the faces still failing, takes the points the search found in order of margin, checks each
+split on its own (the face as a fan, the new centres of both cells, every face of both cells
+measured as the region check measures them) and takes the first that leaves both cells no worse
+with fewer face-tet failures; the usual region check and rollback follow. Checked against the
+mesh the first round left, it cannot make a number of that mesh worse. Choosing the point that
+way in a single round was tried and dropped: a changed choice changes which splits survive, and
+one wing gained a face above 70 degrees.
+
+The thin faces without a fan point stay. Offline, a merge or a single point move would cure at
+most about half of them (398 of 861 on one wing); the rest need remeshing.
+
+`elbow_90degree`'s extra face above 70 degrees is not made by the face-tet step: the validity
+gate after the quality loop mends 3 errors with moves allowed up to 89 degrees, and one point
+lands 0.011 apart on the two starting meshes. Left as it is.
+
+### Speed and scaling: where a pass spends its time
+
+Measured at the end of the round on a 16-core machine with 32 threads, one meshing pass per
+run (`retreatFromFailedColumns 0`), with the scope timers of `CFMESH_TIMINGS`; the machine
+was shared, so single times are good to a few percent.
+
+Threads, one pass:
+
+| mesh | cells | 1 | 2 | 4 | 8 | 16 | 32 threads |
+|---|---|---|---|---|---|---|---|
+| propeller | 1.78 M | 97.6 s | 60.4 | 39.9 | 29.3 | 23.9 | 24.0 |
+| Rotor 37 | 1.26 M | 102.0 s | 64.4 | 41.5 | 29.6 | 22.7 | 21.8 |
+| propeller, finer | 5.85 M | | | 146.8 | 107.2 | 90.0 | |
+
+So 4.1 and 4.5 times from 1 to 16 threads, most of it by 8, and on the fine mesh only 1.6
+times from 4 to 16.
+
+Size, one pass on 16 threads, the propeller at three resolutions:
+
+| cells | time | per million cells | peak memory | per million cells |
+|---|---|---|---|---|
+| 0.52 M | 6.6 s | 12.8 s | 0.92 GB | 1.79 GB |
+| 1.78 M | 23.9 s | 13.4 s | 2.96 GB | 1.66 GB |
+| 5.85 M | 90.0 s | 15.4 s | 9.68 GB | 1.66 GB |
+
+Time grows as the cells to the power 1.08, memory in proportion. The parts that grow faster
+than the cells are the ones that also gain least from threads.
+
+Where the fine mesh's 90 s go, and why they do not come down with threads (seconds on 16
+threads; speed-up from 4 to 16 threads):
+
+1. **The final repair, 19.6 s (1.4).** The whole mesh is turned into lists and back one
+   after the other. The repair first tries a part of 5 rings round the faulty cells, which
+   on these cases always ends with a change at the part's edge and is thrown away, then a
+   part of 12 rings (about 1.1 million cells). That part takes about 26 rounds of 4 to 50
+   changes each, and every round makes the lists, the geometry and the scores of the whole
+   part again.
+2. **The face-tet repair, 17.2 s (1.4).** Every call measures the whole mesh, copies it,
+   and decomposes faces through a step that rebuilds the whole mesh (4.4 s, no gain from
+   threads at all) for a few hundred fans.
+3. **The repair's first look, 16.3 s, and the small cells outside the layers, 13.1 s
+   (1.6).** The small cells' seeds reach over a third of the mesh, so the whole mesh is
+   repaired, in 5 rounds; applying a round's changes cost 0.8 s however few they were.
+4. **The layer columns, 7.6 s (1.9).** The loop over the cap faces that makes the faces of
+   the columns runs on one thread (3.3 s), as does most of what prepares it (3.5 s): each
+   face adds to the common lists in order.
+5. **Renumbering and the checks at the end, 3.8 s (1.7).** The renumbering is a depth-first
+   ordering on one thread, and the same geometry is checked three times for the log.
+
+Five changes that keep every mesh, bit for bit (seconds on the fine mesh, 16 threads):
+
+| change | before | after |
+|---|---|---|
+| a repair round's changes are applied in place: each face's new cells, patch and direction in its own place in parallel, then the faces that stay moved down in order, where new lists of every face were made each round (scope: small cells outside the layers) | 14.70 | 10.42 |
+| the repaired part is put back in place: a face only moves down, so the lists are rewritten as they are read | 1.24 | 0.37 |
+| the faces of each cell for the quality measure: counted and filled in parallel, each cell's two groups then sorted | 1.34 | 0.64 |
+| the angle of each face for the non-orthogonality list, taken in the parallel loop | 1.55 | 1.12 |
+| the face tets of the faces that are not clean: each measured by itself in parallel, the results put together in face order | 1.38 | 1.19 |
+
+One pass of the fine mesh: 92.8 s to 84.3 s (9 percent), peak memory 9.73 GB to 8.98 GB. The
+whole 1.78 million cell propeller and Rotor 37 runs are 3 to 5 percent faster. The whole run
+of the fine mesh at the end of the round (4 passes, 5.87 million cells, no validity error):
+267 s to 256 s on 16 threads, peak memory 10.2 GB to 9.5 GB, the same mesh.
+
+Two members of the generator were read before they were set when the optimisation step did
+not run in a pass (`meshHistory_`, printed only, which made one log line vary from build to
+build, and `reprojUnsafe_`); both now start with a value.
+
+What a run costs most is still the passes: in the six-pass run of the fine mesh before this
+round, passes 1 to 5 were about three quarters of the time (613 s, on a machine that was
+busy with other runs: its first step took 3.4 s a pass where it takes 2.1 s on a quiet
+machine, so about 400 s is the fair figure). Four passes for six is a third of the run, more
+than everything in the table above; with both, the run takes 256 s.
+
+### Results
+
+Against the state after the eighteenth round with the two repairs above in both (so the
+difference is the columns in a few cells and the joins):
+
+| | before | after |
+|---|---|---|
+| propeller, 5.9 million cells: meshing passes | 6 | 4 |
+| the same: places per pass | 127, 45, 24, 11, 7 | 32, 15, 7 |
+| propeller, 1.8 million cells, first pass: cells not valid as built | 44 | 4 |
+| the same: places | 59 | 6 |
+| Rotor 37, first pass: places, columns absorbed | 21, 5 | 17, 1 |
+| a wing (V2): retreat rounds | 1 | 0 |
+| stress set, 74 meshes: retreat rounds | 77 | 70 |
+| the same: faces off the surface at the end | 1029 | 764 |
+| the same: cells absorbed in first passes | 61 | 44 |
+| the same: face-tet failures | 6933 | 6598 |
+| family of 153 bodies | | no body changes |
+
+Worse on single meshes: face-tet failures on 9 of the 74 stress meshes (see above), and by 3
+to 39 on a NACA wing, two wings and the 1.8 million cell propeller (954 for 915; Rotor 37 has
+1366 for 1481).
+
+The second face-tet round alone, against the eighteenth round: Rotor 37 2045 to 1481, propeller
+1089 to 915, two wings 1517 to 1458 and 1506 to 1472, the family of 153 bodies 16892 to 14609
+in sum; every other number of the checks equal or better; 1 to 3 percent more run time.
+
+### Checks
+
+- Regression, 49 cases: OpenFOAM 14 and OpenFOAM 13, each on 1 and 8 threads; 20 meshes
+  change on both versions (the same 20), none fails a check, the 8-thread meshes equal the
+  1-thread ones for all 49.
+- The whole battery was run twice: before the five speed changes and with them. Every mesh
+  hash of the regression (both versions, 1 and 8 threads) and of the large cases (every
+  thread count), the robustness tables and every number of the stress set and of the family
+  are the same in both.
+- Robustness, 144 runs on 1 thread and 144 on 4: the report tables are the same as after the
+  eighteenth round, line for line.
+- Stress, 74 meshes: no validity error; sums as in Results.
+- Family of 153 bodies with the layer dumps: no cell not valid as built, 151 clean in one pass.
+- Rotor 37, the propeller, a NACA wing and two more wings on 1, 8, 16 and 32 threads: one mesh
+  per case whatever the thread count, no validity error.
+- The legacy case with only six processors visible gives its reference mesh.
+
+### Left
+
+- **The tail of the layer retreat**: a place thinned in one pass leaves a new failure near it
+  in the next about every second time, and each costs a whole pass. A retreat that does not
+  need the whole mesh again, or a thinning that does not breed failures on its slope, would
+  take the 5.9 million cell propeller from 4 passes towards 2.
+- **Joined pairs at a sharp edge** that are inside out below for every split (4 on the 1.8
+  million cell propeller), and 2 faces under which nothing fits.
+- **Sides between two cells without layers** carry every point of both hairs and often fail
+  the face-tet check; rows of split columns have more of them.
+- **Thin faces without a fan point**, as before.
+- **The retreat with fans in blocks**, and one hexagonal prism with 2 faces without a column
+  in its first pass.
+- **Speed**, in the order of what they would give: repair rounds that update their lists
+  near the round's changes where they now make them again for the whole part; the 5-ring
+  part that is always thrown away (run beside the 12-ring one, or skipped where it never
+  succeeds); the cap-face loop of the layer columns in two phases (each face's new faces
+  worked out in parallel, then added in order); fans put into the mesh locally by the
+  face-tet repair; one check for three at the end (changes the log).
+
+## Twentieth round (2026-12-10): a wall check that sent the retreat to places with nothing wrong
+
+Found from the flow side. A propeller in a cylindrical rotor region (one patch for the
+cylinder's side and its two flat end caps, 6 offset layers 4 mm thick) passed checkMesh, and a
+rotating-frame run on it diverged from about iteration 80 in a few cells on a blade.
+
+### What the cells were
+
+Layer cells 8 to 20 um thick and 0.7 mm wide, six to a column, beside cells of 1.5 mm: an
+interpolation weight of 0.015 to 0.045 across their faces and a volume ratio of up to 315.
+They stood where the retreat had thinned the layers to a fiftieth. The mesh check's "small
+determinant" count (5856) pointed at them but is not the measure: it counts any cell fifty
+times wider than thick, 5713 of them harmless ones round the shaft's end, and a wing section
+with 30 layers has 79 000 such cells and runs. What tells the two apart is the face between a
+squeezed cell and a full-size one, so the quality loop now counts the faces with an
+interpolation weight under 0.05 (1268 on that mesh, 156 on the mesh of the build from before
+the wall check, which ran).
+
+### Why the layers were thinned there
+
+Not for the blade. The cut takes a flat part of the surface that lies in a boundary plane of
+the domain as a plane and leaves it out of its distance field, and the wall check measured a
+patch with a cut part against the cut parts of the surface only. Every point of the end caps
+stood "off the surface" by its distance to the cylinder's side, the shaft's end or the hub:
+8448 faces, up to 0.24 m. With `retreatClear` a face off the surface on a patch without layers
+goes to the retreat when a layered wall is near the point of the surface it was measured to,
+and here that point was on the layered shaft and hub ends themselves: about 2200 places with
+"lumps" 0.02 to 0.24 m high. The first round thinned the layers under 30 000 faces round both
+ends of the shaft, later rounds gave most of it back, and the places thinned to a fiftieth on
+the blades came out of the six rounds this set off. With the patch's points measured against
+the cut parts and the patch's own, 24 cap faces are off by up to 0.75 mm (the caps' rims), the
+retreat takes one round for 3 places on the propeller, and nothing stands off its wall.
+
+### Tried and left off: one cell for a squeezed column
+
+`boundaryLayers/retreatOneCellBelow`: a column whose stack the retreat has thinned to no more
+than that many first layers as one cell (the mode of a sliver), where one cell fits. With 1.5
+on the propeller before the wall check was put right: 3999 columns as one cell, 9 cells with a
+small determinant for 5856, 246 faces with a low weight for 1268, the smallest cell 46 times
+larger, but 5 wall faces 0.48 mm off where there had been none. On Rotor 37 it makes 5499
+columns one cell, most in the tip gap (the layers on the blade tip from 99.5 to 95.3 %), and
+moves the mesh check's counts by under 3 %, on a mesh whose flow results are validated with
+the squeezed layers. So it is a setting, off by default; the log counts the squeezed columns
+and names it.
+
+### Checks
+
+Regression 49 of 49 identical on OpenFOAM 13 and 14; new case
+`sphere_in_capped_cylinder_offset_layers` (50 per version). Rotor 37 with offset layers: the
+same points, owners and counts as the validated mesh. The robustness suite's offset-layer paths
+(`cut_layers`, `cut_tri_layers`, 72 runs): every mesh the same as the installed build's by
+checksum.
+
+### Left
+
+- **Thinning scales every layer alike.** A stack with a first cell of micrometres thinned to a
+  tenth has first cells of a tenth of that. Fewer layers of the height asked for (the columns
+  in a few cells of the nineteenth round, used for thinned stacks) would keep the first cell.
+- **The retreat's choice between rounds** looks at the wall only. It could weigh the count of
+  low-weight faces too.
+- **Cut cells with the constraint planner** have neither the retreat nor the whole-column
+  guard of the final repair: on the same propeller the repair absorbed 86 wall cells along the
+  thin blade edges and left a block of wall at each.
+
+## Twenty-first round (2026-12-11): stepping the first cell down to columns without layers
+
+Found from the flow side again. A rotating-frame (MRF, k-omega SST) propeller run on an
+offset-layer mesh with a first cell of 1e-5 m blew up in its forces at iteration 31; the mesh
+had 6099 faces above 70 degrees, the worst 82.1.
+
+### What the cells were
+
+A column whose layer cells would be invalid, or that leans too far, is made as one cell from
+the wall to the layers' outer edge. With 14 layers from 1e-5 m to 4 mm that cell stands beside
+columns with every layer, 400 times as high as the first cells next to it, its sides in 14
+strips. On the propeller rotor (3.6 million cells) 8618 columns had no layers, 22 619 pairs of
+neighbouring wall cells differed more than 100 times in height, and the faces between those
+cells and the strips beside them made most of the 14 448 faces above 70 degrees. Only "tall"
+columns could join their failing first layers into one first cell and keep the rest.
+
+### What is done
+
+`boundaryLayers/gradualRetraction <ratio>` (offset layers only; 0, the default, is off,
+otherwise 1.5 or more). With a value:
+
+1. A column that fails in its first layers joins only those into its first cell and keeps the
+   layers above, any column, not only a tall one.
+2. A small face of the layers' outer edge that was merged with its neighbour is taken apart
+   again where each face alone needs fewer layers in its first cell, and a small face alone
+   carries layers where they fit.
+3. Round every first cell that takes several layers, the neighbouring columns join their first
+   layers ring by ring, so that no first cell is more than the ratio times as high as its
+   neighbour. A column whose first cell at the height wanted would not be valid stays as it is;
+   the log counts those.
+4. The side between two such cells is one face without the edge points nothing else uses
+   (divided where both edges keep a point), not one strip per layer.
+
+Left out: wedges and blocks of fans, columns on a fan's ray, columns pinched at the wall and
+columns with a bent edge at a sharp edge or corner. Above 62 layers the columns are stepped but
+their sides keep strips.
+
+### Tried and dropped
+
+Keeping every edge point in the merged sides gave 48 584 face-tet failures, and the face-tet
+repair fanned 27 150 faces into 1.85 million triangles. A diagonal split of such sides gave 196
+cells with a part looking away from the centre on pinched columns; the final repair absorbed
+them (4582 wall faces off the surface at ratio 20). Merged groups sharing a thick first cell
+left the first cell as asked on only 47 % of the wall at ratio 3; taking them apart (change 2)
+gives 87 %. At the trailing-edge corner of the wing tip (`naca0012_wing_tip_offset_layers`) a
+leaning column kept 4 layers above a first cell of 8, the pyramid cell beside it stood alone
+and inside out, one whole column was absorbed, and 39 to 122 wall faces were up to 7.8 mm off.
+Leaving out fans' cells and columns with a bent edge, and building the side between two cells
+without layers as one face, put that right.
+
+### Results
+
+Propeller rotor, 3.6 million cells, 14 layers from 1e-5 m to 4 mm, 16 threads, off -> ratio 3:
+faces above 70 degrees 14 448 -> 373, the worst 89.8 -> 79.6; columns without layers 8618 ->
+2159 (1867 of them pinched at blade edges); neighbouring wall cells more than 100 times apart in
+height 22 619 -> 92 (at sharp edges); face-tet failures 8520 -> 3899; quality passes 2 -> 1.
+The price is the first cell: as asked (within 1.5 times) on 97.7 % -> 87.4 % of the wall (97.0 %
+at ratio 8, with 1686 faces above 70 degrees). Rotor 37 (2.6 million cells, 14 layers): faces
+above 70 degrees 2204 -> 1651, columns without layers 3250 -> 1057, wall faces off the surface
+9 -> 0, retreat rounds 3 -> 2.
+
+The flow run that blew up at iteration 31 ran all 150 iterations on the mesh of the final
+build with ratio 3 (111 faces above 70 degrees, the worst 79.8), with no bounding of k or omega
+and no force blow-up: thrust 3626 N and torque 589.6 N m over the last 20 iterations.
+
+### Speed and scaling
+
+Fewer failed places make the passes cheaper: the propeller mesher time 268 -> 113 s (final
+repair 84 -> 12 s, face-tet repair 88 -> 30 s), Rotor 37 326 -> 209 s. The new code itself
+costs 7 to 12 % of the column stage per pass (under 1 s). With ratio 3, a 0.5 million-cell
+propeller takes 27.7 s on 1 thread, 6.5 s on 16 and 6.1 s on 32 (4.6 times); the 3.6 million-cell
+rotor 168.7 s on 4 threads, 112.9 s on 16, 106.5 s on 32. The mesh is the same (points, faces,
+owners by checksum) at every thread count.
+
+### Checks
+
+Option off: regression 50 of 50 identical on OpenFOAM 13 and 14; the propeller, Rotor 37 and
+the regression propeller meshes byte for byte the same as the build of 318c9d4, times within
+noise. All 30 offset-layer regression cases meshed with ratio 3: all valid (no validity errors,
+open cells or failed checks), 4 of them unchanged byte for byte. New regression case
+`bar_leaning_thick_layers_gradual_retraction` (51 per version): `bar_leaning_thick_layers` with
+ratio 3, 333 columns stepped, faces above 70 degrees 87 -> 12, max non-orthogonality 78.1 ->
+77.6, columns without layers 109 -> 53.
+
+### Left
+
+- **92 jumps at sharp edges.** Fans and columns with a bent edge are not stepped, so a first
+  cell more than 100 times higher than its neighbour remains next to them.
+- **1867 pinched columns at blade edges** still have no layers.
+- **The constraint-planner path** (cut cells off) is not touched by this option. Its steep
+  faces come from growth ratios solved for each layer edge on its own; that is a separate fix.
+- **Thread scaling above 8 threads is poor**: 16 to 32 threads gain 6 % on both propellers.
+
+## Pockets at narrow grooves: the feet of a column that does not fit are moved (2026-12-23)
+
+What was wrong: a column that fits neither with its layers nor as one cell, and that no neighbour takes, is left out.
+Its place is a pocket as deep as the layers. The retreat thins the layers round it, but a pocket of 18 to 36 faces,
+less than half a grid cell deep, is no damage to the wall check, and the last rounds of a large mesh follow only the
+damaged places. A car kept 340 of them, 22 deeper than 1.5 mm.
+
+Why the column did not fit: at a groove narrower than the grid cells (a rim's bead beside the tire, a tread groove) the
+nearest wall points of the two ends of one face lie on the two sides of the groove. One foot then lies beyond the line
+from the other foot to its own cap point, so that the column's section is a quadrilateral that is not convex.
+
+`slideFeet` (cutLayerColumns.H), after the joins and `endOnKnifeEdge`:
+
+1. Feet that stand on one wall and on nothing else (no fan, flat boundary, rim or bent hair) may move, each along the
+   wall it stands on, up to 1.5 times the size of the face.
+2. A pattern search: the best of eight directions for each foot, with steps from 0.4 down to 0.02 of the size. What is
+   raised is the least pyramid from the cell's centre to a face.
+3. Accepted when the column is valid as one cell within the skewness limit, its wall face is no farther than half a
+   grid cell from the wall in its middle and at its edges, and every column that shares a moved foot is valid: with
+   its layers, else in a few cells, else as one.
+4. A neighbour that refuses is added to what the search raises, and the search starts again, up to three times.
+5. The trial places are first judged as if the wall were flat there. The wall itself is searched only under the best
+   six, or the best twelve in a second search for a column that came near a place. (Under all of them it took nine
+   tenths of the time: 38 s on one thread for a car.) Columns that share no neighbour go at the same time, in turns
+   that give the mesh of one thread.
+6. A foot does not go where the wall faces more than 60 degrees away from where it stood. (On a thin blade the nearest
+   wall may be the other side, and both sides are one patch.)
+
+**Thin first, move last.** A column made in this way is none that failed, so the layers do not thin there. Beside a
+wall that is damaged for another reason that hides the place from the retreat: a propeller that had passed kept 8
+damaged faces at the thin edge of a blade. So:
+
+- Within a cell of a damaged wall face no feet are moved from then on (`keepFeetSpots`), and the retreat works as
+  before. (Within the layers' thickness and the depth of the damage, three cells and more, a car kept half of the
+  pockets that moving feet had closed.)
+- When the wall has no damage left, the columns held back in this way (`columnsNotMoved`) have their feet moved in one
+  last round, on small windows of their own. Each place is judged alone: where the wall or a cell is damaged for it,
+  the place is taken back as it was.
+
+The limit in 3 matters. Without it columns bridged the acute notch of `layer_fallback_acute_notch`, where the layers
+have to retreat: part of the notch was gone and the mesh failed. With it the case passes with 22 faces a little off
+the wall, where it had 74.
+
+Tried and dropped: more rounds of the retreat for the low steps alone (220 faces to 113, then lost parts of the wall);
+filling a pocket with one cell (valid for 4 of the 39 deeper than 1 mm) or with pyramids round one point (1 of 29);
+pressing the pocket's walls down to the surface (17 of 29 had no valid place).
+
+## When the rounds run out: the wall check and the fallback (2026-12-16)
+
+The retreat thins the layers round by round. Where no round helps, the last mesh used to be kept with a lump
+of wall as high as the layers. Now `wallCheck` (cartesianMeshGeneratorFinalise.C) measures each mesh against
+the surfaces of the bodies: a wall face with a point more than half a grid cell off is damaged (a face that
+lies on another boundary, such as a symmetry plane, from one whole cell).
+
+1. Stage 1 starts the rounds again with `knifeEdgePartFraction 1`.
+2. Stages 2 to 4 keep the soundest mesh so far and leave the layers out within 1.75, 3.5 and 7 cells of each
+   damaged place. The wall is cut on the surface itself there.
+3. Every mesh made is a candidate, not only the last of each series of rounds. An undamaged wall ranks first,
+   also between quality passes. A quality pass that refines cells may damage the wall anew, so the fallback
+   may act again in each pass.
+4. Three damaged meshes in a row end a series of rounds early.
+
+Without offset layers the damage has two other causes: a part thinner than its cells that vanishes, and cells
+taken out at the wall by the repair. Each has its own repeat (`keepThinParts`, `keepWallCells`).
+
+Not mended, and failed instead: a hole in the input surface (the mesh closes it somewhere), a sharp trailing
+edge cut without offset layers, and the legacy layer methods round such an edge.

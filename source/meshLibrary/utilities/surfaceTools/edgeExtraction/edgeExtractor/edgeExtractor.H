@@ -388,6 +388,9 @@ public:
         //- assemble the above functionality into a workflow
         void extractEdges();
 
+        //- Called only by Cartesian snapping after the ordinary extraction.
+        void improveNamedWallCoverage();
+
         //- generate a surface mesh and store the created patches
         //- this is mainly intended for debugging purposes
         const triSurf* surfaceWithPatches() const;

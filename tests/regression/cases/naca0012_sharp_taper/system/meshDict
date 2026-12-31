@@ -1,0 +1,30 @@
+FoamFile { version 2.0; format ascii; class dictionary; object meshDict; }
+surfaceFile "constant/geometry.fms";
+maxCellSize 0.1;
+localRefinement
+{
+    upper { cellSize 0.0032; }
+    lower { cellSize 0.0032; }
+}
+renameBoundary
+{
+    newPatchNames
+    {
+        farfield { newName farfield; type patch; }
+        upper { newName upper; type wall; }
+        lower { newName lower; type wall; }
+        side1 { newName side1; type symmetryPlane; }
+        side2 { newName side2; type symmetryPlane; }
+    }
+}
+boundaryLayers
+{
+    boundaryLayerArchitecture offsetLayers;
+    knifeEdgePartFraction 1;
+    gradualRetraction 3;
+    patchBoundaryLayers
+    {
+        upper { nLayers 30; thicknessRatio 1.2; maxFirstLayerThickness 5e-06; }
+        lower { nLayers 30; thicknessRatio 1.2; maxFirstLayerThickness 5e-06; }
+    }
+}

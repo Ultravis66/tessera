@@ -16,6 +16,48 @@ export async function run(ctx, app) {
       t.check(row?.querySelector('td')?.textContent === value.toLocaleString(),
         'the Quality panel shows the exact ' + name + ' count (' + value + ')');
     }
+    // faces squashed to a line: the count of the last check, and a way there only where there is one
+    const flat = S.caseInfo?.summary?.acceptance?.squashedFaces;
+    if (flat) {
+      t.check(t.one('#squashedFaces').textContent === 'Faces squashed to a line ' + flat.faces.toLocaleString() + ' of ' + flat.total.toLocaleString(),
+        'the Quality panel counts the faces squashed to a line (' + flat.faces + ')');
+      const there = t.one('#firstSquashed');
+      t.check(flat.faces ? there?.dataset.fly === flat.first.join(',') : !there, 'the button to the first of them is there only if there is one');
+      const told = (S.caseInfo.summary.warnings || []).some((w) => /squashed to a line/.test(w.text));
+      t.check(told === flat.faces > 0, 'and so is the warning');
+    }
+    // the mesh against the shape of the geometry: one row for each place in the summary, each a way there
+    const shape = S.caseInfo?.summary?.wallShape;
+    if (shape?.measured) {
+      const rows = t.all('#wallShape tr[data-fly]');
+      t.check(rows.length === (shape.list || []).length, 'the Quality panel lists the places that are off the geometry (' + rows.length + ')');
+      t.check(rows.every((r, i) => r.dataset.fly === shape.list[i].at.join(',') && r.children[2].textContent === shape.list[i].cells.toFixed(1)),
+        'with where each is and by how many cells');
+      if (S.caseInfo.summary.status === 'REVIEW(shape)') {
+        t.check(/does not follow the geometry in/.test(t.one('#verdict').textContent), 'and the verdict says it in words');
+        t.check((S.caseInfo.summary.warnings || []).some((w) => w.stage === 'Shape'), 'and so does a warning');
+      }
+    }
+    // beside each patch: the share of it with layers as measured on the finished mesh, and nothing where none were asked for
+    const report = S.caseInfo?.summary?.layerReport;
+    const asked = Object.keys(report || {}).filter((n) => S.patches.has(n));
+    if (asked.length) {
+      const beside = (n) => t.all('#patchList .item').find((r) => r.querySelector('.name').textContent === n).querySelector('.meta').textContent;
+      const right = (n) => (report[n] ? beside(n).endsWith(' · ' + report[n].areaWithLayersPct.toFixed(1) + ' %') : !beside(n).includes('%'));
+      const listAgain = async () => {
+        const box = ctx.renderer.domElement.getBoundingClientRect();
+        ctx.renderer.domElement.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left + 3, clientY: box.top + 3 }));
+        await t.sleep(200);
+        t.all('#ctxmenu *').find((e) => !e.children.length && /^Show all/.test(e.textContent)).click();
+        await t.sleep(200);
+      };
+      t.check([...S.patches.keys()].every(right), 'the patch list shows the measured share of each wall with layers');
+      const one = report[asked[0]];
+      delete report[asked[0]]; await listAgain();
+      t.check([...S.patches.keys()].every(right), 'and nothing beside a patch without layers (' + beside(asked[0]) + ')');
+      report[asked[0]] = one; await listAgain();
+      t.check(right(asked[0]), 'the share is back with the layers');
+    }
     await t.until(() => app.MODES.solve && app.MODES.results, 'the solver and results modules');
     t.check(!!app.MODES.solve, 'solver module loaded' + (S.modeError ? ' (' + S.modeError + ')' : ''));
     t.check(!!app.MODES.results, 'results module loaded');

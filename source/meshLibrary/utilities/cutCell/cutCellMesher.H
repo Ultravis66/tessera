@@ -81,9 +81,14 @@ SourceFiles
 #ifndef cutCellMesher_H
 #define cutCellMesher_H
 
+#include <atomic>
 #include "polyMeshGen.H"
 #include "dictionary.H"
+#include <memory>
 #include <functional>
+#include <unordered_map>
+#include <map>
+#include <vector>
 
 namespace Foam
 {
@@ -98,6 +103,19 @@ public:
 
     using wallDistanceTest = std::function<bool(const point&, label, scalar)>;
 
+    // A planar, layered end of a protected taper and the two side
+    // regions meeting it. The final pass maps these to mesh patches.
+    struct taperTip
+    {
+        point x;
+        vector normal;
+        scalar reach, tol;
+        label end, side1, side2;
+    };
+    bool bareTaper() const { return bareTaper_; }
+    const std::vector<taperTip>& taperTips() const { return taperTips_; }
+    static label splitTipWalls(polyMeshGen&, const std::vector<taperTip>&, const wallDistanceTest&);
+
     //- repair of faces that would fail checkMesh
     struct repairSettings
     {
@@ -110,6 +128,8 @@ public:
                                 // into the wall when nothing else works
         scalar absorbInvalidFraction;   // the same for inverted cells
         scalar maxAspect;       // target aspect ratio (checkMesh fails above 1000)
+        label rimPatch = -1;    // a part of a larger mesh: the patch of its faces to the rest. They are no wall: not
+                                // judged as one, and they and their cells stay as they are
         label rounds;
         bool moves;             // move free grid points
         bool groupMerges;       // merge three cells
@@ -124,6 +144,7 @@ public:
                                 // patch at least this tall is a whole
                                 // layer column and is not absorbed (0, or
                                 // an empty list: no limit)
+        bool bareTaper = false;  // a stack ends on the recovered thin part
         bool keepBoundaryFaces = false;  // topology-only rescue of a snapped mesh
         bool convexBoundaryCombines = false;    // boundary faces of merged
                                 // cells are not combined into a face with
@@ -153,6 +174,7 @@ public:
                                 // than 30 degrees (it holds a sharp edge
                                 // of the surface) is not absorbed unless
                                 // it is badly broken
+        std::vector<char> sharpOn;      // keepSharpEdges by mesh patch (empty: all)
         bool smallCellsOnly = false;    // only cells under minVolumeFraction of
                                 // their largest neighbour are looked at (of
                                 // the cells with a reference volume, which
@@ -165,8 +187,15 @@ public:
                                 // over the cells outside the offset layers,
                                 // once their columns stand
                                 // (layerOuterCellFraction_)
+        scalar acceptedSkew = 4;    // more skewed faces than this are noted (acceptedSkewness)
         scalar maxWallRepairDistance = 0;   // metres, zero disables the geometric veto
         wallDistanceTest withinWallDistance{};
+        bool limitDents = false;            // no cell is taken out at the wall where that leaves a point of the
+                                            // wall further off the surface than the wall check lets pass
+        scalar askedAbsorb = 0.25, askedAbsorbInvalid = 1;  // the two absorb fractions of the settings, where
+                                            // keepWallCells has set those above to 0
+        bool nextMesh = false;              // with limitDents: what cannot be mended is a place for the next mesh
+                                            // (a round on a window): fewer rounds and looks at it here
     };
 
 private:
@@ -179,6 +208,7 @@ private:
     bool exactFlatBoundaries_;  // flat boundaries are cut by their plane, not the distance field
     bool cutThinParts_;         // grid edges that pass through a thin part are cut twice
     bool recoverSharpEdges_;    // cut lines follow the triangles round sharp edges
+    bool bareSharpEdges_ = false;   // with offset layers: on the walls that have none
 
     //- keep cells that no face joins to the main flow region (pockets inside
     //- overlapping bodies, closed cavities): for cases with several regions
@@ -210,12 +240,16 @@ private:
     //- edge counts
     scalar layerEdgeThickness_;
     scalar layerEdgeThinFrom_;
+    bool bareTaper_ = false;
+    std::vector<taperTip> taperTips_;
+    scalar layerPartFraction_;  // share of half the part thickness at a tapered edge (0: off)
     scalar layerEdgeSlope_;
     scalar layerEdgeAngleDeg_;
 
     //- offset layers that end at a sharp convex edge with a wall that has none (a rim): how many
     //- cells beside the edge the wall is left without layers (0: a tenth of the layers at the edge)
     scalar layerRimClear_;
+    bool layerTaperToBare_;
 
     //- offset layers: an O-grid fan of wedge columns round such edges
     bool layerEdgeFans_;
@@ -236,6 +270,13 @@ private:
     scalar layerMaxSkewDeg_;
     //- columns at least this many times taller than wide keep layers where a single cell would be poor
     scalar layerTallColumn_;
+    scalar layerRetreatOneCell_;
+    //- where the layers thin to nothing beside a wall without layers, a column under this share of the
+    //- thickness asked for is one cell (0: the layers squeezed into it, as before)
+    scalar layerRimOneCell_;
+    scalar layerRetractRatio_;
+    //- Repartition outer rows first when repairing an ordinary offset column.
+    bool layerPreserveFirst_ = false;
 
     //- offset layers: the feet of the columns on the wall are evened out by
     //- this many sweeps (0: each stands on the nearest wall point), and a
@@ -330,6 +371,7 @@ private:
     void cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMesh);
     void cutPlanesAndRepair(const surfaceData&, const gridData&, cutMeshData&, const cutLineData&, bool physicalCoordinates);
     struct layerFanData;
+    void cutFanEnds(const surfaceData& surface, cutMeshData& cut, layerFanData& fans);
     void cutLayerFans(const surfaceData& surface, cutMeshData& cutMesh, layerFanData& fans);
     void cutLayerColumns(const surfaceData& surface, cutMeshData& cutMesh);
 
@@ -344,6 +386,11 @@ public:
     static scalar offsetLayerGapShare(const dictionary& meshDict);
     //- thickness of the offset-layer stack asked for on a surface patch (0: none)
     static scalar offsetLayerThickness(const dictionary& meshDict, const triSurf& surf, const word& patch);
+    //- the same for every surface patch, by its index (one pass over the
+    //- surface, not one per patch)
+    static scalarList offsetLayerThicknesses(const dictionary& meshDict, const triSurf& surf);
+    //- and the number of layers
+    static scalarList offsetLayerRows(const dictionary& meshDict, const triSurf& surf);
 
     //- whether cut cells are used: cutCell { enabled true; } or the
     //- offsetLayers boundary-layer method, which is built on them
@@ -351,6 +398,13 @@ public:
 
     //- whether boundaryLayers { boundaryLayerArchitecture offsetLayers; }
     static bool offsetLayers(const dictionary& meshDict);
+
+    //- the same with cutCell { enabled no; } written out: offset layers on a snapped mesh. They are made from the sheet
+    //- of cells of the other methods, moved out to the thickness asked for
+    static bool snappedOffsetLayers(const dictionary& meshDict);
+
+    //- writes them into the settings as such a sheet
+    static void offsetLayersFromSheet(dictionary& meshDict);
 
     //- build the boundary layers from the cut: the cells are cut where the
     //- distance to a layered wall equals the layer thickness, and every cut
@@ -392,11 +446,66 @@ public:
     //- layered walls the last cut found, which tell such a place.
     //- clear: the radius within which the layers are taken away at the place (they failed there again
     //- although they were thinned: boundaryLayers/retreatClear), 0 where they are thinned
-    struct layerRetreat { point at; scalar depth; scalar full; scalar h = 0; scalar clear = 0; label src = 0; label round = -1; };     // (full: the layers' thickness asked for on that wall, 0 if not known; h: the size of the grid cells there, 0 if not known; clear: no layers within that distance; src: what noted it, 0 the wall check, 1 a face without a column, 2 a column absorbed by the final repair; round: the round of the retreat that made it a place, -1 for a failure not made a place)
+    struct layerRetreat { point at; scalar depth; scalar full; scalar h = 0; scalar clear = 0; label src = 0; label round = -1; bool lost = false; scalar stack = 0; };     // (full: the layers' thickness asked for on that wall, 0 if not known; h: the size of the grid cells there, 0 if not known; clear: no layers within that distance; src: what noted it, 0 the wall check, 1 a face without a column, 2 a column absorbed by the final repair; round: the round of the retreat that made it a place, -1 for a failure not made a place)
     static std::vector<layerRetreat>& failedLayerSpots();
     static std::vector<layerRetreat>& layerRetreatSpots();
     static std::vector<layerRetreat>& layerRefineSpots();
+    //- where sheet layers (constraintPlanner, legacyEnhanced) are left out, within three cells of each: the wall was not
+    //- right there with them
+    static std::vector<layerRetreat>& sheetBareSpots();
+    //- faces that would fail checkMesh in the last cut mesh, before any layers (-1: not known)
+    static label& lastCutFailures();
+    //- whether the layers of legacyEnhanced are planned from now on, as constraintPlanner does: with the heights of the
+    //- dictionary cells stayed that are not valid
+    static bool& sheetLayersPlanned();
+    //- the first cell of the layers on each surface patch (without a name: on the others) when offset layers take over
+    //- from a sheet method whose mesh stayed not valid; empty: they do not
+    static std::map<word, scalar>& offsetLayersInstead();
+    //- (stack: with no thickness of its own in full, that of the layers there, for the size of a window)
+    //- (lost: a place where the mesh leaves out part of the wall, missingWall.H)
+    //- layers asked to be T thick: what the places of layerRetreatSpots and layerBareSpots leave of them at x
+    static scalar thicknessAfterRetreat(const point& x, const scalar T);
+    //- The surface triangles on parts that are thinner than the cells once their layers are gone, as the last octree
+    //- found them (thick: the part; cell: the grid cell the wall asks for; T: the layers of each side; strip: the same
+    //- number for all that hang together. Thin is less than across cells, cutCell/thinPartCells; the cells may get
+    //- levels finer than the wall asks for, cutCell/thinPartLevels, but not smaller than smallestRefinedCell)
+    struct thinWithoutLayers
+    {
+        struct part { label tri; point a, b, c; scalar thick, cell, T; label strip = -1; };
+        std::vector<part> parts;
+        std::vector<label> partOf;      // for each triangle of the surface, or -1
+        label nStrips = 0, levels = 0;
+        scalar across = 1;
+        const part* on(const label tri) const
+        {
+            return tri >= 0 && tri < label(partOf.size()) && partOf[tri] >= 0 ? &parts[partOf[tri]] : nullptr;
+        }
+        //- thinner than cells of size h without its layers, and those can still be halved
+        bool canRefine(const part& p, const scalar h) const;
+        //- and safely enough to do it for half a cell of missing wall: the layers are not many of the finer cells thick
+        bool refinesWell(const part& p, const scalar h) const;
+        //- where to make the cells one level finer (h: those there now) for the places that are lost: round the place,
+        //- and along the strip there as far as it is thin with the layers left now, but not far
+        std::vector<layerRetreat> finerFor(const std::vector<layerRetreat>& places) const;
+    };
+    static thinWithoutLayers& lastThinWithoutLayers();
+    //- meshQuality/minRefinementCellSize
+    static scalar& smallestRefinedCell();
     static std::vector<std::pair<point, point>>& lastKnifeEdges();
+    //- Aligned runs of sharp edges within reach of a failed layer stack.
+    //  Use the same selection for thin-part refinement and for the cut.
+    struct taperSegment
+    {
+        label a, b;
+        scalar h, stack;
+        scalar trimA = 0, trimB = 0;
+        bool recover = false;
+    };
+    static void failedLayerEdges
+    (
+        const triSurf& surf, std::vector<taperSegment>& candidates,
+        const scalar slope, const std::vector<char>* seam = nullptr
+    );
     static bool& layerRetreatRefine();          // boundaryLayers/retreatRefinement
     static bool& layerRetreatClear();           // boundaryLayers/retreatClear
     static scalar& layerRetreatSlope();         // boundaryLayers/knifeEdgeSlope (the reach of a place)
@@ -413,6 +522,258 @@ public:
     //- the refinement it added for that round and meshes once more.
     static std::pair<label, scalar>& lastWallCheck();
     static bool& layerRetreatUndone();
+
+    //- Damaged wall: the faces of walls on the last mesh with a point off the
+    //- input surface by more than half the grid cell there (wall check). Such
+    //- a face is a lump, a pocket or a cut-off edge, not a chord of the
+    //- surface. places: the nearest point of the surface to each, with how far
+    //- off it stands (depth) and the cell (h). cells: the worst depth/h.
+    struct wallDamage
+    {
+        struct offset
+        {
+            word patch;
+            point at;
+            scalar depth, h, area, patchArea;
+        };
+        std::vector<offset> allowances;
+        label faces = 0, unresolved = 0, predictedInvalid = 0;
+        label touching = 0;     // places where the boundary is no closed surface (counted in faces too)
+        label missing = 0;      // places where the mesh leaves out part of the wall, and how deep in cells
+        scalar missingCells = 0;
+        label holes = 0;        // points of the surface that lie in a hole through a part thinner than its cells
+        label missingBare = 0;  // of the places, those on walls without offset layers: such parts can be kept
+        label checked = 0, off = 0;     // boundary faces measured, and those more than a twentieth of their size off
+        label missingInFaces = 0;   // those of them counted in faces too (a large mesh, while rounds can mend them)
+        // Where a snapped mesh has lost most of a patch (a slab thinner than its cells has none in it): the size of
+        // the cells that would fit there
+        struct finer { point at; scalar radius, cellSize; };
+        std::vector<finer> lost;
+        bool lostPatch = false;     // a whole patch of the surface, or most of one, is not in the mesh
+        // Zero defects and no wall measurement are distinct outcomes.
+        bool measured = false;
+        scalar farthest = 0, cells = 0;
+        point at = point(0, 0, 0);
+        word patch;
+        std::vector<layerRetreat> places;
+        std::vector<label> dents;   // the faces that stand off by two and a half cells at most (cut cells: wallDents.H)
+        std::vector<label> standing;    // every face that stands off, in the order of places
+        // the faces that stand off by less than that, but by more than a twentieth of their size and of the layers'
+        // thickness: a column of the layers is missing there and the wall steps into them. No damage, but reported
+        label steps = 0;
+        scalar stepDistance = 0;
+        point stepAt = point(0, 0, 0);
+        word stepPatch;
+        //- is this mesh's wall nearer the surface than b's? (fewer damaged
+        //- faces only counts where the worst of them is not much worse)
+        //- metres: by the distance itself, not in cells of the grid there. (Passes of the quality loop of a snapped
+        //- mesh: in the cells of half the size that one asks for at the wall the same distance counts twice.)
+        bool betterThan(const wallDamage& b, const bool metres = false) const
+        {
+            if( (faces == 0) != (b.faces == 0) ) return faces == 0;
+            const scalar cells = metres ? farthest : this->cells, bCells = metres ? b.farthest : b.cells;
+            // (a quarter of the faces or fewer does count while the worst is under three times as far off: of a
+            // turbine's 11336 faces at 2.4 cells and 756 at 4.4 the many were kept, and its stages began there)
+            if( 4*faces <= b.faces && cells < 3*bCells ) return true;
+            if( 4*b.faces <= faces && bCells < 3*cells ) return false;
+            if( mag(cells - bCells) > 0.25*max(cells, bCells) ) return cells < bCells;
+            return faces != b.faces ? faces < b.faces : cells < bCells;
+        }
+    };
+    static wallDamage& lastWallDamage();
+    //- no sheet layers from now on where the wall is off the surface (sheetBareSpots): five cells to each side of a place, and
+    //- twice as far where there were none already. round: a number for the places of this call. Returns how many
+    static label leaveBare(const wallDamage& wall, const label round);
+    //- the cells the last final repair left that checkMesh rejects, or whose faces are more skewed than the
+    //- mesh may be (of a mesh large enough for windows they count as damaged places: without layers there, or
+    //- with thinner ones, they are gone)
+    static std::vector<point>& lastInvalidPlaces();
+    //- that skewness: meshQuality/maxAcceptableSkewness, checkMesh's 4 where the quality loop is off. (Four faces
+    //- at 3.92 failed a high-lift wing of 11 million cells after every other place on it was mended.)
+    static scalar& acceptedSkewness();
+
+    //- The part of the domain a round of the retreat or a stage of the
+    //- fallback is made on: the grid cells round the places where the last
+    //- mesh failed, not the whole grid again. Only the mesh asked for at the
+    //- end is whole. outer: the cells that are cut; core: where failures and
+    //- the wall check count, far enough inside that the open rim of the
+    //- window (grid faces with no cell behind them) does not reach them.
+    class remeshWindow
+    {
+        struct ball { point at; scalar heart, core, layers, outer; };
+        std::vector<ball> balls_;
+        std::unordered_map<unsigned long long, std::vector<label>> bins_;
+        point lo_ = point(0, 0, 0), hi_ = point(0, 0, 0);
+        scalar bin_ = 0;
+        unsigned long long key(const label i, const label j, const label k) const
+        {
+            return ((unsigned long long)(i) << 42) | ((unsigned long long)(j) << 21) | (unsigned long long)(k);
+        }
+        bool within(const point& x, scalar ball::*radius) const;
+    public:
+        bool active() const { return !balls_.empty(); }
+        void clear() { balls_.clear(); bins_.clear(); }
+        //- (share: of the usual width, for what one column changes)
+        void set(const std::vector<layerRetreat>& places, const scalar share = 1);
+        //- how far the window round one place goes
+        static scalar reach(const layerRetreat& place, const scalar share) { remeshWindow w; w.set({place}, share); return w.balls_[0].outer; }
+        label size() const { return balls_.size(); }
+        bool inHeart(const point& x) const { return within(x, &ball::heart); }     // (half the core: what the place itself changes)
+        bool inCore(const point& x) const { return within(x, &ball::core); }
+        //- where the walls get their layers
+        bool inLayers(const point& x) const { return within(x, &ball::layers); }
+        bool inOuter(const point& x) const { return within(x, &ball::outer); }
+    };
+    static remeshWindow& window();
+    //- The size of the mesh, in cells, from which rounds are made on windows (CFMESH_RETREAT_WINDOWS; 0: never)
+    static label windowsFrom();
+    //- In the meshes the windows are for, the repair gives every place the same rounds whatever is elsewhere
+    //- in the mesh: rs.rounds, then as many again for the faces and cells checkMesh rejects alone. (Otherwise
+    //- it goes on everywhere while one such cell is left anywhere. On a rotor of 18.7 M cells three of them
+    //- kept it at all places for 30 rounds more; the windows round the failed places, without those three,
+    //- stopped after ten, and what had no damage there had some in the whole mesh, at other places each time.)
+    static bool& localRepairRounds();
+
+    //- The cells of a mesh kept apart from it: all of them, or of a window those where the walls have their
+    //- layers. Faces one after the other (the points of f from start[f]), seen from own outwards; patch -1
+    //- inside, -2 a face whose other cell was not kept.
+    struct meshPiece
+    {
+        std::vector<point> P;
+        std::vector<label> start, pts, own, nei, patch;
+        label nCells = 0;
+        wordList names, types;
+        remeshWindow window;
+        // (while a window is put in: the faces and points of the whole mesh these are, and counts)
+        std::vector<label> oldFace, oldPoint;
+        label nFromWindow = 0, nSeam = 0, nGrown = 0;
+    };
+    static std::shared_ptr<meshPiece> takePiece(const polyMeshGen&, const remeshWindow*);
+    //- The whole mesh from the last whole one and the windows made after it, in their order: in the core of
+    //- a window its cells, elsewhere those before it. They are joined at faces both have; false where such
+    //- faces cannot be found round a window, and the mesh is as it was. (The piece of the whole is used up.) (Every series of windows used
+    //- to end with the whole mesh made again, 5 minutes on a propeller of 19 million cells, twice: to find the
+    //- cells of the windows in it, and 16 damaged wall faces none of them had.)
+    static bool splicePieces(polyMeshGen&, meshPiece& whole, const std::vector<std::shared_ptr<meshPiece>>& windows);
+    //- finalRepair changes nothing and only measures
+    static bool& repairOnlyChecks();
+
+    //- What to do where no round of the retreat could keep the layers and the
+    //- wall is left damaged (boundaryLayers/layerFallback). The caller makes
+    //- the mesh again
+    //-   1: with the failed stacks ended at the aligned sharp edges
+    //-      (knifeEdgePartFraction 1, where it was 0),
+    //-   2: with no layers at the places still damaged (layerBareSpots): the
+    //-      wall is cut there like one without layers, and the layers grow
+    //-      back beside it by knifeEdgeSlope,
+    //- and keeps whichever mesh has the soundest wall. A mesh without damage
+    //- never gets here.
+    static bool& layerFallback();               // boundaryLayers/layerFallback
+    static bool& layerEdgeFallback();           // stage 1 is on
+    //- the repair takes no cell out at the wall, for a mesh it left a few dents in. Without offset layers:
+    //- none whose removal leaves a point of the wall farther from the surface than the wall check lets pass
+    //- (limitDents). With them: none at all (as absorbFraction 0 and absorbInvalidFraction 0).
+    static bool& keepWallCells();
+
+    //- the final repair takes out at the wall only the cells that leave no dent in it
+    static bool& noNewDents();
+
+    //- how many faces the last final repair left that checkMesh would reject
+    static label& lastFinalFailures();
+
+    //- Whether the repair since this was set to false left a cell alone because taking it out would leave a dent
+    //- (limitDents). If not, the repair with every cell it may take does the same.
+    static std::atomic<bool>& dentRefused();
+    //- the balls (at, clear) where keepWallCells holds; none: everywhere. (A rotor of 18.7 M cells: the last
+    //- round of its windows kept the wall cells at three places and left no damage; in the whole mesh they
+    //- were then kept everywhere, and 36 wall faces that had been sound for ten rounds stood off.)
+    static std::vector<layerRetreat>& keepWallPlaces();
+    static bool keepWallCellsAt(const point&);
+
+    //- the wall patch the last cut lost most of because it is thinner than its cells (less than 0.4 of its
+    //- area in the mesh, more than half of it on parts thinner than a cell; not a sliver of a patch, under ten
+    //- cell faces lost)
+    struct missingPart
+    {
+        word patch;
+        scalar share = 1;
+        bool lost() const { return patch.size() > 0; }
+        bool nearlyAll() const { return lost() && share < 0.1; }
+    };
+    static missingPart& lastMissingPart();
+    //- by patch: the share of its area on parts thinner than the cells there (set by each cut)
+    //- and the size of those cells
+    static std::vector<scalar>& thinShare();
+    static std::vector<scalar>& thinCellSize();
+    //- without offset layers: cut parts thinner than a cell against the triangles (as cutThinParts and
+    //- recoverSharpEdges yes), for a mesh that lost one
+    static bool& keepThinParts();
+    //- Has the last mesh lost wall that keeping thin parts brings back? (Not for a sharp edge cut back a little under
+    //- offset layers: those rounds have finer cells for it)
+    static bool lostThinPart()
+    {
+        return lastMissingPart().lost() || lastWallDamage().missingBare > 0 || lastWallDamage().holes > 0;
+    }
+    //- whether a mesh that leaves out part of the wall is to be made again with those parts kept
+    static bool mayKeepThinParts(const dictionary& meshDict);
+    //- What the calling program makes the mesh again for, and the generator can see long before the mesh is done: wall
+    //- that the cut left out (then with keepThinParts), wall that the repair before the layers damaged (then with
+    //- keepWallCells). It stops there, and stoppedEarly() of the generator says so. (The layers of a propeller were
+    //- made, smoothed, split and repaired three times: twice on a wall that was known to be wrong from the start.)
+    struct earlyStops { bool missingWall = false, damagedWall = false; };
+    static earlyStops& stopEarly();
+    static std::vector<layerRetreat>& layerBareSpots();     // stage 2 (clear: the radius without layers)
+    //- the columns of the last mesh that were made by moving their feet along the wall (cutLayerColumns.H), and the
+    //- places where that is not done again (within clear): the wall was damaged there. (A column made so is none that
+    //- failed, and the rounds do not thin the layers for it: at the edge of a propeller's blade they went round it
+    //- to the end, where they had mended the wall in one round before)
+    static std::vector<point>& lastMovedColumns();
+    static std::vector<layerRetreat>& keepFeetSpots();
+    //- the columns of the last mesh that do not fit and whose feet were left where they are for such a place
+    static std::vector<layerRetreat>& columnsNotMoved();
+    //- the gaps of a layered patch to itself (a bore, a slot): points of the surface and how wide the gap is there
+    static std::vector<std::pair<label, scalar>>& ownGaps()
+    {
+        static std::vector<std::pair<label, scalar>> gaps;
+        return gaps;
+    }
+
+    //- the walls in gaps too narrow for the layers, as the last octree found them (narrowGaps): triangles of the
+    //- surface. They get none, and the layers grow from there by knifeEdgeSlope times the distance along the wall
+    struct gapWalls { std::vector<label> triangles; unsigned long long stamp = 0; };
+    static gapWalls& bareInGaps();
+    //- places with the grid cell size (h) their mesh was made with, for the wall check of a mesh put together
+    //- from windows while the octree at hand is another's
+    static std::vector<layerRetreat>& wallCheckSizes();
+    //- the cell size asked for on each region of the surface (by patchCellSize, localRefinement ..), the largest where
+    //- parts of it have others. The octree has finer cells than that where a part is thin or a round added some
+    static std::vector<scalar>& sizesAsked()
+    {
+        static std::vector<scalar> sizes;
+        return sizes;
+    }
+    //- knifeEdgePartFraction as set, or 1 in stage 1
+    static scalar partFraction(const dictionary& boundaryLayers);
+    //- whether stage 1 would change anything with these settings
+    static bool edgeFallbackCanAct(const dictionary& boundaryLayers);
+
+    //- everything the retreat remembers between meshes (nextLayerRetreat)
+    struct retreatMemory
+    {
+        label roundsDone = 0;
+        bool afterRound = false;
+        std::vector<layerRetreat> spotsBeforeRound;
+        std::pair<label, scalar> checkBeforeRound = std::pair<label, scalar>(0, 0);
+        std::vector<layerRetreat> bestSpots;
+        std::pair<label, scalar> bestCheck = std::pair<label, scalar>(-1, 0);
+        label bestRound = -1, bestHigh = -1, bestMissing = -1;
+        bool bestDamaged = false;
+        bool remaking = false, remade = false;
+        label nFailedBeforeRound = -1;
+        scalar sumBeforeRound = 0;
+        std::vector<layerRetreat> notTheLayers, highBefore, madeLumps;
+    };
+    static retreatMemory& layerRetreatMemory();
 
     //- the patches of the surface that were in the distance field of the last
     //- cut (the walls and every other boundary that is not a flat one cut
@@ -436,7 +797,7 @@ public:
     static bool finalRepair
     (
         polyMeshGen&, const dictionary& settings, const dictionary* layerThickness,
-        const labelList& targetedPatches, const wallDistanceTest& = {}
+        const labelList& targetedPatches, const wallDistanceTest& = {}, bool bareTaper = false
     );
 
     //- Retry a skew-only failure using interior topology changes. Preserve
@@ -451,7 +812,8 @@ private:
     static bool finalRepairImpl
     (
         polyMeshGen&, const dictionary&, const dictionary*,
-        const labelList&, bool keepBoundaryFaces, scalar& finalSkew, const wallDistanceTest&
+        const labelList&, bool keepBoundaryFaces, scalar& finalSkew, const wallDistanceTest&,
+        bool bareTaper = false
     );
 };
 

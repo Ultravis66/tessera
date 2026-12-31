@@ -23,7 +23,7 @@ or something in it changed in the last --settle-minutes, or, with --finished-mar
 does not exist (the validation queue's own markers). --cases / --skip narrow the list.
 
 Which variants get a download: per case the best passing variant of each mesher path (snapped, snapped with
-layers, offset layers, cut cells, 2D; best = smallest largest error against the reference, as RESULTS.md), plus
+layers, snapped with offset layers, offset layers, cut cells, 2D; best = smallest largest error against the reference, as RESULTS.md), plus
 the variants a case lists in PUBLISH = [...] in its definition, plus --select <json> ({"case": ["v", ...]} replaces
 the choice for that case, {"case": {"add": [...], "drop": [...]}} changes it) and --variant case/variant (replaces).
 ERROR and BADMESH variants are never packaged; MISS and INFO variants are in every table, with a download only
@@ -57,7 +57,7 @@ for _sub in ('tools/validation', 'tools/post', 'tools/solver', 'tools/summary', 
     sys.path.insert(0, str(REPO / _sub))
 
 TIME_DIR = re.compile(r'^\d+(\.\d+)?([eE][+-]?\d+)?$')
-PATHS = ('2D', 'snapped', 'snapped with layers', 'offset layers', 'cut cells')
+PATHS = ('2D', 'snapped', 'snapped with layers', 'snapped with offset layers', 'offset layers', 'cut cells')
 NEVER = ('ERROR', 'BADMESH')
 
 # What a picture shows, per case: the field, the plane (normal, a point on it: None takes the domain's centre
@@ -126,7 +126,8 @@ def merge(a, b):
 
 
 def mesher_path(mod, variant):
-    """The mesher path of a variant, from its definition: 2D, snapped, snapped with layers, offset layers, cut cells."""
+    """The mesher path of a variant, from its definition: 2D, snapped, snapped with layers, snapped with
+    offset layers (cutCell/enabled given as no), offset layers (on cut cells), cut cells."""
     if variant.get('twoD'):
         return '2D'
     md = merge(getattr(mod, 'BASE_MESH', {}), variant.get('mesh', {}))
@@ -136,7 +137,9 @@ def mesher_path(mod, variant):
     layers = [p.get('nLayers', 0) for p in (bl.get('patchBoundaryLayers') or {}).values()] + [bl.get('nLayers', 0)]
     if max(layers + [0]) <= 0:
         return 'snapped'
-    return 'offset layers' if bl.get('boundaryLayerArchitecture') == 'offsetLayers' else 'snapped with layers'
+    if bl.get('boundaryLayerArchitecture') != 'offsetLayers':
+        return 'snapped with layers'
+    return 'offset layers' if (md.get('cutCell') or {}).get('enabled') is None else 'snapped with offset layers'
 
 
 def worst_error(r):

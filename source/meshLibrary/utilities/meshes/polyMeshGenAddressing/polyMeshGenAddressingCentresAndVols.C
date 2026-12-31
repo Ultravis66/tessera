@@ -144,30 +144,68 @@ void polyMeshGenAddressing::makeCellCentresAndVols
     // Do NOT use mag(cellCtrs[cellI]) here: vector mag() squares components
     // and is exactly the arithmetic which SIGFPEs on an astronomical centre.
     // Foam::mag(scalar) is fabs-like and does not square.
+    //
+    // (on the threads: each finds the first largest of its stretch of cells,
+    // and the stretches are taken in order, so the cell is the first largest
+    // as in one loop over all of them)
     scalar maxCentreCmpt = 0.0;
     label maxCentreCell = -1;
     label nAbsurdCentreComponents = 0;
 
-    forAll(cellCtrs, cellI)
+    # ifdef USE_OMP
+    const label nThreads = threadBudget::requested();
+    # else
+    const label nThreads = 1;
+    # endif
+    List<scalar> partMax(nThreads, 0.0);
+    labelList partCell(nThreads, -1);
+
+    # ifdef USE_OMP
+    # pragma omp parallel num_threads(nThreads) reduction(+ : nAbsurdCentreComponents)
+    # endif
     {
-        for(direction cmpt=0; cmpt<vector::nComponents; ++cmpt)
+        # ifdef USE_OMP
+        const label t = omp_get_thread_num();
+        # else
+        const label t = 0;
+        # endif
+        scalar m = 0.0;
+        label mCell = -1;
+
+        # ifdef USE_OMP
+        # pragma omp for schedule(static)
+        # endif
+        for(label cellI = 0; cellI < nCells; ++cellI)
         {
-            const scalar value = cellCtrs[cellI][cmpt];
-
-            if( value != value || Foam::mag(value) > VGREAT )
+            for(direction cmpt=0; cmpt<vector::nComponents; ++cmpt)
             {
-                ++nAbsurdCentreComponents;
-                continue;
-            }
+                const scalar value = cellCtrs[cellI][cmpt];
 
-            const scalar absValue = Foam::mag(value);
-            if( absValue > maxCentreCmpt )
-            {
-                maxCentreCmpt = absValue;
-                maxCentreCell = cellI;
+                if( value != value || Foam::mag(value) > VGREAT )
+                {
+                    ++nAbsurdCentreComponents;
+                    continue;
+                }
+
+                const scalar absValue = Foam::mag(value);
+                if( absValue > m )
+                {
+                    m = absValue;
+                    mCell = cellI;
+                }
             }
         }
+
+        partMax[t] = m;
+        partCell[t] = mCell;
     }
+
+    forAll(partMax, t)
+        if( partMax[t] > maxCentreCmpt )
+        {
+            maxCentreCmpt = partMax[t];
+            maxCentreCell = partCell[t];
+        }
 
     DiagInfo << "CELLCTRDIAG maxComponent=" << maxCentreCmpt
          << " cell=" << maxCentreCell

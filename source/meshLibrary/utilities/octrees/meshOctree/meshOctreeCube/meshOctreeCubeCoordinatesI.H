@@ -28,6 +28,9 @@ Description
 
 #include "meshOctreeCubeCoordinates.H"
 
+#include <cstdint>
+#include <cstring>
+
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 namespace Foam
@@ -178,12 +181,17 @@ inline void meshOctreeCubeCoordinates::cubeBox
 ) const
 {
     vector dc = (rootBox.max() - rootBox.min());
-    const label shift = 1 << level_;
 
-    dc.x() /= shift;
-    dc.y() /= shift;
+    //- times 2^-level, made from its bits: the same as the division by
+    //- 2^level (both exact), without three divisions in every search
+    const uint64_t bits = uint64_t(1023 - level_) << 52;
+    scalar inv;
+    std::memcpy(&inv, &bits, sizeof(inv));
+
+    dc.x() *= inv;
+    dc.y() *= inv;
     if( posZ_>=0 )
-        dc.z() /= shift;
+        dc.z() *= inv;
 
     min.x() = rootBox.min().x() + dc.x() * this->posX();
     min.y() = rootBox.min().y() + dc.y() * this->posY();

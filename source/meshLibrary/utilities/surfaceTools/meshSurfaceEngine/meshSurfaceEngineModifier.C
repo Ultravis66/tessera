@@ -26,6 +26,11 @@ Description
 \*---------------------------------------------------------------------------*/
 
 #include "scopeTimer.H"
+#include <algorithm>
+#include <memory>
+#ifdef USE_OMP
+#include <omp.h>
+#endif
 #include <vector>
 #include "meshSurfaceEngineModifier.H"
 #include "polyMeshGenModifier.H"
@@ -300,6 +305,180 @@ void meshSurfaceEngineModifier::moveBoundaryVertexNoUpdate
     surfaceEngine_.mesh_.points()[surfaceEngine_.boundaryPoints()[bpI]] = newP;
 }
 
+meshSurfaceEngine::pointsInGroups& meshSurfaceEngineModifier::pointsInGroups() const
+{
+    const polyMeshGen& mesh = surfaceEngine_.mesh_;
+    const labelList& boundaryPoints = surfaceEngine_.boundaryPoints();
+    const VRWGraph& pointCells = mesh.addressingData().pointCells();
+    const label nPoints = boundaryPoints.size(), nCells = mesh.cells().size();
+
+    std::unique_ptr<meshSurfaceEngine::pointsInGroups>& made = surfaceEngine_.pointsInGroupsPtr_;
+    if( made && label(made->group.size()) == nPoints && label(made->volumeOf.size()) == nCells )
+        return *made;
+
+    scopeTimer timer_("meshSurfaceEngineModifier::pointsInGroups");
+
+    made.reset(new meshSurfaceEngine::pointsInGroups);
+    std::vector<unsigned char>& group = made->group;
+    const label last = meshSurfaceEngine::pointsInGroups::last;
+    group.assign(nPoints, last);
+    made->inCall.assign(nPoints, 0);
+    fillList(made->volumeOf, nCells, label(0));
+    made->volume.resize(nCells);
+
+    // Each point the first group that none of its cells has yet. In blocks of
+    // points, as many as the points ask for: a point whose cells belong to its
+    // block alone at once with the other blocks, the others after them, in
+    // their order.
+    const label nBlocks = Foam::min(label(256), nPoints/1000 + 1);
+    const auto begin = [&](const label b) { return label((long long)(nPoints)*b/nBlocks); };
+    rawList<label> blockOf;
+    fillList(blockOf, nCells, label(-1));
+    rawList<unsigned long long> used;
+    fillList(used, nCells, 0ull);
+    const auto cellsOf = [&](const label bpI)
+    {
+        const label p = boundaryPoints[bpI];
+        return p < 0 || p >= pointCells.size() ? label(0) : pointCells.sizeOfRow(p);
+    };
+    const auto take = [&](const label bpI)
+    {
+        const label p = boundaryPoints[bpI], nc = cellsOf(bpI);
+        unsigned long long taken = 0;
+        for(label i=0;i<nc;++i)
+            taken |= used[pointCells(p, i)];
+        const label g = ~taken ? label(__builtin_ctzll(~taken)) : last;
+        group[bpI] = g;
+        if( g < last )
+            for(label i=0;i<nc;++i)
+                used[pointCells(p, i)] |= 1ull << g;
+    };
+    # ifdef USE_OMP
+    const int team = nBlocks < 8 || omp_in_parallel() ? 1 : omp_get_max_threads();
+    # pragma omp parallel num_threads(team) if( team > 1 )
+    # endif
+    {
+        # ifdef USE_OMP
+        # pragma omp for schedule(dynamic, 1)
+        # endif
+        for(label b=0;b<nBlocks;++b)
+            for(label bpI=begin(b);bpI<begin(b + 1);++bpI)
+            {
+                const label nc = cellsOf(bpI);
+                for(label i=0;i<nc;++i)
+                {
+                    label& of = blockOf[pointCells(boundaryPoints[bpI], i)];
+                    label was = -1;
+                    if
+                    (
+                        !__atomic_compare_exchange_n(&of, &was, b, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)
+                     && was != b
+                    )
+                        __atomic_store_n(&of, label(-2), __ATOMIC_RELAXED);
+                }
+            }
+        # ifdef USE_OMP
+        # pragma omp for schedule(dynamic, 1)
+        # endif
+        for(label b=0;b<nBlocks;++b)
+            for(label bpI=begin(b);bpI<begin(b + 1);++bpI)
+            {
+                const label nc = cellsOf(bpI);
+                bool alone = true;
+                for(label i=0;i<nc && alone;++i)
+                    alone = blockOf[pointCells(boundaryPoints[bpI], i)] == b;
+                if( alone )
+                    take(bpI);
+            }
+    }
+    for(label bpI=0;bpI<nPoints;++bpI)
+    {
+        const label nc = cellsOf(bpI);
+        for(label i=0;i<nc;++i)
+            if( blockOf[pointCells(boundaryPoints[bpI], i)] == -2 )
+            {
+                take(bpI);
+                break;
+            }
+    }
+    return *made;
+}
+
+label meshSurfaceEngineModifier::threads()
+{
+    # ifdef USE_OMP
+    return omp_in_parallel() ? 1 : omp_get_max_threads();
+    # else
+    return 1;
+    # endif
+}
+
+void meshSurfaceEngineModifier::eachInGroups
+(
+    const labelLongList& bpLabels,
+    const std::function<void(const label, const label)>& each
+) const
+{
+    const label n = bpLabels.size();
+    meshSurfaceEngine::pointsInGroups& groups = pointsInGroups();
+    const label nPoints = groups.group.size();
+    const label last = meshSurfaceEngine::pointsInGroups::last;
+    const label call = ++groups.call;
+
+    // the points of each group, in their order (one that is there twice, or
+    // is no point: one at a time, at the end)
+    std::vector<label> start(last + 2, 0);
+    std::vector<label> order(n);
+    {
+        std::vector<unsigned char> of(n);
+        for(label i=0;i<n;++i)
+        {
+            const label bpI = bpLabels[i];
+            label g = last;
+            if( bpI >= 0 && bpI < nPoints && groups.inCall[bpI] != call )
+            {
+                g = groups.group[bpI];
+                groups.inCall[bpI] = call;
+            }
+            of[i] = g;
+            ++start[g + 1];
+        }
+        for(label g=0;g<=last;++g)
+            start[g + 1] += start[g];
+        std::vector<label> next(start.begin(), start.end());
+        for(label i=0;i<n;++i)
+            order[next[of[i]]++] = i;
+    }
+
+    # ifdef USE_OMP
+    // (all threads or one: a smaller team ends the other threads, and the
+    // next loop starts them again)
+    const int team = n < 256 ? 1 : threads();
+    # pragma omp parallel num_threads(team) if( team > 1 )
+    # endif
+    {
+        # ifdef USE_OMP
+        const label me = omp_get_thread_num(), nAll = omp_get_num_threads();
+        # else
+        const label me = 0, nAll = 1;
+        # endif
+        for(label g=0;g<=last;++g)
+        {
+            const label nHere = start[g + 1] - start[g];
+            if( nHere == 0 )
+                continue;
+            const label nThr = g == last ? 1 : nAll;
+            const label from = start[g] + label((long long)(nHere)*Foam::min(me, nThr)/nThr);
+            const label to = start[g] + label((long long)(nHere)*Foam::min(me + 1, nThr)/nThr);
+            for(label k=from;k<to;++k)
+                each(order[k], me);
+            # ifdef USE_OMP
+            # pragma omp barrier
+            # endif
+        }
+    }
+}
+
 void meshSurfaceEngineModifier::moveVerticesPreservingVolumes
 (
     const labelLongList& bpLabels,
@@ -325,187 +504,142 @@ void meshSurfaceEngineModifier::moveVerticesPreservingVolumes
     const VRWGraph& pointCells = mesh.addressingData().pointCells();
 
     // A candidate reads the cells at its point and writes that point, so two
-    // candidates affect each other only when their points share a cell. Give
-    // each a level: one more than the highest level among the earlier
-    // candidates it shares a cell with. Within a level nothing is shared, and
-    // everything a candidate depends on lies in a lower level: doing the
-    // levels in order, each level at once, gives what one by one gives.
-    std::vector<label> cellLevel(mesh.cells().size(), 0);
-    std::vector<label> level(n, 1);
-    label nLevels = 1;
-    for(label i=0;i<n;++i)
+    // candidates affect each other only when their points share a cell. The
+    // points are in groups in which none do: group by group, each group at
+    // once. (The order was that of the list: neighbours have neighbouring
+    // numbers and waited for each other in long chains, 1.1 threads at work.)
+    // The groups do not depend on the number of threads.
+    meshSurfaceEngine::pointsInGroups& groups = pointsInGroups();
+    const label call = groups.call + 1;     // (eachInGroups raises it)
+    rawList<label>& volumeOf = groups.volumeOf;
+    rawList<scalar>& cellVolume = groups.volume;
+
+    struct counts { label accepted = 0, rejected = 0, touching = 0; scalar least = GREAT; char apart[64]; };
+    std::vector<counts> of(threads());
+    eachInGroups(bpLabels, [&](const label i, const label thread)
     {
+        label& nAccepted = of[thread].accepted;
+        label& nRejected = of[thread].rejected;
+        label& nTouching = of[thread].touching;
+        scalar& minRatio = of[thread].least;
         const label bpI = bpLabels[i];
-        if( bpI < 0 || bpI >= boundaryPoints.size() )
-            continue;
-        const label pointI = boundaryPoints[bpI];
-        if( pointI < 0 || pointI >= pointCells.size() )
-            continue;
+        const point& candidate = candidates[i];
 
-        label l = 0;
-        forAllRow(pointCells, pointI, pcI)
-            l = Foam::max(l, cellLevel[pointCells(pointI, pcI)]);
-        ++l;
-        forAllRow(pointCells, pointI, pcI)
-            cellLevel[pointCells(pointI, pcI)] = l;
+        bool touchesExistingBad = false;
+        scalar minPositiveRatio = GREAT;
 
-        level[i] = l;
-        nLevels = Foam::max(nLevels, l);
-    }
+        // candidatePreservesPositiveCellVolumes, with the volume of
+        // a cell kept from the last time it was computed in this
+        // call: it changes only when a point of the cell moves, and
+        // then to the value computed for that move. Same numbers,
+        // about a third fewer volume calculations.
+        bool preservesVolume = false;
+        DynList<scalar, 32> newVols;
 
-    // the candidates of each level, in their original order
-    std::vector<label> start(nLevels + 2, 0);
-    for(label i=0;i<n;++i)
-        ++start[level[i] + 1];
-    for(label l=1;l<=nLevels;++l)
-        start[l + 1] += start[l];
-    std::vector<label> order(n);
-    {
-        std::vector<label> next(start.begin(), start.end());
-        for(label i=0;i<n;++i)
-            order[next[level[i]]++] = i;
-    }
-
-    std::vector<scalar> cellVolume(mesh.cells().size(), 0.0);
-    std::vector<unsigned char> volKnown(mesh.cells().size(), 0);
-
-    label nAccepted = 0, nRejected = 0, nTouching = 0;
-    scalar minRatio = count.minAcceptedPositiveRatio;
-
-    # ifdef USE_OMP
-    //- worth a thread team only when a level holds a fair number of
-    //- candidates (points ordered in long chains give thousands of levels of
-    //- a few candidates each, where the hand-over between levels costs more
-    //- than the checks; measured 1.5 times faster at about 18 per level)
-    # pragma omp parallel if( n > 1000 && n >= 8*nLevels ) \
-        reduction(+ : nAccepted, nRejected, nTouching) reduction(min : minRatio)
-    # endif
-    {
-        for(label l=1;l<=nLevels;++l)
+        if( bpI >= 0 && bpI < boundaryPoints.size() )
         {
-            # ifdef USE_OMP
-            # pragma omp for schedule(static)
-            # endif
-            for(label k=start[l];k<start[l + 1];++k)
+            const label pointI = boundaryPoints[bpI];
+
+            if
+            (
+                pointI >= 0 &&
+                pointI < pointCells.size() &&
+                pointCells.sizeOfRow(pointI) != 0
+            )
             {
-                const label i = order[k];
-                const label bpI = bpLabels[i];
-                const point& candidate = candidates[i];
+                preservesVolume = true;
 
-                bool touchesExistingBad = false;
-                scalar minPositiveRatio = GREAT;
-
-                // candidatePreservesPositiveCellVolumes, with the volume of
-                // a cell kept from the last time it was computed in this
-                // call: it changes only when a point of the cell moves, and
-                // then to the value computed for that move. Same numbers,
-                // about a third fewer volume calculations.
-                bool preservesVolume = false;
-                DynList<scalar, 32> newVols;
-
-                if( bpI >= 0 && bpI < boundaryPoints.size() )
+                forAllRow(pointCells, pointI, pcI)
                 {
-                    const label pointI = boundaryPoints[bpI];
+                    const label cellI = pointCells(pointI, pcI);
 
-                    if
-                    (
-                        pointI >= 0 &&
-                        pointI < pointCells.size() &&
-                        pointCells.sizeOfRow(pointI) != 0
-                    )
+                    if( volumeOf[cellI] != call )
                     {
-                        preservesVolume = true;
+                        cellVolume[cellI] =
+                            rawCellVolumeWithPoint
+                            (
+                                cellI,
+                                pointI,
+                                candidate,
+                                false
+                            );
+                        volumeOf[cellI] = call;
+                    }
 
-                        forAllRow(pointCells, pointI, pcI)
-                        {
-                            const label cellI = pointCells(pointI, pcI);
+                    const scalar oldVol = cellVolume[cellI];
 
-                            if( !volKnown[cellI] )
-                            {
-                                cellVolume[cellI] =
-                                    rawCellVolumeWithPoint
-                                    (
-                                        cellI,
-                                        pointI,
-                                        candidate,
-                                        false
-                                    );
-                                volKnown[cellI] = 1;
-                            }
+                    const scalar newVol =
+                        rawCellVolumeWithPoint
+                        (
+                            cellI,
+                            pointI,
+                            candidate,
+                            true
+                        );
 
-                            const scalar oldVol = cellVolume[cellI];
+                    newVols.append(newVol);
 
-                            const scalar newVol =
-                                rawCellVolumeWithPoint
-                                (
-                                    cellI,
-                                    pointI,
-                                    candidate,
-                                    true
-                                );
+                    if( oldVol < VSMALL )
+                        touchesExistingBad = true;
 
-                            newVols.append(newVol);
+                    if( oldVol >= VSMALL && newVol < VSMALL )
+                    {
+                        preservesVolume = false;
+                        break;
+                    }
 
-                            if( oldVol < VSMALL )
-                                touchesExistingBad = true;
-
-                            if( oldVol >= VSMALL && newVol < VSMALL )
-                            {
-                                preservesVolume = false;
-                                break;
-                            }
-
-                            if( oldVol >= VSMALL && newVol >= VSMALL )
-                            {
-                                minPositiveRatio =
-                                    Foam::min
-                                    (
-                                        minPositiveRatio,
-                                        newVol/(oldVol + VSMALL)
-                                    );
-                            }
-                        }
-
-                        if( preservesVolume )
-                        {
-                            //- the cells now have the volumes just computed
-                            forAllRow(pointCells, pointI, pcI)
-                                cellVolume[pointCells(pointI, pcI)] =
-                                    newVols[pcI];
-                        }
+                    if( oldVol >= VSMALL && newVol >= VSMALL )
+                    {
+                        minPositiveRatio =
+                            Foam::min
+                            (
+                                minPositiveRatio,
+                                newVol/(oldVol + VSMALL)
+                            );
                     }
                 }
 
-                if( !preservesVolume )
+                if( preservesVolume )
                 {
-                    //- as the function it replaces: these are reported only
-                    //- for a move that passes all its cells or fails one
-                    if( touchesExistingBad )
-                        ++nTouching;
-                    ++nRejected;
-                    continue;
+                    //- the cells now have the volumes just computed
+                    forAllRow(pointCells, pointI, pcI)
+                        cellVolume[pointCells(pointI, pcI)] =
+                            newVols[pcI];
                 }
-
-                if( touchesExistingBad )
-                    ++nTouching;
-
-                moveBoundaryVertexNoUpdate(bpI, candidate);
-
-                if( accepted )
-                    (*accepted)[i] = true;
-
-                ++nAccepted;
-
-                if( minPositiveRatio < GREAT )
-                    minRatio = Foam::min(minRatio, minPositiveRatio);
             }
         }
-    }
 
-    count.accepted += nAccepted;
-    count.rejected += nRejected;
-    count.touchingExistingBad += nTouching;
-    count.minAcceptedPositiveRatio = minRatio;
+        if( !preservesVolume )
+        {
+            //- as the function it replaces: these are reported only
+            //- for a move that passes all its cells or fails one
+            if( touchesExistingBad )
+                ++nTouching;
+            ++nRejected;
+            return;
+        }
+
+        if( touchesExistingBad )
+            ++nTouching;
+
+        moveBoundaryVertexNoUpdate(bpI, candidate);
+
+        if( accepted )
+            (*accepted)[i] = true;
+
+        ++nAccepted;
+
+        if( minPositiveRatio < GREAT )
+            minRatio = Foam::min(minRatio, minPositiveRatio);
+    });
+
+    for(const counts& c : of)
+    {
+        count.accepted += c.accepted;
+        count.rejected += c.rejected;
+        count.touchingExistingBad += c.touching;
+        count.minAcceptedPositiveRatio = Foam::min(count.minAcceptedPositiveRatio, c.least);
+    }
 }
 
 void meshSurfaceEngineModifier::moveBoundaryVertex
@@ -701,57 +835,52 @@ void meshSurfaceEngineModifier::updateGeometry
     const VRWGraph& pFaces = surfaceEngine_.pointFaces();
     const labelList& bp = surfaceEngine_.bp();
 
-    boolList updateFaces(bFaces.size(), false);
-    // Serial: multiple bpI share faces -- updateFaces[...]=true races
-    forAll(updateBndNodes, i)
-    {
-        const label bpI = updateBndNodes[i];
-        forAllRow(pFaces, bpI, j)
-            updateFaces[pFaces(bpI, j)] = true;
-    }
+    //- the faces at the moved points
+    std::vector<label> faces, normals;
+    surfaceEngine_.facesMet_
+    (
+        updateBndNodes.size(),
+        bFaces.size(),
+        faces,
+        [&](const label i, const auto& met)
+        {
+            forAllRow(pFaces, updateBndNodes[i], j)
+                met(pFaces(updateBndNodes[i], j));
+        }
+    );
 
     if( surfaceEngine_.faceCentresPtr_ )
     {
         vectorField& faceCentres = *surfaceEngine_.faceCentresPtr_;
 
-        # ifdef USE_OMP
-        # pragma omp parallel for if( updateFaces.size() > 1000 ) \
-        schedule(dynamic, 100)
-        # endif
-        forAll(updateFaces, bfI)
+        eachItem(faces, [&](const label bfI)
         {
-            if( updateFaces[bfI] )
             {
                 const face& bf = bFaces[bfI];
                 if( bf.empty() )
                 {
                     faceCentres[bfI] = vector::zero;
-                    continue;
+                    return;
                 }
                 vector c = vector::zero;
                 forAll(bf, pI) c += points[bf[pI]];
                 faceCentres[bfI] = c / bf.size();
             }
-        }
+        });
     }
 
     if( surfaceEngine_.faceNormalsPtr_ )
     {
         vectorField& faceNormals = *surfaceEngine_.faceNormalsPtr_;
 
-        # ifdef USE_OMP
-        # pragma omp parallel for if( updateFaces.size() > 1000 ) \
-        schedule(dynamic, 100)
-        # endif
-        forAll(updateFaces, bfI)
+        eachItem(faces, [&](const label bfI)
         {
-            if( updateFaces[bfI] )
             {
                 const face& bf = bFaces[bfI];
                 if( bf.size() < 3 )
                 {
                     faceNormals[bfI] = vector::zero;
-                    continue;
+                    return;
                 }
                 vector n = vector::zero;
                 const point& p0 = points[bf[0]];
@@ -759,41 +888,30 @@ void meshSurfaceEngineModifier::updateGeometry
                     n += (points[bf[pI]]-p0)^(points[bf[pI+1]]-p0);
                 faceNormals[bfI] = n;
             }
-        }
+        });
     }
 
     if( surfaceEngine_.pointNormalsPtr_ )
     {
         const vectorField& faceNormals = surfaceEngine_.faceNormals();
 
-        boolList updateBndPoint(pFaces.size(), false);
-        // Serial: multiple bpI share face points -- updateBndPoint[...]=true races
-        forAll(updateBndNodes, i)
-        {
-            const label bpI = updateBndNodes[i];
-
-            forAllRow(pFaces, bpI, pfI)
+        surfaceEngine_.pointsMet_
+        (
+            faces.size(),
+            pFaces.size(),
+            normals,
+            [&](const label i, const auto& met)
             {
-                const face& bf = bFaces[pFaces(bpI, pfI)];
-
+                const face& bf = bFaces[faces[i]];
                 forAll(bf, pI)
-                {
-                    const label bpJ = bp[bf[pI]];
-                    if( bpJ >= 0 )
-                        updateBndPoint[bpJ] = true;
-                }
+                    if( bp[bf[pI]] >= 0 )
+                        met(bp[bf[pI]]);
             }
-        }
+        );
 
         vectorField& pn = *surfaceEngine_.pointNormalsPtr_;
-        # ifdef USE_OMP
-        # pragma omp parallel for schedule(dynamic, 100)
-        # endif
-        forAll(updateBndPoint, bpI)
+        eachItem(normals, [&](const label bpI)
         {
-            if( !updateBndPoint[bpI] )
-                continue;
-
             vector n(vector::zero);
             forAllRow(pFaces, bpI, pfI)
                 n += faceNormals[pFaces(bpI, pfI)];
@@ -809,10 +927,13 @@ void meshSurfaceEngineModifier::updateGeometry
             }
 
             pn[bpI] = n;
-        }
+        });
 
         if( Pstream::parRun() )
         {
+            boolList updateBndPoint(pFaces.size(), false);
+            for(label i=0;i<label(normals.size());++i)
+                updateBndPoint[normals[i]] = true;
             //- update point normals at inter-processor boundaries
             const Map<label>& globalToLocal =
                 surfaceEngine_.globalToLocalBndPointAddressing();
@@ -940,46 +1061,34 @@ void meshSurfaceEngineModifier::updateGeometry
         const labelList& bPoints =
             surfaceEngine_.boundaryPoints();
 
-        boolList changedFace(mesh.faces().size(), false);
-
-        forAll(updateBndNodes, i)
-        {
-            const label bpI = updateBndNodes[i];
-
-            if( bpI < 0 || bpI >= bPoints.size() )
-                continue;
-
-            const label globalPtI = bPoints[bpI];
-
-            if
-            (
-                globalPtI < 0 ||
-                globalPtI >= meshPointFaces.size()
-            )
+        std::vector<label> changedFaces;
+        const label nMeshFaces = mesh.faces().size();
+        surfaceEngine_.meshFacesMet_
+        (
+            updateBndNodes.size(),
+            nMeshFaces,
+            changedFaces,
+            [&](const label i, const auto& met)
             {
-                continue;
-            }
-
-            forAllRow(meshPointFaces, globalPtI, pfI)
-            {
-                const label faceI =
-                    meshPointFaces(globalPtI, pfI);
-
-                if
-                (
-                    faceI >= 0 &&
-                    faceI < changedFace.size()
-                )
+                const label bpI = updateBndNodes[i];
+                if( bpI < 0 || bpI >= bPoints.size() )
+                    return;
+                const label pointI = bPoints[bpI];
+                if( pointI < 0 || pointI >= meshPointFaces.size() )
+                    return;
+                forAllRow(meshPointFaces, pointI, pfI)
                 {
-                    changedFace[faceI] = true;
+                    const label faceI = meshPointFaces(pointI, pfI);
+                    if( faceI >= 0 && faceI < nMeshFaces )
+                        met(faceI);
                 }
             }
-        }
+        );
 
         const_cast<polyMeshGenAddressing&>
         (
             addressing
-        ).updateGeometry(changedFace);
+        ).updateGeometry(changedFaces);
     }
 
 }

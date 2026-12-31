@@ -32,8 +32,15 @@ class sourceSymmetryPlanes
 
 public:
     void fit(const triSurf& surface, const wordList& destinations);
-    // Returns true if at least one vertex needed correction.
-    bool apply(polyMeshGen& mesh) const;
+    // Does the surface of the named patch lie in one plane?
+    bool single(const word& name) const
+    {
+        const auto it = planes_.find(name);
+        return it != planes_.end() && it->second.largest > 0 && it->second.residual <= 1e-6*it->second.span;
+    }
+    // Return true if coordinates changed. The exact projection also
+    // moves vertices within the round-off bound onto their planes.
+    bool apply(polyMeshGen& mesh, bool exact = false) const;
 };
 }
 #endif

@@ -25,6 +25,7 @@ Description
 
 \*---------------------------------------------------------------------------*/
 
+#include "safeEigen.H"
 #include "demandDrivenData.H"
 #include "tetMeshOptimisation.H"
 #include "partTetMesh.H"
@@ -35,6 +36,7 @@ Description
 #include "meshUntangler.H"
 #include "volumeOptimizer.H"
 #include "knuppMetric.H"
+#include "parallelLists.H"
 
 #include <map>
 
@@ -64,182 +66,75 @@ tetMeshOptimisation::~tetMeshOptimisation()
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
-void tetMeshOptimisation::optimiseUsingKnuppMetric(const label nIterations)
+std::vector<label> tetMeshOptimisation::nodesOfType(const direction type) const
 {
-    const LongList<point>& points = tetMesh_.points();
-    const LongList<partTet>& tets = tetMesh_.tets();
     const LongList<direction>& smoothVertex = tetMesh_.smoothVertex();
-
-    boolList negativeNode(smoothVertex.size()), invertedTets(tets.size());
-
-    //- try getting rid of negative volume using the Patrik Knupp's metric
-    //- which gets non-negative contributions from invertex tets, only
-    # ifdef USE_OMP
-    # pragma omp parallel for if( tets.size() > 100 ) \
-    schedule(dynamic, 10)
-    # endif
-    forAll(tets, tetI)
+    std::vector<label> nodes;
+    gatherInOrder<label>(smoothVertex.size(), nodes, [&](const label nodeI, std::vector<label>& mine)
     {
-        invertedTets[tetI] = false;
-
-        if( tets[tetI].mag(points) < VSMALL )
-            invertedTets[tetI] = true;
-    }
-
-    label nIter(0), nNegative, nNegativeBefore;
-
-    do
-    {
-        //- find the number of inverted tets
-        nNegative = 0;
-        negativeNode = false;
-        // Serial: negativeNode[tet[i]] races on shared nodes under OMP
-        forAll(invertedTets, tetI)
-        {
-            if( invertedTets[tetI] )
-            {
-                ++nNegative;
-                const partTet& tet = tets[tetI];
-
-                for(label i=0;i<4;++i)
-                    negativeNode[tet[i]] = true;
-            }
-        }
-
-        reduce(nNegative, sumOp<label>());
-        if( nNegative == 0 )
-            return;
-
-        //- make sure that the points at procesor boundaries are selected
-        //- at all processors
-        if( Pstream::parRun() )
-            unifyNegativePoints(negativeNode);
-
-        //- smooth the mesh
-        List<LongList<labelledPoint> > newPositions;
-        # ifdef USE_OMP
-        # pragma omp parallel if( smoothVertex.size() > 100 )
-        # endif
-        {
-            # ifdef USE_OMP
-            # pragma omp master
-            {
-                newPositions.setSize(omp_get_num_threads());
-            }
-
-            # pragma omp barrier
-
-            LongList<labelledPoint>& np = newPositions[omp_get_thread_num()];
-            # else
-            newPositions.setSize(1);
-            LongList<labelledPoint>& np = newPositions[0];
-            # endif
-
-            # ifdef USE_OMP
-            # pragma omp for schedule(dynamic, 10)
-            # endif
-            forAll(smoothVertex, nodeI)
-            {
-                if
-                (
-                    !negativeNode[nodeI] ||
-                    (smoothVertex[nodeI] & partTetMesh::LOCKED)
-                )
-                    continue;
-
-                if( smoothVertex[nodeI] & partTetMesh::SMOOTH )
-                {
-                    partTetMeshSimplex simplex(tetMesh_, nodeI);
-                    knuppMetric(simplex).optimizeNodePosition();
-                    np.append(labelledPoint(nodeI, simplex.centrePoint()));
-                }
-            }
-        }
-
-        //- update mesh vertices
-        tetMesh_.updateVerticesSMP(newPositions);
-        newPositions.clear();
-
-        if( Pstream::parRun() )
-        {
-            updateBufferLayerPoints();
-            unifyCoordinatesParallel(&negativeNode);
-        }
-
-        //- check which tets have been repaired
-        boolList helper(invertedTets.size());
-        nNegativeBefore = nNegative;
-        nNegative = 0;
-
-        // Serial: negativeNode[tet[i]] races on shared nodes under OMP
-        forAll(tets, tetI)
-        {
-            helper[tetI] = false;
-
-            if( invertedTets[tetI] && (tets[tetI].mag(points) < VSMALL) )
-            {
-                helper[tetI] = true;
-                ++nNegative;
-
-                const partTet& tet = tets[tetI];
-
-                for(label i=0;i<4;++i)
-                    negativeNode[tet[i]] = true;
-            }
-        }
-        invertedTets.transfer(helper);
-
-        reduce(nNegative, sumOp<label>());
-        if( nNegative == 0 )
-            return;
-
-    } while( (nNegative < nNegativeBefore) && (++nIter < nIterations) );
+        if( (smoothVertex[nodeI] & type) && !(smoothVertex[nodeI] & partTetMesh::LOCKED) )
+            mine.push_back(nodeI);
+    });
+    return nodes;
 }
 
-void tetMeshOptimisation::optimiseUsingMeshUntangler(const label nIterations)
+//  The nodes to move often lie side by side in the list of all nodes, and one
+//  takes up to a millisecond: they are handed out alone, not in blocks of the
+//  whole list, where one thread had them all and the others waited.
+template<class Improve>
+void tetMeshOptimisation::moveNodes(const std::vector<label>& nodes, const Improve& improve)
+{
+    const label n = nodes.size();
+    # ifdef USE_OMP
+    const int nThreads = n < 8 || omp_in_parallel() ? 1 : omp_get_max_threads();
+    # else
+    const int nThreads = 1;
+    # endif
+    const label block = Foam::max(label(1), Foam::min(label(10), n/label(64*nThreads)));
+
+    List<LongList<labelledPoint> > newPositions(nThreads);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(nThreads) if( nThreads > 1 ) schedule(dynamic, block)
+    # endif
+    for(label i=0;i<n;++i)
+    {
+        # ifdef USE_OMP
+        improve(nodes[i], newPositions[nThreads > 1 ? omp_get_thread_num() : 0]);
+        # else
+        improve(nodes[i], newPositions[0]);
+        # endif
+    }
+
+    //- update mesh vertices
+    tetMesh_.updateVerticesSMP(newPositions);
+}
+
+template<class Improve>
+void tetMeshOptimisation::moveNodesOfInvertedTets(const label nIterations, const Improve& improve)
 {
     const LongList<point>& points = tetMesh_.points();
     const LongList<partTet>& tets = tetMesh_.tets();
-    const LongList<direction>& smoothVertex = tetMesh_.smoothVertex();
+    const std::vector<label> canMove = nodesOfType(partTetMesh::SMOOTH);
 
-    boolList negativeNode(smoothVertex.size()), invertedTets(tets.size());
-
-    //- try getting rid of negative volume using the untangler
-    # ifdef USE_OMP
-    # pragma omp parallel for if( tets.size() > 100 ) \
-    schedule(dynamic, 10)
-    # endif
-    forAll(tets, tetI)
+    //- the inverted tets
+    std::vector<label> inverted, still;
+    gatherInOrder<label>(tets.size(), inverted, [&](const label tetI, std::vector<label>& mine)
     {
-        invertedTets[tetI] = false;
+        if( tets[tetI].mag(points) < VSMALL ) mine.push_back(tetI);
+    });
 
-        if( tets[tetI].mag(points) < VSMALL )
-            invertedTets[tetI] = true;
-    }
-
-    label nIter(0), nNegative, nNegativeBefore;
+    boolList negativeNode(tetMesh_.smoothVertex().size(), false);
+    label nIter(0), nNegative(inverted.size()), nNegativeBefore;
+    reduce(nNegative, sumOp<label>());
+    if( nNegative == 0 )
+        return;
 
     do
     {
-        //- find the number of inverted tets
-        nNegative = 0;
         negativeNode = false;
-        // Serial: negativeNode[tet[i]] races on shared nodes under OMP
-        forAll(invertedTets, tetI)
-        {
-            if( invertedTets[tetI] )
-            {
-                ++nNegative;
-                const partTet& tet = tets[tetI];
-
-                for(label i=0;i<4;++i)
-                    negativeNode[tet[i]] = true;
-            }
-        }
-
-        reduce(nNegative, sumOp<label>());
-        if( nNegative == 0 )
-            return;
+        for(const label tetI : inverted)
+            for(label i=0;i<4;++i)
+                negativeNode[tets[tetI][i]] = true;
 
         //- make sure that the points at procesor boundaries are selected
         //- at all processors
@@ -247,48 +142,10 @@ void tetMeshOptimisation::optimiseUsingMeshUntangler(const label nIterations)
             unifyNegativePoints(negativeNode);
 
         //- smooth the mesh
-        List<LongList<labelledPoint> > newPositions;
-        # ifdef USE_OMP
-        # pragma omp parallel if( smoothVertex.size() > 100 )
-        # endif
-        {
-            # ifdef USE_OMP
-            # pragma omp master
-            {
-                newPositions.setSize(omp_get_num_threads());
-            }
-
-            # pragma omp barrier
-
-            LongList<labelledPoint>& np = newPositions[omp_get_thread_num()];
-            # else
-            newPositions.setSize(1);
-            LongList<labelledPoint>& np = newPositions[0];
-            # endif
-
-            # ifdef USE_OMP
-            # pragma omp for schedule(dynamic, 10)
-            # endif
-            forAll(smoothVertex, nodeI)
-            {
-                if( !negativeNode[nodeI] )
-                    continue;
-
-                if( smoothVertex[nodeI] & partTetMesh::LOCKED )
-                    continue;
-
-                if( smoothVertex[nodeI] & partTetMesh::SMOOTH )
-                {
-                    partTetMeshSimplex simplex(tetMesh_, nodeI);
-                    meshUntangler(simplex).optimizeNodePosition();
-                    np.append(labelledPoint(nodeI, simplex.centrePoint()));
-                }
-            }
-        }
-
-        //- update mesh vertices
-        tetMesh_.updateVerticesSMP(newPositions);
-        newPositions.clear();
+        std::vector<label> nodes;
+        gatherInOrder<label>(canMove.size(), nodes, [&](const label i, std::vector<label>& mine)
+            { if( negativeNode[canMove[i]] ) mine.push_back(canMove[i]); });
+        moveNodes(nodes, improve);
 
         if( Pstream::parRun() )
         {
@@ -297,83 +154,58 @@ void tetMeshOptimisation::optimiseUsingMeshUntangler(const label nIterations)
         }
 
         //- check which tets have been repaired
-        boolList helper(invertedTets.size());
+        still.clear();
+        for(const label tetI : inverted)
+            if( tets[tetI].mag(points) < VSMALL )
+                still.push_back(tetI);
+        inverted.swap(still);
+
         nNegativeBefore = nNegative;
-        nNegative = 0;
-        // Serial: negativeNode[tet[i]] races on shared nodes under OMP
-        forAll(tets, tetI)
-        {
-            helper[tetI] = false;
-
-            if( invertedTets[tetI] && (tets[tetI].mag(points) < VSMALL) )
-            {
-                helper[tetI] = true;
-                ++nNegative;
-                const partTet& tet = tets[tetI];
-
-                for(label i=0;i<4;++i)
-                    negativeNode[tet[i]] = true;
-            }
-        }
-
+        nNegative = inverted.size();
         reduce(nNegative, sumOp<label>());
-        if( nNegative == 0 )
-            return;
-        invertedTets.transfer(helper);
 
-    } while( (nNegative < nNegativeBefore) && (++nIter < nIterations) );
+    } while( nNegative && (nNegative < nNegativeBefore) && (++nIter < nIterations) );
+}
+
+//- try getting rid of negative volume using the Patrik Knupp's metric
+//- which gets non-negative contributions from invertex tets, only
+void tetMeshOptimisation::optimiseUsingKnuppMetric(const label nIterations)
+{
+    moveNodesOfInvertedTets(nIterations, [&](const label nodeI, LongList<labelledPoint>& np)
+    {
+        partTetMeshSimplex simplex(tetMesh_, nodeI);
+        knuppMetric(simplex).optimizeNodePosition();
+        np.append(labelledPoint(nodeI, simplex.centrePoint()));
+    });
+}
+
+//- try getting rid of negative volume using the untangler
+void tetMeshOptimisation::optimiseUsingMeshUntangler(const label nIterations)
+{
+    moveNodesOfInvertedTets(nIterations, [&](const label nodeI, LongList<labelledPoint>& np)
+    {
+        partTetMeshSimplex simplex(tetMesh_, nodeI);
+        meshUntangler(simplex).optimizeNodePosition();
+        np.append(labelledPoint(nodeI, simplex.centrePoint()));
+    });
 }
 
 void tetMeshOptimisation::optimiseUsingVolumeOptimizer(const label nIterations)
 {
-    const LongList<direction>& smoothVertex = tetMesh_.smoothVertex();
+    const std::vector<label> nodes = nodesOfType(partTetMesh::SMOOTH);
 
     //- use mesh optimizer to improve the result
     for(label i=0;i<nIterations;++i)
     {
-        List<LongList<labelledPoint> > newPositions;
-
-        # ifdef USE_OMP
-        # pragma omp parallel if( smoothVertex.size() > 100 )
-        # endif
+        moveNodes(nodes, [&](const label nodeI, LongList<labelledPoint>& np)
         {
-            # ifdef USE_OMP
-            # pragma omp master
-            {
-                newPositions.setSize(omp_get_num_threads());
-            }
+            partTetMeshSimplex simplex(tetMesh_, nodeI);
 
-            # pragma omp barrier
+            volumeOptimizer vOpt(simplex);
+            vOpt.optimizeNodePosition(1e-5);
 
-            LongList<labelledPoint>& np = newPositions[omp_get_thread_num()];
-            # else
-            newPositions.setSize(1);
-            LongList<labelledPoint>& np = newPositions[0];
-            # endif
-
-            # ifdef USE_OMP
-            # pragma omp for schedule(dynamic, 10)
-            # endif
-            forAll(smoothVertex, nodeI)
-            {
-                if( smoothVertex[nodeI] & partTetMesh::LOCKED )
-                    continue;
-
-                if( smoothVertex[nodeI] & partTetMesh::SMOOTH )
-                {
-                    partTetMeshSimplex simplex(tetMesh_, nodeI);
-
-                    volumeOptimizer vOpt(simplex);
-                    vOpt.optimizeNodePosition(1e-5);
-
-                    np.append(labelledPoint(nodeI, simplex.centrePoint()));
-                }
-            }
-        }
-
-        //- update mesh vertices
-        tetMesh_.updateVerticesSMP(newPositions);
-        newPositions.clear();
+            np.append(labelledPoint(nodeI, simplex.centrePoint()));
+        });
 
         if( Pstream::parRun() )
         {
@@ -390,140 +222,106 @@ void tetMeshOptimisation::optimiseBoundaryVolumeOptimizer
 )
 {
     const LongList<point>& points = tetMesh_.points();
-    const LongList<direction>& smoothVertex = tetMesh_.smoothVertex();
-
-    # ifdef USE_OMP
-    label nThreads = omp_get_max_threads();
-    if( smoothVertex.size() < 100 )
-      nThreads = 1;
-    # else
-    const label nThreads(1);
-    # endif
+    const std::vector<label> nodes = nodesOfType(partTetMesh::BOUNDARY);
 
     for(label i=0;i<nIterations;++i)
     {
-        List<LongList<labelledPoint> > newPositions(nThreads);
-
-        # ifdef USE_OMP
-        # pragma omp parallel num_threads(nThreads)
-        # endif
+        moveNodes(nodes, [&](const label nodeI, LongList<labelledPoint>& np)
         {
-            # ifdef USE_OMP
-            LongList<labelledPoint>& np = newPositions[omp_get_thread_num()];
-            # else
-            LongList<labelledPoint>& np = newPositions[0];
-            # endif
+            partTetMeshSimplex simplex(tetMesh_, nodeI);
 
-            # ifdef USE_OMP
-            # pragma omp for schedule(dynamic, 5)
-            # endif
-            forAll(smoothVertex, nodeI)
+            volumeOptimizer vOpt(simplex);
+            vOpt.optimizeNodePosition(1e-5);
+
+            if( nonShrinking )
             {
-                if( smoothVertex[nodeI] & partTetMesh::LOCKED )
-                    continue;
+                //- find boundary faces of the simplex
+                const DynList<point, 128>& pts = simplex.pts();
+                const DynList<partTet, 128>& tets = simplex.tets();
+                DynList<edge, 64> bEdges;
+                DynList<label, 64> numAppearances;
 
-                if( smoothVertex[nodeI] & partTetMesh::BOUNDARY )
+                forAll(tets, tetI)
                 {
-                    partTetMeshSimplex simplex(tetMesh_, nodeI);
-
-                    volumeOptimizer vOpt(simplex);
-                    vOpt.optimizeNodePosition(1e-5);
-
-                    if( nonShrinking )
+                    const partTet& tet = tets[tetI];
+                    for(label i=0;i<3;++i)
                     {
-                        //- find boundary faces of the simplex
-                        const DynList<point, 128>& pts = simplex.pts();
-                        const DynList<partTet, 128>& tets = simplex.tets();
-                        DynList<edge, 64> bEdges;
-                        DynList<label, 64> numAppearances;
+                        edge e(tet[i], tet[(i+1)%3]);
 
-                        forAll(tets, tetI)
+                        const label pos = bEdges.containsAtPosition(e);
+                        if( pos < 0 )
                         {
-                            const partTet& tet = tets[tetI];
-                            for(label i=0;i<3;++i)
-                            {
-                                edge e(tet[i], tet[(i+1)%3]);
-
-                                const label pos = bEdges.containsAtPosition(e);
-                                if( pos < 0 )
-                                {
-                                    bEdges.append(e);
-                                    numAppearances.append(1);
-                                }
-                                else
-                                {
-                                    ++numAppearances(pos);
-                                }
-                            }
-                        }
-
-                        //- create normal tensor of the simplex
-                        symmTensor nt(symmTensor::zero);
-                        forAll(bEdges, beI)
-                        {
-                            if( numAppearances[beI] != 1 )
-                                continue;
-
-                            triangle<point, point> tri
-                            (
-                                pts[bEdges[beI].start()],
-                                pts[bEdges[beI].end()],
-                                points[nodeI]
-                            );
-
-                            vector n = tri.normal();
-                            n /= (mag(n) + VSMALL);
-
-                            nt += symm(n * n);
-                        }
-
-                        const vector ev = eigenValues(nt);
-
-                        //- make sure the point stays on the surface
-                        const tensor evecs = eigenVectors(nt);
-                        vector disp = simplex.centrePoint() - points[nodeI];
-
-                        if( mag(ev[2]) > (mag(ev[1]) + mag(ev[0])) )
-                        {
-                            //- ordinary surface vertex
-                                vector normal = vector(evecs.xz(), evecs.yz(), evecs.zz());
-                            normal /= (mag(normal)+VSMALL);
-                            disp -= (disp & normal) * normal;
-                        }
-                        else if( mag(ev[1]) > 0.5 * (mag(ev[2]) + mag(ev[0])) )
-                        {
-                            //- this vertex is on an edge
-                            vector normal1 = vector(evecs.xy(), evecs.yy(), evecs.zy());
-                            normal1 /= (mag(normal1)+VSMALL);
-                            vector normal2 = vector(evecs.xz(), evecs.yz(), evecs.zz());
-                            normal2 /= (mag(normal2)+VSMALL);
-
-                            vector eVec = normal1 ^ normal2;
-                            eVec /= (mag(eVec) + VSMALL);
-
-                            disp = (disp & eVec) * eVec;
+                            bEdges.append(e);
+                            numAppearances.append(1);
                         }
                         else
                         {
-                            //- this vertex is a corner. do not move it
-                            continue;
+                            ++numAppearances(pos);
                         }
-
-                        const point newP = points[nodeI] + disp;
-                        np.append(labelledPoint(nodeI, newP));
-                    }
-                    else
-                    {
-                        //- move the vertex without constraining it
-                        np.append(labelledPoint(nodeI, simplex.centrePoint()));
                     }
                 }
-            }
-        }
 
-        //- update tetMesh
-        tetMesh_.updateVerticesSMP(newPositions);
-        newPositions.clear();
+                //- create normal tensor of the simplex
+                symmTensor nt(symmTensor::zero);
+                forAll(bEdges, beI)
+                {
+                    if( numAppearances[beI] != 1 )
+                        continue;
+
+                    triangle<point, point> tri
+                    (
+                        pts[bEdges[beI].start()],
+                        pts[bEdges[beI].end()],
+                        points[nodeI]
+                    );
+
+                    vector n = tri.normal();
+                    n /= (mag(n) + VSMALL);
+
+                    nt += symm(n * n);
+                }
+
+                const vector ev = safeEigenValues(nt);
+
+                //- make sure the point stays on the surface
+                const tensor evecs = safeEigenVectors(nt);
+                vector disp = simplex.centrePoint() - points[nodeI];
+
+                if( mag(ev[2]) > (mag(ev[1]) + mag(ev[0])) )
+                {
+                    //- ordinary surface vertex
+                        vector normal = vector(evecs.xz(), evecs.yz(), evecs.zz());
+                    normal /= (mag(normal)+VSMALL);
+                    disp -= (disp & normal) * normal;
+                }
+                else if( mag(ev[1]) > 0.5 * (mag(ev[2]) + mag(ev[0])) )
+                {
+                    //- this vertex is on an edge
+                    vector normal1 = vector(evecs.xy(), evecs.yy(), evecs.zy());
+                    normal1 /= (mag(normal1)+VSMALL);
+                    vector normal2 = vector(evecs.xz(), evecs.yz(), evecs.zz());
+                    normal2 /= (mag(normal2)+VSMALL);
+
+                    vector eVec = normal1 ^ normal2;
+                    eVec /= (mag(eVec) + VSMALL);
+
+                    disp = (disp & eVec) * eVec;
+                }
+                else
+                {
+                    //- this vertex is a corner. do not move it
+                    return;
+                }
+
+                const point newP = points[nodeI] + disp;
+                np.append(labelledPoint(nodeI, newP));
+            }
+            else
+            {
+                //- move the vertex without constraining it
+                np.append(labelledPoint(nodeI, simplex.centrePoint()));
+            }
+        });
 
         if( Pstream::parRun() )
         {
@@ -538,100 +336,65 @@ void tetMeshOptimisation::optimiseBoundarySurfaceLaplace
     const label nIterations
 )
 {
-    const LongList<direction>& smoothVertex = tetMesh_.smoothVertex();
-
-    # ifdef USE_OMP
-    label nThreads = omp_get_max_threads();
-    if( smoothVertex.size() < 1000 )
-      nThreads = 1;
-    # else
-    const label nThreads(1);
-    # endif
+    const std::vector<label> nodes = nodesOfType(partTetMesh::BOUNDARY);
 
     for(label i=0;i<nIterations;++i)
     {
-        List<LongList<labelledPoint> > newPositions(nThreads);
-
-        # ifdef USE_OMP
-        # pragma omp parallel num_threads(nThreads)
-        # endif
+        moveNodes(nodes, [&](const label nodeI, LongList<labelledPoint>& np)
         {
-            # ifdef USE_OMP
-            LongList<labelledPoint>& np =
-                newPositions[omp_get_thread_num()];
-            # else
-            LongList<labelledPoint>& np = newPositions[0];
-            # endif
+            partTetMeshSimplex simplex(tetMesh_, nodeI);
 
-            # ifdef USE_OMP
-            # pragma omp for schedule(dynamic, 5)
-            # endif
-            forAll(smoothVertex, nodeI)
+            //- find boundary faces of the simplex
+            const DynList<point, 128>& pts = simplex.pts();
+            const DynList<partTet, 128>& tets = simplex.tets();
+            DynList<edge, 64> bndEdges;
+            DynList<label, 64> numAppearances;
+
+            //- find boundary edges of the simplex
+            forAll(tets, tetI)
             {
-                if( smoothVertex[nodeI] & partTetMesh::LOCKED )
-                    continue;
-
-                if( smoothVertex[nodeI] & partTetMesh::BOUNDARY )
+                const partTet& tet = tets[tetI];
+                for(label i=0;i<3;++i)
                 {
-                    partTetMeshSimplex simplex(tetMesh_, nodeI);
+                    const edge e(tet[i], tet[(i+1)%3]);
+                    const label pos = bndEdges.containsAtPosition(e);
 
-                    //- find boundary faces of the simplex
-                    const DynList<point, 128>& pts = simplex.pts();
-                    const DynList<partTet, 128>& tets = simplex.tets();
-                    DynList<edge, 64> bndEdges;
-                    DynList<label, 64> numAppearances;
-
-                    //- find boundary edges of the simplex
-                    forAll(tets, tetI)
+                    if( pos < 0 )
                     {
-                        const partTet& tet = tets[tetI];
-                        for(label i=0;i<3;++i)
-                        {
-                            const edge e(tet[i], tet[(i+1)%3]);
-                            const label pos = bndEdges.containsAtPosition(e);
-
-                            if( pos < 0 )
-                            {
-                                bndEdges.append(e);
-                                numAppearances.append(1);
-                            }
-                            else
-                            {
-                                ++numAppearances(pos);
-                            }
-                        }
+                        bndEdges.append(e);
+                        numAppearances.append(1);
                     }
-
-                    point newP(vector::zero);
-                    label counter(0);
-                    forAll(bndEdges, beI)
+                    else
                     {
-                        if( numAppearances[beI] != 1 )
-                            continue;
-
-                        triangle<point, point> tri
-                        (
-                            pts[bndEdges[beI].start()],
-                            pts[bndEdges[beI].end()],
-                            simplex.centrePoint()
-                        );
-
-                        newP += tri.centre();
-                        ++counter;
-                    }
-
-                    if( counter != 0 )
-                    {
-                        newP /= counter;
-                        np.append(labelledPoint(nodeI, newP));
+                        ++numAppearances(pos);
                     }
                 }
             }
-        }
 
-        //- update tetMesh with new vertex positions
-        tetMesh_.updateVerticesSMP(newPositions);
-        newPositions.clear();
+            point newP(vector::zero);
+            label counter(0);
+            forAll(bndEdges, beI)
+            {
+                if( numAppearances[beI] != 1 )
+                    continue;
+
+                triangle<point, point> tri
+                (
+                    pts[bndEdges[beI].start()],
+                    pts[bndEdges[beI].end()],
+                    simplex.centrePoint()
+                );
+
+                newP += tri.centre();
+                ++counter;
+            }
+
+            if( counter != 0 )
+            {
+                newP /= counter;
+                np.append(labelledPoint(nodeI, newP));
+            }
+        });
 
         if( Pstream::parRun() )
         {

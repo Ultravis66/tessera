@@ -196,6 +196,22 @@ class LayerAuditTests(unittest.TestCase):
         self.assertAlmostEqual(flux[0],direct)
         self.assertGreater(abs(weighted[0]@area[0]/3-direct),1e-5)
 
+    def test_projected_centres_for_warped_and_concave_faces(self):
+        # An L with its arithmetic mean outside the polygon, a warped
+        # pentagon and a degenerate face. Keep their weights independent.
+        lshape=np.array([[0.,0.,0.],[4,0,0],[4,1,0],[1,1,0],[1,4,0],[0,4,0]])
+        bent=np.array([[0.,0.,.1],[1.,-.3,.4],[2.,.1,.8],[1.5,1.,-.3],[0.,1.,0.]])
+        line=np.array([[0.,0.,0.],[1,1,1],[2,2,2]])
+        points=np.vstack([lshape,bent,line,bent[::-1]])
+        centres,_=polygon_geometry(points,np.array([0,6,11,14,19]),np.arange(19),0,4,True)
+        origin=bent.mean(axis=0)
+        nxt=np.roll(bent,-1,axis=0)
+        triangles=np.cross(bent-origin,nxt-origin)
+        normal=triangles.sum(axis=0)
+        normal/=np.linalg.norm(normal)
+        projected=np.average((bent+nxt+origin)/3,axis=0,weights=triangles@normal)
+        np.testing.assert_allclose(centres,[[19/14,19/14,0],projected,[1,1,1],projected])
+
     def test_polygon_area_centroid_not_vertex_average(self):
         p=np.array([[0.,0.,0.],[2,0,0],[1,1,0],[0,1,0]])
         c,_=polygon_geometry(p,np.array([0,4]),np.arange(4),0,1,True)

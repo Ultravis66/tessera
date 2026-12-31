@@ -5,6 +5,9 @@
 // (tools/post/fields.py); this module keeps the list of layers and draws them.
 
 import { lineChart } from './chart.js';
+import { init as initTurbo } from './turbo.js';
+import { init as initAero } from './aero.js';
+import { init as initProp } from './propeller.js';
 
 export function init(ctx) {
   const { THREE, $, $$, esc, api, post, toast, S, groups, renderer, camera, raycaster, mouse, decode } = ctx;
@@ -15,7 +18,7 @@ export function init(ctx) {
 
   const RS = {
     info: null, time: null, loadedCase: null,
-    layers: [], selected: null, seq: 0,
+    layers: [], selected: null, seq: 0, cloudFields: {},
     ranges: {},             // field id -> { auto, min, max }
     cmap: 'turbo', levels: 0, reverse: false,
     play: null, fps: 5,
@@ -27,7 +30,10 @@ export function init(ctx) {
     // the form of "Record this view during the run"
     rec: { name: 'view1', every: 'steps', steps: 10, interval: 0.01, note: '' },
   };
-  const KIND_NAME = { patches: 'Surface', slice: 'Plane cut', iso: 'Iso-surface', streamlines: 'Streamlines', vectors: 'Vectors' };
+  const turboPanel = initTurbo(ctx, () => RS.time);      // the Turbomachinery group (turbo.js)
+  const aeroPanel = initAero(ctx, () => RS.time);        // the External aero group (aero.js)
+  const propPanel = initProp(ctx, () => RS.time);        // the Propeller group (propeller.js)
+  const KIND_NAME = { patches: 'Surface', slice: 'Plane cut', iso: 'Iso-surface', streamlines: 'Streamlines', vectors: 'Vectors', particles: 'Particles' };
 
   // ----------------------------------------------------------- colour maps --
   function turbo(t) {
@@ -53,36 +59,59 @@ export function init(ctx) {
     ['inferno', 'Inferno'], ['magma', 'Magma'], ['cividis', 'Cividis'], ['coolwarm', 'Blue to red'], ['bwr', 'Blue, white, red'],
     ['blackbody', 'Black body'], ['grey', 'Grey']];
   const hex = (h) => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
-  function mapColour(t) {
+  // cm: a layer's own colour map ('plasma', 'magma_r' reversed), else the common one of the panel
+  function mapColour(t, cm) {
+    const name = cm ? cm.replace(/_r$/, '') : RS.cmap, rev = cm ? /_r$/.test(cm) : RS.reverse;
     t = Math.min(1, Math.max(0, t));
     if (RS.levels > 1) t = Math.min(RS.levels - 1, Math.floor(t * RS.levels)) / (RS.levels - 1);
-    if (RS.reverse) t = 1 - t;
-    if (RS.cmap === 'turbo') return turbo(t);
-    const stops = STOPS[RS.cmap] || STOPS.viridis;
+    if (rev) t = 1 - t;
+    if (name === 'turbo') return turbo(t);
+    const stops = STOPS[name] || STOPS.viridis;
     const x = t * (stops.length - 1); const i = Math.min(stops.length - 2, Math.floor(x)); const f = x - i;
     const a = hex(stops[i]), b = hex(stops[i + 1]);
     return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
   }
   const css = (c) => 'rgb(' + Math.round(c[0] * 255) + ',' + Math.round(c[1] * 255) + ',' + Math.round(c[2] * 255) + ')';
   let texture = null;
-  function colourTexture() {
+  const layerTextures = {};          // the layers' own colour maps, by name (made again with the common texture)
+  function buildTexture(cm) {
     const n = 256; const data = new Uint8Array(n * 4);
     for (let i = 0; i < n; i++) {
-      const c = mapColour(i / (n - 1));
+      const c = mapColour(i / (n - 1), cm);
       data[4 * i] = Math.round(c[0] * 255); data[4 * i + 1] = Math.round(c[1] * 255); data[4 * i + 2] = Math.round(c[2] * 255); data[4 * i + 3] = 255;
     }
+    const t = new THREE.DataTexture(data, n, 1, THREE.RGBAFormat);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.magFilter = RS.levels > 1 ? THREE.NearestFilter : THREE.LinearFilter;
+    t.minFilter = t.magFilter;
+    t.wrapS = THREE.ClampToEdgeWrapping;
+    t.needsUpdate = true;
+    return t;
+  }
+  function colourTexture() {
     if (texture) texture.dispose();
-    texture = new THREE.DataTexture(data, n, 1, THREE.RGBAFormat);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.magFilter = RS.levels > 1 ? THREE.NearestFilter : THREE.LinearFilter;
-    texture.minFilter = texture.magFilter;
-    texture.wrapS = THREE.ClampToEdgeWrapping;
-    texture.needsUpdate = true;
+    for (const k of Object.keys(layerTextures)) { layerTextures[k].dispose(); delete layerTextures[k]; }
+    texture = buildTexture();
     return texture;
+  }
+  function textureOf(cm) {
+    if (!texture) colourTexture();
+    if (!cm) return texture;
+    return layerTextures[cm] || (layerTextures[cm] = buildTexture(cm));
   }
 
   // ---------------------------------------------------------------- fields --
-  const fieldOf = (id) => (RS.info && RS.info.fields.find((f) => f.id === id)) || { id, label: id, unit: '' };
+  // (tipStart: the leakage paths over the blade tips, coloured by where they start: tools/post/turbo.py)
+  const TIP_START = { id: 'tipStart', label: 'Where the path starts over the tip (% of axial chord)', unit: '' };
+  // particles (tools/post/parcels.py): the clouds of the time shown, each with quantities of its own; streamlines have
+  // the time under way as one more
+  const PATH_TIME = { id: 'pathTime', label: 'Residence time along the streamline', unit: 's' };
+  const cloudsNow = () => (RS.info && RS.info.clouds) || [];
+  const cloudOf = (L) => cloudsNow().find((c) => c.name === L.cloud) || cloudsNow()[0];
+  const cloudField = (id) => { for (const c of cloudsNow()) { const f = c.fields.find((x) => x.id === id); if (f) return f; } return RS.cloudFields[id] || null; };
+  const cloudOptions = (L) => { const c = cloudOf(L); return c ? c.fields.map((f) => '<option value="' + esc(f.id) + '"' + (f.id === L.field ? ' selected' : '') + '>' + esc(f.label) + '</option>').join('') : ''; };
+  const fieldOf = (id) => (id === 'tipStart' ? TIP_START : null) || (id === 'pathTime' ? PATH_TIME : null) || (String(id).startsWith('pt:') ? cloudField(id) : null) || (id === '@plain' ? { id, label: 'plain grey', unit: '' } : null) || (RS.info && RS.info.fields.find((f) => f.id === id)) || { id, label: id, unit: '' };
+  const turboReady = () => !!(RS.info && RS.info.fields.some((f) => String(f.id).startsWith('turbo:')));
   const fieldTitle = (id) => { const f = fieldOf(id); return f.label + (f.unit && f.unit !== '-' ? ' [' + f.unit + ']' : ''); };
   function fieldOptions(current) {
     if (!RS.info) return '';
@@ -106,6 +135,7 @@ export function init(ctx) {
     for (const p of L.parts || []) {
       groups.res.remove(p.obj);
       p.obj.geometry.dispose(); p.obj.material.dispose();
+      if (p.lines) { p.lines.geometry.dispose(); p.lines.material.dispose(); }
     }
     L.parts = [];
   }
@@ -126,14 +156,27 @@ export function init(ctx) {
     return { origin, normal };
   }
   function requestOf(L) {
-    const body = { case: S.case, time: RS.time, field: L.field, kind: L.kind };
+    // (plain grey surfaces: any field gives the triangles; p, or the first one)
+    const body = { case: S.case, time: RS.time, field: L.field === '@plain' ? (has('p') ? 'p' : defaultField()) : L.field, kind: L.kind };
     if (L.kind === 'patches') body.patches = L.patches;
     if (L.kind === 'slice' || L.kind === 'vectors') Object.assign(body, planeOf(L));
+    if (L.kind === 'slice' && L.meshLines) body.meshLines = true;
     if (L.kind === 'vectors') { body.count = L.count; body.scale = L.scale; }
-    if (L.kind === 'iso') { body.of = L.of; body.value = L.value; }
-    if (L.kind === 'streamlines') { body.seed = L.seedPatch ? { patch: L.seedPatch } : { from: L.from, to: L.to }; body.count = L.count; }
+    if (L.kind === 'iso') { body.of = L.of; body.value = L.value; body.offWalls = (L.offWalls || 0) / 1000; }
+    if (L.kind === 'particles') body.cloud = L.cloud || '';
+    if (L.kind === 'streamlines') { body.seed = L.seedPatch === '@tipgap' ? { tipgap: true } : L.seedPatch ? { patch: L.seedPatch } : { from: L.from, to: L.to }; body.count = L.count; }
     return body;
   }
+  let roundTexture = null;
+  function roundPoint() {
+    // a disc, so that particles are round and not square
+    if (!roundTexture) {
+      const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.beginPath(); x.arc(32, 32, 30, 0, 2 * Math.PI); x.fill(); roundTexture = new THREE.CanvasTexture(c);
+    }
+    return roundTexture;
+  }
+  const LINE_OPACITY = 0.5;          // the mesh lines: the colours show through (scene_frames.py draws them the same)
   function buildPart(L, p) {
     if (!p.n) return null;
     const g = new THREE.BufferGeometry();
@@ -146,21 +189,36 @@ export function init(ctx) {
       const lit = L.kind === 'patches' || L.kind === 'iso';
       if (lit) g.computeVertexNormals();
       const Mat = lit ? THREE.MeshLambertMaterial : THREE.MeshBasicMaterial;
-      const mat = new Mat({ color: 0xffffff, map: texture || colourTexture(), side: THREE.DoubleSide, transparent: true, opacity: L.opacity });
+      const mat = new Mat({ color: 0xffffff, map: textureOf(L.cmap), side: THREE.DoubleSide, transparent: true, opacity: L.opacity });
       obj = new THREE.Mesh(g, mat);
+    } else if (p.kind === 'point') {
+      g.setIndex(null);
+      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(scalars.length * 3), 3));
+      obj = new THREE.Points(g, new THREE.PointsMaterial({ size: L.size || 5, sizeAttenuation: false, map: roundPoint(), alphaTest: 0.5, vertexColors: true, transparent: true, opacity: L.opacity }));
     } else {
       g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(scalars.length * 3), 3));
       obj = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: L.opacity }));
     }
     obj.visible = L.visible;
     obj.userData = { kind: 'res', layer: L.id };
+    // the mesh lines of a plane cut: they lie in the surface, which is pushed back a little so that it does not hide them
+    let lines = null;
+    if (p.lineCount) {
+      const lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.BufferAttribute(decode(p.linePositions, Float32Array), 3));
+      lg.setIndex(new THREE.BufferAttribute(decode(p.lines, Uint32Array), 1));
+      lines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x21262b, transparent: true, opacity: LINE_OPACITY * L.opacity }));
+      lines.userData = { kind: 'res', layer: L.id };
+      Object.assign(obj.material, { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+      obj.add(lines);
+    }
     groups.res.add(obj);
-    return { obj, scalars, kind: p.kind, range: p.range, name: p.name };
+    return { obj, lines, scalars, kind: p.kind, range: p.range, name: p.name };
   }
   async function loadLayer(L) {
     if (!RS.time || !S.case) return;
     if (L.scene) { await loadSceneFrame(RS.time); return; }
-    L.error = null; L.loading = true; RS.busy++; ctx.busy(true, 'Reading ' + (KIND_NAME[L.kind] || 'layer').toLowerCase() + '…');
+    L.error = null; L.loading = true; RS.busy++; if (!RS.play) ctx.busy(true, 'Reading ' + (KIND_NAME[L.kind] || 'layer').toLowerCase() + '…');
     const request = requestOf(L);
     const current = () => S.case === request.case && RS.time === request.time && RS.layers.includes(L);
     try {
@@ -169,8 +227,10 @@ export function init(ctx) {
       clearObjects(L);
       for (const p of d.parts) { const part = buildPart(L, p); if (part) L.parts.push(part); }
       L.count_ = d.parts.reduce((a, p) => a + (p.n || 0), 0);
+      if (L.kind === 'particles') L.shown = d.parts[0] && d.parts[0].kind === 'point' ? { n: d.parts[0].n, of: d.parts[0].of } : null;
+      if (L.kind === 'streamlines') L.residence = (d.parts[0] || {}).residence || null;
       if (d.parts[0] && d.parts[0].isoRange) L.isoRange = d.parts[0].isoRange;
-      if (!L.parts.length) L.error = L.kind === 'iso' ? 'nothing at this value' : 'nothing to show here';
+      if (!L.parts.length) L.error = L.kind === 'iso' ? 'no surface at this value' : 'nothing to show here';
     } catch (e) { if (current()) { L.error = e.message; clearObjects(L); } }
     finally {
       L.loading = false;
@@ -215,16 +275,30 @@ export function init(ctx) {
       for (const p of L.parts) {
         p.obj.visible = L.visible;
         p.obj.material.opacity = L.opacity;
-        if (p.kind === 'tri') {
-          const uv = p.obj.geometry.getAttribute('uv'); const a = uv.array; const s = p.scalars;
+        if (p.lines && !p.lines.userData.pic) p.lines.material.opacity = LINE_OPACITY * L.opacity;       // (the picture style sets its own)
+        if (p.kind === 'point') p.obj.material.size = L.size || 5;
+        if (p.kind === 'tri' && L.field === '@plain') {
+          // plain light grey (the walls round paths or cuts coloured by something else)
+          if (p.obj.material.map) { p.obj.material.map = null; p.obj.material.color.set(0xc9ccd1); p.obj.material.needsUpdate = true; }
+        } else if (p.kind === 'tri') {
+          if (!p.obj.material.map) p.obj.material.color.set(0xffffff);
+          // (picture style shows a copy with one point per triangle corner: the values go into the layer's own
+          // geometry, then through its index into the copy, else the copy shows the colours of other points)
+          const own = (p.obj.userData.pic && p.obj.userData.pic.geometry) || p.obj.geometry;
+          const uv = own.getAttribute('uv'); const a = uv.array; const s = p.scalars;
           // keep clear of the texture's edge texels so the extremes are not blended away
           for (let i = 0; i < s.length; i++) { a[2 * i] = 0.002 + 0.996 * Math.min(1, Math.max(0, (s[i] - r[0]) / span)); a[2 * i + 1] = 0.5; }
           uv.needsUpdate = true;
-          p.obj.material.map = texture; p.obj.material.needsUpdate = true;
+          const shown = p.obj.geometry;
+          if (shown !== own && own.index && shown.getAttribute('uv')) {
+            const b = shown.getAttribute('uv'); const idx = own.index.array;
+            if (b.count === idx.length) { for (let i = 0; i < idx.length; i++) { b.array[2 * i] = a[2 * idx[i]]; b.array[2 * i + 1] = 0.5; } b.needsUpdate = true; }
+          }
+          p.obj.material.map = textureOf(L.cmap); p.obj.material.needsUpdate = true;
         } else {
           const col = p.obj.geometry.getAttribute('color'); const a = col.array; const s = p.scalars;
           for (let i = 0; i < s.length; i++) {
-            const c = mapColour((s[i] - r[0]) / span);
+            const c = mapColour((s[i] - r[0]) / span, L.cmap);
             lin.setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace);
             a[3 * i] = lin.r; a[3 * i + 1] = lin.g; a[3 * i + 2] = lin.b;
           }
@@ -236,18 +310,19 @@ export function init(ctx) {
   }
   function drawLegend() {
     drawTimeLabel();
-    const L = RS.layers.find((x) => x.id === RS.selected) || RS.layers.find((x) => x.visible);
+    const coloured = (x) => x.field !== '@plain';
+    const L = [RS.layers.find((x) => x.id === RS.selected)].filter((x) => x && coloured(x))[0] || RS.layers.find((x) => x.visible && coloured(x));
     if (!L || S.mode !== 'results') { legend.hidden = true; return; }
     const r = rangeOf(L.field);
     const n = RS.levels > 1 ? RS.levels : 32;
     const stops = [];
     for (let i = 0; i < n; i++) {
-      const c = css(mapColour(RS.levels > 1 ? (i + 0.5) / n : i / (n - 1)));
+      const c = css(mapColour(RS.levels > 1 ? (i + 0.5) / n : i / (n - 1), L.cmap));
       if (RS.levels > 1) stops.push(c + ' ' + (100 * i / n) + '%', c + ' ' + (100 * (i + 1) / n) + '%'); else stops.push(c + ' ' + (100 * i / (n - 1)) + '%');
     }
     const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => '<span>' + esc(num(r[0] + t * (r[1] - r[0]))) + '</span>').join('');
     legend.innerHTML = '<div class="title">' + esc(fieldTitle(L.field)) + '</div><div class="bar" style="background:linear-gradient(to right,' + stops.join(',') + ')"></div><div class="ticks">' + ticks + '</div>'
-      + '<div class="small muted">' + ({ fixed: 'fixed range', robust: 'range without the extreme 1 %' }[(RS.ranges[L.field] || {}).mode] || 'range of what is shown')
+      + '<div class="small muted">' + ({ fixed: 'fixed range', robust: 'range without the outer 1 % of values' }[(RS.ranges[L.field] || {}).mode] || 'range of the visible layers')
       + (RS.label.pos === 'none' ? ' · time ' + esc(RS.time) : '') + '</div>';
     legend.hidden = false;
   }
@@ -292,7 +367,9 @@ export function init(ctx) {
   // -------------------------------------------------------- adding layers --
   // two fluids: the phase fraction (alpha.<fluid 1>)
   function alphaField() { const f = RS.info && RS.info.fields.find((x) => /^alpha\.[A-Za-z]\w*$/.test(x.id)); return f ? f.id : null; }
-  function defaultField() { return has('U') ? 'U' : (has('p') ? 'p' : (RS.info.fields[0] ? RS.info.fields[0].id : 'p')); }
+  // three or more fluids: a fraction each, and a surface of each
+  function alphaFields() { return RS.info ? RS.info.fields.filter((x) => /^alpha\.[A-Za-z]\w*$/.test(x.id) && x.group === 'solution').map((x) => x.id) : []; }
+  function defaultField() { const own = RS.info.fields.find((x) => /^U\.\w+$/.test(x.id)); return has('U') ? 'U' : own ? own.id : (has('p') ? 'p' : (RS.info.fields[0] ? RS.info.fields[0].id : 'p')); }
   function newLayer(kind, extra) {
     const L = Object.assign({ id: ++RS.seq, kind, field: defaultField(), visible: true, opacity: 1, parts: [], open: true }, extra || {});
     L.name = L.name || KIND_NAME[kind] + ' ' + L.id;
@@ -300,7 +377,8 @@ export function init(ctx) {
     return L;
   }
   async function addLayer(kind, preset) {
-    if (!RS.info || !RS.time) { toast('No saved results to show yet'); return; }
+    if (S.case && RS.loadedCase !== S.case) { toast('The results of this case are still loading'); return; }
+    if (!RS.info || !RS.time) { toast('No saved results yet'); return; }
     const names = RS.info.patches.map((p) => p.name);
     let L;
     if (kind === 'patches') {
@@ -313,6 +391,10 @@ export function init(ctx) {
     } else if (kind === 'streamlines') {
       const seed = names.find((n) => /inlet|inflow/i.test(n)) || names[0];
       L = newLayer('streamlines', { seedPatch: seed, from: bounds()[0], to: bounds()[1], count: 80 });
+    } else if (kind === 'particles') {
+      const c = cloudsNow()[0];
+      if (!c) { toast('No particles are saved at this time'); return; }
+      L = newLayer('particles', { cloud: c.name, field: (c.fields[0] || {}).id, size: 5, name: c.tracks ? 'Particle paths' : 'Particles' });
     } else if (kind === 'iso') {
       const of = (preset && preset.of) || (has('Q') ? 'Q' : defaultField());
       L = newLayer('iso', { of, value: 0, name: preset && preset.name });
@@ -334,12 +416,14 @@ export function init(ctx) {
 
   // ----------------------------------------------------------------- panel --
   function render() {
-    if (!S.case) { panel.innerHTML = '<p class="muted small">Open a case to look at its results.</p>'; legend.hidden = true; drawTimeLabel(); return; }
+    if (!S.case) { panel.innerHTML = '<p class="muted small">Open a case to view its results.</p>'; legend.hidden = true; drawTimeLabel(); return; }
     const info = RS.info;
     if (!info) { panel.innerHTML = '<p class="muted small">Loading…</p>'; return; }
     const scene = RS.source !== 'saved';
+    const flows = has('U') || !info.fields.length;                  // (a solid has no velocity: nothing to follow, no blades, no wing)
+    const moves = flows || info.fields.some((f) => /^U\.\w+$/.test(f.id));      // (several phases: a velocity of each, none of all)
     if (!scene && !RS.scenes.length && (!info.times.length || (info.times.length === 1 && info.times[0] === '0' && !info.fields.length))) {
-      panel.innerHTML = '<p class="muted small">This case has no saved results yet.</p><div class="row buttons"><button class="btn primary" id="resSetup">Open Simulation</button><button class="btn" id="resReload">Look again</button></div>';
+      panel.innerHTML = '<p class="muted small">This case has no saved results yet.</p><div class="row buttons"><button class="btn primary" id="resSetup">Open Simulation</button><button class="btn" id="resReload">Refresh</button></div>';
       $('#resSetup').onclick = () => ctx.setMode('solve');
       $('#resReload').onclick = () => refresh(null);
       legend.hidden = true; drawTimeLabel(); return;
@@ -356,36 +440,42 @@ export function init(ctx) {
     }
     h += '<div class="row timerow"><label>Time</label><button class="btn ghost" id="resPrev" title="Earlier time">&#9664;</button><select id="resTime" class="grow">'
       + times.map((t) => '<option value="' + esc(t) + '"' + (t === RS.time ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>'
-      + '<button class="btn ghost" id="resNext" title="Later time">&#9654;</button><button class="btn ghost" id="resLatest" title="Look for new results and go to the latest">Latest</button></div>';
+      + '<button class="btn ghost" id="resNext" title="Later time">&#9654;</button><button class="btn ghost" id="resLatest" title="Load the latest results">Latest</button></div>';
     if (times.length > 1 || follow || RS.play) {
       h += '<div class="row timerow"><label>Animate</label>'
-        + '<button class="btn ghost" id="resPlay" title="Step through the times, from the first"' + (!RS.play && times.length < 2 ? ' disabled' : '') + '>' + (RS.play ? 'Stop' : 'Play') + '</button>'
-        + '<button class="btn ghost" id="resRecord" title="Save numbered images of the selected view' + (follow ? ' and follow new samples until the solver finishes' : '') + '"' + (RS.play ? ' disabled' : '') + '>Record</button>'
-        + '<select id="resFps" title="Frames per second" class="grow">' + [1, 2, 5, 10, 15, 24, 30].map((f) => '<option value="' + f + '"' + (f === RS.fps ? ' selected' : '') + '>' + f + ' per second</option>').join('') + '</select></div>'
+        + '<button class="btn ghost" id="resPlay" title="Play all time steps from the first"' + (!RS.play && times.length < 2 ? ' disabled' : '') + '>' + (RS.play ? 'Stop' : 'Play') + '</button>'
+        + '<button class="btn ghost" id="resRecord" title="Save numbered images of the current view' + (follow ? ' and follow new samples until the solver finishes' : '') + '"' + (RS.play ? ' disabled' : '') + '>Record</button>'
+        + '<select id="resFps" title="Frames per second" class="grow">' + [1, 2, 5, 10, 15, 24, 30, 60, 120].map((f) => '<option value="' + f + '"' + (f === RS.fps ? ' selected' : '') + '>' + f + ' per second</option>').join('') + '</select></div>'
         + (RS.play ? '<div class="small muted" id="resPlayNote">' + esc(RS.play.note || '') + '</div>' : '');
     }
     if (scene) {
       const sc = currentScene();
       h += '<p class="small muted">Recorded during the run' + (sc ? ' every ' + (sc.every === 'time' ? esc(sc.interval) + ' s' : esc(sc.steps) + (info.iterating ? ' iterations' : ' time steps')) + ', ' + esc(fmtBytes(sc.bytes)) + ' on disk' : '')
-        + '. It shows what was recorded; to change the picture, show the saved results, set it up and save it again under the same name.</p>';
+        + '. To change the view, switch to the saved results, adjust it and save it again under the same name.</p>';
     } else {
-      h += '<div class="subhead">Add to the view</div><div class="row buttons">'
+      h += '<div class="subhead">Add a layer</div><div class="row buttons">'
         + '<button class="btn" data-add="patches" title="Boundary surfaces coloured by a quantity">Surface</button>'
-        + '<button class="btn" data-add="slice" title="A plane through the flow">Plane cut</button>'
-        + '<button class="btn" data-add="iso" title="The surface where a quantity has one value">Iso-surface</button>'
-        + '<button class="btn" data-add="streamlines" title="Lines that follow the velocity">Streamlines</button>'
-        + '<button class="btn" data-add="vectors" title="Velocity arrows on a plane">Vectors</button></div>'
-        + '<div class="row buttons"><button class="btn ghost" id="resVortexQ" title="Iso-surface of the Q criterion coloured by speed: shows vortices">Vortices (Q)</button>'
-        + '<button class="btn ghost" id="resVortexL" title="Iso-surface of the lambda-2 criterion coloured by speed">Vortices (lambda-2)</button>'
-        + (alphaField() ? '<button class="btn ghost" id="resFreeSurface" title="Two fluids: the surface where the phase fraction is 0.5, coloured by speed">Free surface</button>' : '') + '</div>';
+        + '<button class="btn" data-add="slice" title="A plane through the volume mesh">Plane cut</button>'
+        + '<button class="btn" data-add="iso" title="Surface of constant value">Iso-surface</button>'
+        + (moves ? '<button class="btn" data-add="streamlines" title="Streamlines of the velocity field">Streamlines</button>'
+          + '<button class="btn" data-add="vectors" title="Velocity arrows on a plane">Vectors</button>' : '')
+        + (cloudsNow().length ? '<button class="btn" data-add="particles" title="The particles (or, in a steady run, their trajectories), coloured by velocity, diameter, temperature or residence time">Particles</button>' : '') + '</div>'
+        + '<div class="row buttons">' + (flows ? '<button class="btn ghost" id="resVortexQ" title="Iso-surface of the Q-criterion coloured by velocity magnitude">Vortices (Q)</button>'
+          + '<button class="btn ghost" id="resVortexL" title="Iso-surface of the lambda-2 criterion coloured by velocity magnitude">Vortices (lambda-2)</button>' : '')
+        + (alphaField() && alphaFields().length < 3 ? '<button class="btn ghost" id="resFreeSurface" title="Two-phase flow: iso-surface of volume fraction 0.5, coloured by velocity magnitude">Free surface</button>' : '')
+        + (alphaFields().length > 2 ? alphaFields().map((id) => '<button class="btn ghost" data-surfaceof="' + esc(id) + '" title="The surface around this fluid: where its phase fraction is 0.5, coloured by speed">Surface of ' + esc(id.slice(6)) + '</button>').join('') : '') + '</div>';
     }
     h += '<div id="resLayers"></div>';
     h += '<details class="group" id="resScaleGroup"' + (RS.scaleOpen ? ' open' : '') + '><summary>Colour scale</summary><div class="body" id="resScale"></div></details>';
-    h += '<details class="group" id="resPicGroup"' + (RS.picOpen ? ' open' : '') + '><summary>Pictures and video</summary><div class="body" id="resPic"></div></details>';
+    h += '<details class="group" id="resPicGroup"' + (RS.picOpen ? ' open' : '') + '><summary>Images and video</summary><div class="body" id="resPic"></div></details>';
     if (!scene) {
       h += '<details class="group" id="resRecGroup"' + (RS.recOpen ? ' open' : '') + '><summary>Record this view during the run</summary><div class="body" id="resRec"></div></details>';
       h += '<details class="group" id="resReportGroup"' + (RS.reportOpen ? ' open' : '') + '><summary>Surface report</summary><div class="body" id="resReport"></div></details>';
-      h += '<details class="group" id="resLineGroup"' + (RS.lineOpen ? ' open' : '') + '><summary>Plot along a line</summary><div class="body" id="resLine"></div></details>';
+      h += '<details class="group" id="resLineGroup"' + (RS.lineOpen ? ' open' : '') + '><summary>Line plot</summary><div class="body" id="resLine"></div></details>';
+      if (flows) h += '<div class="subhead">Application-specific reports</div>';
+      if (flows) h += '<details class="group" id="resTurboGroup"' + (RS.turboOpen ? ' open' : '') + '><summary>Axial turbomachinery</summary><div class="body" id="resTurbo"></div></details>';
+      if (flows) h += '<details class="group" id="resAeroGroup"' + (RS.aeroOpen ? ' open' : '') + '><summary>External aerodynamics</summary><div class="body" id="resAero"></div></details>';
+      if (flows) h += '<details class="group" id="resPropGroup"' + (RS.propOpen ? ' open' : '') + '><summary>Propeller and rotor performance</summary><div class="body" id="resProp"></div></details>';
     }
     h += '<div class="row buttons"><label class="check small"><input type="checkbox" id="resOutlineOn"' + (RS.outlineOff ? '' : ' checked') + '> outline of the geometry</label>'
       + (scene ? '' : '<button class="btn ghost" id="resClear">Remove all</button>') + '</div>';
@@ -410,6 +500,7 @@ export function init(ctx) {
     $$('[data-add]', panel).forEach((b) => b.onclick = () => addLayer(b.dataset.add));
     if ($('#resVortexQ')) $('#resVortexQ').onclick = () => addLayer('iso', { of: 'Q', percentile: '95', name: 'Vortices (Q)' });
     if ($('#resVortexL')) $('#resVortexL').onclick = () => addLayer('iso', { of: 'Lambda2', percentile: '5', name: 'Vortices (lambda-2)' });
+    $$('[data-surfaceof]', panel).forEach((b) => b.onclick = () => addLayer('iso', { of: b.dataset.surfaceof, value: 0.5, name: 'Surface of ' + b.dataset.surfaceof.slice(6) }));
     if ($('#resFreeSurface')) $('#resFreeSurface').onclick = () => addLayer('iso', { of: alphaField(), value: 0.5, name: 'Free surface' });
     $('#resScaleGroup').ontoggle = () => { RS.scaleOpen = $('#resScaleGroup').open; };
     $('#resPicGroup').ontoggle = () => { RS.picOpen = $('#resPicGroup').open; };
@@ -418,6 +509,14 @@ export function init(ctx) {
       $('#resLineGroup').ontoggle = () => { RS.lineOpen = $('#resLineGroup').open; drawLineMarker(); };
       renderLine();
       $('#resReportGroup').ontoggle = () => { RS.reportOpen = $('#resReportGroup').open; };
+      if (flows) {                                                  // (read when opened: the guess reads the whole mesh)
+        $('#resTurboGroup').ontoggle = () => { RS.turboOpen = $('#resTurboGroup').open; if (RS.turboOpen) turboPanel.render($('#resTurbo')); };
+        if (RS.turboOpen) turboPanel.render($('#resTurbo'));
+        $('#resAeroGroup').ontoggle = () => { RS.aeroOpen = $('#resAeroGroup').open; if (RS.aeroOpen) aeroPanel.render($('#resAero')); };
+        if (RS.aeroOpen) aeroPanel.render($('#resAero'));
+        $('#resPropGroup').ontoggle = () => { RS.propOpen = $('#resPropGroup').open; if (RS.propOpen) propPanel.render($('#resProp')); };
+        if (RS.propOpen) propPanel.render($('#resProp'));
+      }
       $('#resClear').onclick = () => { for (const L of RS.layers.slice()) clearObjects(L); RS.layers = []; RS.selected = null; applyColours(); renderLayers(); renderScale(); };
     }
     $('#resOutlineOn').onchange = () => { RS.outlineOff = !$('#resOutlineOn').checked; groups.resOutline.visible = !RS.outlineOff && S.mode === 'results'; };
@@ -444,13 +543,70 @@ export function init(ctx) {
     $('#resImageFormat').onchange = () => { lb.format = $('#resImageFormat').value; renderPictures(); };
     $('#resSnapshot').onclick = snapshotToFile;
     $('#resMakeVideo').onclick = makeVideo;
+    renderServerVideo(host);
+  }
+
+  // "Video…": the frames of a recorded view (a snapshot) drawn by the server and stitched into a video in the case:
+  // pictures/<name>/frame_0001.png ... and pictures/<name>.mp4 (with ffmpeg) or .avi, and .gif (tools/post/video.py)
+  function renderServerVideo(host) {
+    const v = RS.video || (RS.video = { name: '', fps: 30, every: 1, fromResults: false, meshLines: false, size: '', status: null, timer: null });
+    if (!v.name && RS.scenes.length) v.name = (RS.scenes.find((x) => x.name === RS.source) || RS.scenes[0]).name;
+    const div = document.createElement('div');
+    let h = '<div class="subhead">Video (rendered on the server)</div>';
+    if (!RS.scenes.length) {
+      h += '<p class="small muted">Set up a snapshot first: Simulation tab, Snapshots ("New snapshot"), or "Record this view during the run" below. Its frames are rendered here from the recorded data or from the saved results.</p>';
+    } else {
+      const st = v.status;
+      h += '<div class="row"><label>View</label><select id="resVidName" class="grow">' + RS.scenes.map((x) => '<option value="' + esc(x.name) + '"' + (x.name === v.name ? ' selected' : '') + '>'
+          + esc(x.name) + ' (' + x.times.length + ' recorded)</option>').join('') + '</select></div>'
+        + '<div class="row"><label>Frames per second</label><input type="text" id="resVidFps" class="grow" value="' + esc(v.fps) + '"></div>'
+        + '<div class="row"><label>Every</label><input type="text" id="resVidEvery" class="grow" value="' + esc(v.every) + '"><span class="small muted">th frame</span></div>'
+        + '<div class="row"><label>Size</label><input type="text" id="resVidSize" class="grow" placeholder="1280 wide (the view\'s shape)" value="' + esc(v.size) + '"></div>'
+        + '<div class="row"><label class="check small" style="white-space:normal" title="Use every saved time instead of the frames recorded during the run, for a run without recordings or a view added afterwards">'
+        + '<input type="checkbox" id="resVidResults"' + (v.fromResults ? ' checked' : '') + '> from the saved results</label></div>'
+        + '<div class="row"><label class="check small" title="Draw the mesh lines on all plane cuts of the view. A view saved with mesh lines shows them without this.">'
+        + '<input type="checkbox" id="resVidLines"' + (v.meshLines ? ' checked' : '') + '> Mesh lines</label></div>'
+        + '<div class="row buttons"><button class="btn" id="resVidMake"' + (st && st.running ? ' disabled' : '') + '>' + (st && st.running ? 'Making…' : 'Make video') + '</button></div>';
+      if (st) {
+        const vids = Object.entries(st.videos || {});
+        h += '<p class="small' + (st.failed ? ' bad' : ' muted') + '">' + (st.running ? 'Drawing: ' : (st.failed ? 'Failed: ' : 'Done: ')) + st.frames + ' frames in ' + esc(st.folder)
+          + (vids.length ? '<br>' + vids.map(([k, p]) => esc(k.toUpperCase()) + ' ' + esc(p)).join('<br>') : '') + '</p>'
+          + ((st.failed || st.running) && st.log && st.log.length ? '<p class="small muted">' + esc(st.log.slice(-3).join(' · ')) + '</p>' : '');
+      }
+    }
+    div.innerHTML = h;
+    host.appendChild(div);
+    if (!RS.scenes.length) return;
+    $('#resVidName').onchange = () => { v.name = $('#resVidName').value; v.status = null; renderPictures(); };
+    $('#resVidFps').onchange = () => { const f = parseFloat($('#resVidFps').value); if (f > 0 && f <= 120) v.fps = f; };
+    $('#resVidEvery').onchange = () => { v.every = Math.max(1, Math.round(+$('#resVidEvery').value || 1)); };
+    $('#resVidSize').onchange = () => { v.size = $('#resVidSize').value.trim(); };
+    $('#resVidResults').onchange = () => { v.fromResults = $('#resVidResults').checked; };
+    $('#resVidLines').onchange = () => { v.meshLines = $('#resVidLines').checked; };
+    $('#resVidMake').onclick = async () => {
+      try {
+        v.status = await post('results/video', { case: S.case, name: v.name, fps: v.fps, every: v.every, size: v.size || null, fromResults: v.fromResults, meshLines: v.meshLines });
+      } catch (e) { toast('Error: ' + e.message, 9000); return; }
+      renderPictures();
+      const casePath = S.case;
+      clearInterval(v.timer);
+      v.timer = setInterval(async () => {
+        if (S.case !== casePath) { clearInterval(v.timer); return; }
+        try { v.status = await api('results/video_status', { case: casePath, name: v.name }); } catch (e) { clearInterval(v.timer); return; }
+        if (!v.status.running) {
+          clearInterval(v.timer);
+          toast(v.status.failed ? 'The video failed: ' + (v.status.log || []).slice(-1).join('') : 'Video made: ' + Object.values(v.status.videos || {}).join(', '), 10000);
+        }
+        if ($('#resPic')) renderPictures();
+      }, 2000);
+    };
   }
 
   // "Record this view during the run": the visible layers, the camera and the colours, saved with the solver setup
   function renderRecord() {
     const host = $('#resRec'); if (!host) return;
     const r = RS.rec, it = RS.info && RS.info.iterating;
-    let h = '<p class="small muted">The run writes the surfaces of the visible layers (not the whole flow) every N ' + (it ? 'iterations' : 'time steps or every given interval of solution time')
+    let h = '<p class="small muted">The run writes the surfaces of the visible layers (not the full solution) every N ' + (it ? 'iterations' : 'time steps or at a fixed interval of solution time')
       + '. Open the recorded view and click Record to save its frames as images. Streamlines need saved results.</p>'
       + '<div class="row"><label>Name</label><input type="text" id="resRecName" class="grow" spellcheck="false" value="' + esc(r.name) + '"></div>';
     if (!it) {
@@ -460,11 +616,11 @@ export function init(ctx) {
     h += (it || r.every === 'steps'
       ? '<div class="row"><label>N</label><input type="number" id="resRecSteps" min="1" step="1" class="grow" value="' + esc(r.steps) + '"><span class="small muted">' + (it ? 'iterations' : 'time steps') + '</span></div>'
       : '<div class="row"><label>Interval</label><input type="text" id="resRecInterval" class="grow" value="' + esc(r.interval) + '"><span class="small muted">s</span></div>')
-      + '<div class="row buttons"><button class="btn" id="resRecSave" title="Keep this view in the case\'s solver setup; the run records it">Save for the run</button></div>'
+      + '<div class="row buttons"><button class="btn" id="resRecSave" title="Store this view in the solver setup; it is recorded during the run">Save for the run</button></div>'
       + (r.note ? '<p class="small">' + esc(r.note) + '</p>' : '');
     if (RS.scenes.length) {
       h += '<table class="sreview"><tr><th>View</th><th>Every</th><th>Recorded</th><th></th></tr>' + RS.scenes.map((x) => '<tr><td>' + esc(x.name) + (x.record ? '' : ' (off)') + '</td><td>'
-        + (x.every === 'time' && !it ? esc(x.interval) + ' s' : esc(x.steps) + (it ? ' it.' : ' steps')) + '</td><td>' + x.times.length + ' times, ' + esc(fmtBytes(x.bytes)) + '</td>'
+        + (x.every === 'time' && !it ? esc(x.interval) + ' s' : (x.every === 'degrees' && !it ? esc(x.degrees) + '°' : esc(x.steps) + (it ? ' it.' : ' steps'))) + '</td><td>' + x.times.length + ' times, ' + esc(fmtBytes(x.bytes)) + '</td>'
         + '<td><a href="#" data-scene-show="' + esc(x.name) + '">show</a> · <a href="#" data-scene-use="' + esc(x.name) + '" title="Fill in the name and interval above to save the view again under this name">edit</a> · <a href="#" data-scene-del="' + esc(x.name) + '">remove</a></td></tr>').join('') + '</table>';
     }
     host.innerHTML = h;
@@ -483,53 +639,66 @@ export function init(ctx) {
   }
 
   const slider = (id, v) => '<input type="range" min="0" max="1000" value="' + Math.round(1000 * v) + '" data-k="' + id + '" class="grow">';
+  const meshLinesRow = (L) => (L.kind !== 'slice' ? '' : '<div class="row"><label></label><label class="check small" title="Draw the edges of the cells cut by the plane"><input type="checkbox" data-k="meshLines"'
+    + (L.meshLines ? ' checked' : '') + '> Mesh lines</label></div>');
   function layerBody(L) {
     if (L.scene) {
       // a layer of a recorded view: what was recorded, shown as it is (its colours can still be changed)
       const what = L.kind === 'iso' ? 'Surface where ' + fieldOf(L.of).label + ' = ' + num(L.value)
-        : (L.kind === 'patches' ? 'Patches ' + (L.patches || []).join(', ') : 'Plane through (' + (L.origin || []).map(num).join(', ') + '), normal (' + (L.normal || []).map(num).join(', ') + ')');
+        : L.kind === 'particles' ? 'The particles' : (L.kind === 'patches' ? 'Patches ' + (L.patches || []).join(', ') : 'Plane through (' + (L.origin || []).map(num).join(', ') + '), normal (' + (L.normal || []).map(num).join(', ') + ')');
       return '<p class="small muted">' + esc(what) + '; coloured by ' + esc(fieldTitle(L.field)) + '.</p>'
-        + '<div class="row"><label>Opacity</label>' + slider('opacity', L.opacity) + '</div>' + (L.error ? '<p class="small bad">' + esc(L.error) + '</p>' : '');
+        + meshLinesRow(L) + '<div class="row"><label>Opacity</label>' + slider('opacity', L.opacity) + '</div>' + (L.error ? '<p class="small bad">' + esc(L.error) + '</p>' : '');
     }
-    let b = '<div class="row"><label>' + (L.kind === 'streamlines' || L.kind === 'vectors' ? 'Coloured by' : (L.kind === 'iso' ? 'Coloured by' : 'Quantity')) + '</label><select class="grow" data-k="field">' + fieldOptions(L.field) + '</select></div>';
+    let b = '<div class="row"><label>' + (L.kind === 'streamlines' || L.kind === 'vectors' ? 'Coloured by' : (L.kind === 'iso' ? 'Coloured by' : 'Quantity')) + '</label><select class="grow" data-k="field">'
+      + (L.kind === 'patches' || L.kind === 'iso' ? '<option value="@plain"' + (L.field === '@plain' ? ' selected' : '') + '>plain grey (no colours)</option>' : '') + (L.kind === 'particles' ? cloudOptions(L) : fieldOptions(L.field) + (L.kind === 'streamlines' ? '<option value="pathTime"' + (L.field === 'pathTime' ? ' selected' : '') + '>' + PATH_TIME.label + '</option>' : '')) + '</select></div>';
+    if (L.kind === 'particles') {
+      if (cloudsNow().length > 1) b += '<div class="row"><label>Show</label><select class="grow" data-k="cloud">' + cloudsNow().map((c) => '<option value="' + esc(c.name) + '"' + (c === cloudOf(L) ? ' selected' : '') + '>' + (c.tracks ? 'Paths' : 'Particles') + ' (' + esc(c.name) + ', ' + c.count + ' points)</option>').join('') + '</select></div>';
+      const c = cloudOf(L);
+      if (c && !c.tracks) b += '<div class="row"><label title="Size of the markers on screen; the physical diameter is available as a quantity">Dot size</label>' + slider('size', ((L.size || 5) - 1) / 19) + '</div>';
+      if (L.shown) b += '<p class="small muted">' + L.shown.of + ' computed particles' + (L.shown.n < L.shown.of ? ', every ' + Math.round(L.shown.of / L.shown.n) + 'th drawn' : '') + '.</p>';
+    }
     if (L.kind === 'patches') {
       const on = new Set(L.patches);
       b += '<div class="subhead">Patches</div><div class="checks">' + RS.info.patches.map((p) => '<label class="check"><input type="checkbox" data-k="patch" data-name="' + esc(p.name) + '"' + (on.has(p.name) ? ' checked' : '') + '> ' + esc(p.name) + '</label>').join('') + '</div>';
     }
     if (L.kind === 'slice' || L.kind === 'vectors') {
-      b += '<div class="row"><label>Plane</label><select data-k="axis" class="grow">' + [['x', 'Normal to X'], ['y', 'Normal to Y'], ['z', 'Normal to Z'], ['custom', 'Given normal']].map((o) => '<option value="' + o[0] + '"' + (o[0] === L.axis ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>';
+      b += '<div class="row"><label>Plane</label><select data-k="axis" class="grow">' + [['x', 'Normal to X'], ['y', 'Normal to Y'], ['z', 'Normal to Z'], ['custom', 'User-defined normal']].map((o) => '<option value="' + o[0] + '"' + (o[0] === L.axis ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>';
       if (L.axis === 'custom') b += '<div class="row"><label>Normal</label><span class="vec grow">' + [0, 1, 2].map((i) => '<input type="text" data-k="normal" data-i="' + i + '" value="' + esc(L.normal[i]) + '">').join('') + '</span></div>';
       const p = planeOf(L); const k = { x: 0, y: 1, z: 2 }[L.axis];
       b += '<div class="row"><label>Position</label>' + slider('pos', L.pos) + (k !== undefined ? '<input type="text" data-k="posValue" class="short" value="' + esc(num(p.origin[k])) + '">' : '') + '</div>';
     }
     if (L.kind === 'vectors') {
-      b += '<div class="row"><label>Arrows</label><input type="text" data-k="count" class="short" value="' + esc(L.count) + '"><label class="tight">Length</label><input type="text" data-k="scale" class="short" value="' + esc(L.scale) + '"></div>';
+      b += '<div class="row"><label>Vectors</label><input type="text" data-k="count" class="short" value="' + esc(L.count) + '"><label class="tight">Length</label><input type="text" data-k="scale" class="short" value="' + esc(L.scale) + '"></div>';
     }
     if (L.kind === 'iso') {
       b += '<div class="row"><label>Surface of</label><select class="grow" data-k="of">' + fieldOptions(L.of) + '</select></div>';
-      b += '<div class="row"><label>Value</label><input type="text" data-k="value" class="grow" value="' + esc(num(L.value)) + '"></div>';
+      b += '<div class="row"><label>Value</label><input type="text" data-k="value" class="grow" value="' + esc(num(L.value)) + '"></div>'
+        + '<div class="row"><label title="Hides the part of the surface closer to a wall than this distance. Q and lambda-2 are large throughout the boundary-layer cells, which obscures the vortices and slows rendering. The boundary-layer thickness is a good initial value; 0 shows everything. Views recorded during a run are not clipped.">Wall distance</label><input type="text" data-k="offWalls" class="short" value="' + esc(num(L.offWalls || 0)) + '"><span class="small muted">mm</span></div>';
       if (L.stats) {
         const q = L.stats.percentiles;
         b += '<div class="row"><label>Pick</label><span class="small">' + ['5', '25', '50', '75', '95', '99'].map((k) => '<a href="#" data-k="pct" data-p="' + k + '" title="' + esc(num(q[k])) + '">' + k + '%</a>').join(' · ') + '</span></div>'
-          + '<p class="small muted">Spans ' + esc(num(L.stats.min)) + ' to ' + esc(num(L.stats.max)) + '. The links set the value below which that share of the volume lies.</p>';
+          + '<p class="small muted">Spans ' + esc(num(L.stats.min)) + ' to ' + esc(num(L.stats.max)) + '. The links set the value at that percentile of the volume.</p>';
       }
     }
     if (L.kind === 'streamlines') {
-      b += '<div class="row"><label>Start from</label><select data-k="seedPatch" class="grow"><option value="">a line between two points</option>' + RS.info.patches.map((p) => '<option value="' + esc(p.name) + '"' + (p.name === L.seedPatch ? ' selected' : '') + '>patch ' + esc(p.name) + '</option>').join('') + '</select></div>';
+      b += '<div class="row"><label>Seed</label><select data-k="seedPatch" class="grow"><option value="">a line between two points</option>' + RS.info.patches.map((p) => '<option value="' + esc(p.name) + '"' + (p.name === L.seedPatch ? ' selected' : '') + '>patch ' + esc(p.name) + '</option>').join('')
+        + (turboReady() || L.seedPatch === '@tipgap' ? '<option value="@tipgap"' + (L.seedPatch === '@tipgap' ? ' selected' : '') + '>blade tip gap (leakage, rotating frame)</option>' : '') + '</select></div>';
+      if (L.seedPatch === '@tipgap') b += '<p class="small muted">Streamlines of the relative velocity seeded at 40 % and 70 % of the tip gap height, from 2 to 90 % of the axial chord; coloured by seed position.</p>';
       if (!L.seedPatch) {
         b += '<div class="row"><label>From</label><span class="vec grow">' + [0, 1, 2].map((i) => '<input type="text" data-k="from" data-i="' + i + '" value="' + esc(num(L.from[i])) + '">').join('') + '</span></div>'
           + '<div class="row"><label>To</label><span class="vec grow">' + [0, 1, 2].map((i) => '<input type="text" data-k="to" data-i="' + i + '" value="' + esc(num(L.to[i])) + '">').join('') + '</span></div>';
       }
       b += '<div class="row"><label>Lines</label><input type="text" data-k="count" class="short" value="' + esc(L.count) + '"></div>';
+      if (L.residence) b += '<p class="small muted" title="The mean is weighted by the velocity at the seed point (flow-weighted)">Residence time along ' + L.residence.lines + ' lines: ' + esc(num(L.residence.shortest)) + ' to ' + esc(num(L.residence.longest)) + ' s, mean ' + esc(num(L.residence.mean)) + ' s.</p>';
     }
-    b += '<div class="row"><label>Opacity</label>' + slider('opacity', L.opacity) + '</div>';
+    b += meshLinesRow(L) + '<div class="row"><label>Opacity</label>' + slider('opacity', L.opacity) + '</div>';
     if (L.error) b += '<p class="small bad">' + esc(L.error) + '</p>';
     return b;
   }
   function renderLayers() {
     const host = $('#resLayers');
     if (!host) return;
-    if (!RS.layers.length) { host.innerHTML = '<p class="small muted">Nothing in the view yet. Add a surface, a plane cut or an iso-surface above. Click a coloured surface in the view to read the value there.</p>'; drawLegend(); return; }
+    if (!RS.layers.length) { host.innerHTML = '<p class="small muted">The view is empty. Add a surface, a plane cut or an iso-surface above. Click a coloured surface to probe the value at that point.</p>'; drawLegend(); return; }
     host.innerHTML = RS.layers.map((L) => '<details class="group rlayer' + (L.id === RS.selected ? ' sel' : '') + '" data-id="' + L.id + '"' + (L.open ? ' open' : '') + '><summary>'
       + '<input type="checkbox" data-k="visible"' + (L.visible ? ' checked' : '') + ' title="Show or hide"> <span class="name">' + esc(L.name) + '</span> <span class="muted small">' + esc(fieldOf(L.field).label) + (L.loading ? ' · reading…' : '') + '</span>'
       + '<button class="btn ghost small rdel" data-k="remove" title="Remove this layer">&#10005;</button></summary><div class="body">' + layerBody(L) + '</div></details>').join('');
@@ -559,6 +728,7 @@ export function init(ctx) {
     if (!L) return;
     const v = +t.value / 1000;
     if (t.dataset.k === 'opacity') { L.opacity = Math.max(0.05, v); applyColours(); }
+    if (t.dataset.k === 'size') { L.size = 1 + 19 * v; applyColours(); }
     if (t.dataset.k === 'pos') {
       L.pos = v;
       const box = d.querySelector('[data-k="posValue"]'); const k = { x: 0, y: 1, z: 2 }[L.axis];
@@ -575,8 +745,10 @@ export function init(ctx) {
     const k = t.dataset.k;
     const number = (text, fallback) => { const v = parseFloat(text); return isFinite(v) ? v : fallback; };
     if (k === 'visible') { L.visible = t.checked; applyColours(); return; }
+    if (k === 'meshLines') { L.meshLines = t.checked; loadLayer(L); return; }
     if (L.scene) return;                    // (a recorded layer shows what was recorded)
     if (k === 'field') { L.field = t.value; RS.selected = L.id; }
+    else if (k === 'cloud') { L.cloud = t.value; }
     else if (k === 'patch') { L.patches = $$('input[data-k="patch"]', d).filter((x) => x.checked).map((x) => x.dataset.name); }
     else if (k === 'axis') { L.axis = t.value; }
     else if (k === 'normal' || k === 'from' || k === 'to') { L[k] = $$('input[data-k="' + k + '"]', d).sort((a, b) => a.dataset.i - b.dataset.i).map((x) => number(x.value, 0)); }
@@ -587,7 +759,12 @@ export function init(ctx) {
     else if (k === 'count') { L.count = Math.max(2, Math.round(number(t.value, L.count))); }
     else if (k === 'scale') { L.scale = Math.max(0.01, number(t.value, L.scale)); }
     else if (k === 'value') { L.value = number(t.value, L.value); }
-    else if (k === 'seedPatch') { L.seedPatch = t.value; }
+    else if (k === 'offWalls') { L.offWalls = Math.max(0, number(t.value, L.offWalls || 0)); }
+    else if (k === 'seedPatch') {
+      if (t.value === '@tipgap') { L.prevField = L.field; L.field = 'tipStart'; L.name = 'Tip leakage paths'; }
+      else if (L.seedPatch === '@tipgap') { L.field = L.prevField || (RS.info.fields[0] || {}).id; L.name = KIND_NAME.streamlines + ' ' + L.id; }
+      L.seedPatch = t.value;
+    }
     else if (k === 'of') {
       L.of = t.value; L.stats = null;
       api('results/stats', { case: S.case, time: RS.time, field: L.of }).then((st) => { L.stats = st; L.value = st.percentiles['50']; renderLayers(); loadLayer(L); }).catch((e) => { L.error = e.message; renderLayers(); });
@@ -606,9 +783,14 @@ export function init(ctx) {
     if (L) {
       const r = RS.ranges[L.field] || { mode: 'all' }; const shown = rangeOf(L.field); const fixed = r.mode === 'fixed';
       h += '<div class="subhead">Range of ' + esc(fieldOf(L.field).label) + '</div>'
-        + '<div class="row"><label>Range</label><select id="resRange" class="grow">' + [['all', 'Everything shown'], ['robust', 'Without the extreme 1 %'], ['fixed', 'Fixed']].map((o) => '<option value="' + o[0] + '"' + (o[0] === (r.mode || 'all') ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>'
+        + '<div class="row"><label>Range</label><select id="resRange" class="grow">' + [['all', 'Visible layers'], ['robust', 'Exclude outer 1 %'], ['fixed', 'Fixed']].map((o) => '<option value="' + o[0] + '"' + (o[0] === (r.mode || 'all') ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>'
         + '<div class="row"><label>From</label><input type="text" id="resMin" class="grow" value="' + esc(num(shown[0])) + '"' + (fixed ? '' : ' disabled') + '></div>'
         + '<div class="row"><label>To</label><input type="text" id="resMax" class="grow" value="' + esc(num(shown[1])) + '"' + (fixed ? '' : ' disabled') + '></div>';
+      // a colour map of its own (blades by pressure and path lines by their own quantity in one view)
+      const own = (L.cmap || '').replace(/_r$/, '');
+      h += '<div class="row"><label>Colour map</label><select id="resLayerCmap" class="grow" title="This layer\'s own colour map; its own scale is drawn on pictures">'
+        + '<option value="">same as global</option>' + CMAPS.map((o) => '<option value="' + o[0] + '"' + (o[0] === own ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>'
+        + '<div class="row"><label></label><label class="check small"><input type="checkbox" id="resLayerReverse"' + (/_r$/.test(L.cmap || '') ? ' checked' : '') + (own ? '' : ' disabled') + '> reversed</label></div>';
     } else h += '<p class="small muted">Select a layer to set its range.</p>';
     host.innerHTML = h;
     $('#resCmap').onchange = () => { RS.cmap = $('#resCmap').value; colourTexture(); applyColours(); };
@@ -622,22 +804,25 @@ export function init(ctx) {
         applyColours(); renderScale();
       };
       $('#resRange').onchange = set; $('#resMin').onchange = set; $('#resMax').onchange = set;
+      const own = () => { const v = $('#resLayerCmap').value; L.cmap = v ? v + ($('#resLayerReverse').checked ? '_r' : '') : null; applyColours(); renderScale(); };
+      $('#resLayerCmap').onchange = own; $('#resLayerReverse').onchange = own;
     }
   }
 
   function renderReport() {
     const host = $('#resReport');
     if (!host || !RS.info) return;
-    const rp = RS.report || { field: has('p') ? 'p' : defaultField(), patches: RS.info.patches.map((p) => p.name), rows: null };
+    const sides = RS.info.patches.filter((p) => !p.flat);           // (not the front and back of a mesh one cell thick)
+    const rp = RS.report || { field: has('p') ? 'p' : defaultField(), patches: sides.map((p) => p.name), rows: null };
     RS.report = rp;
     const on = new Set(rp.patches);
     let h = '<div class="row"><label>Quantity</label><select id="resRepField" class="grow">' + fieldOptions(rp.field) + '</select></div>'
-      + '<div class="checks">' + RS.info.patches.map((p) => '<label class="check"><input type="checkbox" data-rep="' + esc(p.name) + '"' + (on.has(p.name) ? ' checked' : '') + '> ' + esc(p.name) + '</label>').join('') + '</div>'
+      + '<div class="checks">' + sides.map((p) => '<label class="check"><input type="checkbox" data-rep="' + esc(p.name) + '"' + (on.has(p.name) ? ' checked' : '') + '> ' + esc(p.name) + '</label>').join('') + '</div>'
       + '<div class="row buttons"><button class="btn" id="resRepRun">Report</button></div>';
     if (rp.rows) {
       h += '<table class="sreview"><tr><th>Patch</th><th>Area, m2</th><th>Min</th><th>Mean</th><th>Max</th></tr>'
         + rp.rows.map((r) => '<tr><td>' + esc(r.patch) + '</td><td>' + esc(num(r.area)) + '</td><td>' + esc(num(r.min)) + '</td><td><b>' + esc(num(r.mean)) + '</b></td><td>' + esc(num(r.max)) + '</td></tr>').join('') + '</table>'
-        + '<p class="small muted">' + esc(fieldTitle(rp.shown)) + ' at time ' + esc(rp.time) + '. The mean is weighted by area.</p>';
+        + '<p class="small muted">' + esc(fieldTitle(rp.shown)) + ' at time ' + esc(rp.time) + '. Mean values are area-weighted.</p>';
     }
     host.innerHTML = h;
     $('#resRepField').onchange = () => { rp.field = $('#resRepField').value; };
@@ -687,6 +872,7 @@ export function init(ctx) {
       name: d.name || (KIND_NAME[d.kind] || 'Layer') + ' ' + (i + 1),
       visible: shown[i] && shown[i].visible === false ? false : true,
       opacity: shown[i] && isFinite(shown[i].opacity) ? shown[i].opacity : 1,
+      meshLines: d.kind === 'slice' && !!(shown[i] && shown[i].meshLines),
     }));
     RS.selected = RS.layers.length ? RS.layers[0].id : null;
     if (v.cmap) RS.cmap = v.cmap;
@@ -700,9 +886,9 @@ export function init(ctx) {
   async function loadSceneFrame(time) {
     const sc = currentScene(), casePath = S.case;
     if (!sc || !time) return false;
-    RS.busy++; ctx.busy(true, 'Reading the recorded view…');
+    RS.busy++; if (!RS.play) ctx.busy(true, 'Reading the recorded view…');
     try {
-      const d = await post('results/sceneframe', { case: casePath, name: sc.name, time });
+      const d = await post('results/sceneframe', { case: casePath, name: sc.name, time, meshLines: RS.layers.filter((L) => L.scene && L.meshLines).map((L) => L.scene) });
       if (S.case !== casePath || RS.source !== sc.name) return false;
       RS.time = d.time;
       for (const item of d.layers) {
@@ -710,7 +896,7 @@ export function init(ctx) {
         if (!L) continue;
         clearObjects(L);
         for (const p of item.parts) { const part = buildPart(L, p); if (part) L.parts.push(part); }
-        L.error = item.error || (L.parts.length ? null : 'nothing recorded here at this time');
+        L.error = item.error || (L.parts.length ? null : 'no data recorded at this time');
       }
       applyColours(); renderLayers();
       const sel = $('#resTime'); if (sel && sel.value !== RS.time) sel.value = RS.time;
@@ -756,15 +942,17 @@ export function init(ctx) {
     const layers = [], shown = [];
     for (const L of RS.layers) {
       if (!L.visible) continue;
-      if (L.kind === 'streamlines') throw new Error('streamlines need the whole volume: they cannot be recorded during the run (hide them, or record arrows on a plane)');
+      if (L.kind === 'streamlines') throw new Error('streamlines require the full volume and cannot be recorded during the run (hide them, or record vectors on a plane)');
+      if (L.kind === 'particles' && (cloudOf(L) || {}).tracks) throw new Error('particle trajectories of a steady run are saved with the results and cannot be recorded (hide them)');
       const d = { kind: L.kind, field: L.field, name: L.name };
+      if (L.kind === 'particles') d.size = L.size || 5;
       if (L.kind === 'slice' || L.kind === 'vectors') Object.assign(d, planeOf(L));
       if (L.kind === 'vectors') Object.assign(d, { count: L.count, scale: L.scale });
       if (L.kind === 'iso') Object.assign(d, { of: L.of, value: L.value });
       if (L.kind === 'patches') d.patches = L.patches.slice();
-      layers.push(d); shown.push({ visible: true, opacity: L.opacity });
+      layers.push(d); shown.push(Object.assign({ visible: true, opacity: L.opacity }, L.kind === 'slice' && L.meshLines ? { meshLines: true } : {}));
     }
-    if (!layers.length) throw new Error('nothing visible in the view to record');
+    if (!layers.length) throw new Error('no visible layer to record');
     return { layers, view: { cmap: RS.cmap, levels: RS.levels, reverse: RS.reverse, ranges: JSON.parse(JSON.stringify(RS.ranges)),
       camera: cameraNow(), layers: shown, label: Object.assign({}, RS.label) } };
   }
@@ -778,7 +966,7 @@ export function init(ctx) {
       const d = await post('results/scene', { case: S.case, name: r.name, scene: sc, time: RS.time });
       RS.scenes = d.scenes || [];
       r.note = r.name + ': ' + d.disk + (d.problems && d.problems.length ? '. ' + d.problems.map((p) => p.message).join('; ') : '')
-        + '. It is recorded from the next start of the run (Simulation lists it under Recorded views).';
+        + '. Recording begins at the next start of the solver (listed on the Simulation page under Snapshots).';
     } catch (e) { toast('Error: ' + e.message, 8000); } finally { ctx.busy(false); }
     render();
   }
@@ -788,7 +976,7 @@ export function init(ctx) {
   }
   // a picture of the view now, as the next numbered image in images/snapshots/
   async function snapshotToFile() {
-    if (!RS.layers.length) { toast('Nothing in the view yet'); return; }
+    if (!RS.layers.length) { toast('The view is empty'); return; }
     try {
       const out = await post('results/frame', { case: S.case, name: 'snapshots', index: 'next', image: imageOf(snapshot()) });
       toast('Saved ' + out.file + ' in ' + out.folder, 6000);
@@ -839,12 +1027,12 @@ export function init(ctx) {
   async function refresh(time) {
     const casePath = S.case;
     if (!casePath) { RS.info = null; render(); return false; }
-    ctx.busy(true, 'Reading results…');
+    if (!RS.play) ctx.busy(true, 'Reading results…');
     try {
       const q = { case: casePath }; if (time && RS.source === 'saved') q.time = time;
       const info = await api('results/info', q);
       if (S.case !== casePath) return false;
-      RS.info = info;
+      RS.info = info; for (const c of info.clouds || []) for (const f of c.fields) RS.cloudFields[f.id] = f;
     } catch (e) {
       if (S.case === casePath) panel.innerHTML = '<p class="bad small">' + esc(e.message) + '</p>';
       return false;
@@ -914,7 +1102,7 @@ export function init(ctx) {
         read(); drawLineMarker();
         ctx.busy(true, 'Reading along the line…');
         RS.lineData = await post('results/line', { case: S.case, time: RS.time, fields: L.fields, from: L.from, to: L.to, points: L.points });
-        RS.lineNote = RS.lineData.inside < RS.lineData.points ? (RS.lineData.points - RS.lineData.inside) + ' of ' + RS.lineData.points + ' points lie outside the mesh (gaps in the lines)' : '';
+        RS.lineNote = RS.lineData.inside < RS.lineData.points ? (RS.lineData.points - RS.lineData.inside) + ' of ' + RS.lineData.points + ' points lie outside the mesh (gaps in the plot)' : '';
       } catch (e) { toast('Error: ' + e.message, 6000); } finally { ctx.busy(false); }
       renderLine();
     };
@@ -934,17 +1122,17 @@ export function init(ctx) {
 
   // ------------------------------------------------------------ animation --
   // The picture with its colour scale drawn in (the scale on screen is HTML, not part of the 3D canvas).
-  function snapshot() {
+  function snapshot(opt = {}) {   // opt: background, ink (picture.js: a picture larger than the view)
     const src = renderer.domElement;
     const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
     const g = c.getContext('2d');
-    const bg = getComputedStyle(document.body).backgroundColor || '#ffffff';
+    const bg = opt.background || getComputedStyle(document.body).backgroundColor || '#ffffff';
     const outline = groups.resOutline, marker = groups.res.getObjectByName('resLineMarker');
     const showOutline = outline.visible, showMarker = marker?.visible;
     try {
       outline.visible = false;
       if (marker) marker.visible = false;
-      renderer.setViewport(0, 0, src.clientWidth, src.clientHeight);
+      renderer.setViewport(0, 0, src.width / renderer.getPixelRatio(), src.height / renderer.getPixelRatio());
       renderer.setScissorTest(false);
       renderer.render(ctx.scene, camera);
       g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height);
@@ -953,32 +1141,42 @@ export function init(ctx) {
       outline.visible = showOutline;
       if (marker) marker.visible = showMarker;
     }
-    const L = RS.layers.find((x) => x.id === RS.selected && x.visible) || RS.layers.find((x) => x.visible);
-    if (!L) return c;
+    // a scale for each coloured quantity shown (the selected layer's first; plain grey layers have none), stacked
+    // upwards from the bottom right; the time under the lowest, unless opt.time is false (a still picture)
+    const vis = RS.layers.filter((x) => x.visible && x.field !== '@plain' && x.parts.length);
+    vis.sort((a, b) => (b.id === RS.selected) - (a.id === RS.selected));
+    const scales = [];
+    for (const x of vis) if (!scales.some((q) => q.field === x.field && (q.cmap || '') === (x.cmap || ''))) scales.push(x);
+    if (!scales.length) return c;
     const k = src.width / Math.max(1, src.clientWidth);                 // device pixels per CSS pixel
     const cs = getComputedStyle(legend.hidden ? document.body : legend);
-    const ink = cs.color || '#000000', font = cs.fontFamily || 'sans-serif';
+    const ink = opt.ink || cs.color || '#000000', font = cs.fontFamily || 'sans-serif';
     const w = Math.min(320 * k, c.width - 40 * k), x0 = c.width - w - 20 * k, y0 = c.height - 96 * k;
-    const big = RS.label.pos !== 'none';
-    g.fillStyle = bg; g.globalAlpha = 0.85;
-    g.fillRect(x0 - 10 * k, y0 - 24 * k, w + 20 * k, (big ? 68 : 86) * k); g.globalAlpha = 1;
-    g.fillStyle = ink; g.textBaseline = 'alphabetic';
-    g.font = '600 ' + (13 * k) + 'px ' + font;
-    g.fillText(fieldTitle(L.field), x0, y0 - 6 * k);
-    const n = RS.levels > 1 ? RS.levels : 256;
-    for (let i = 0; i < n; i++) {
-      g.fillStyle = css(mapColour(RS.levels > 1 ? (i + 0.5) / n : i / (n - 1)));
-      g.fillRect(x0 + (w * i) / n, y0, Math.ceil(w / n) + 1, 14 * k);
-    }
-    const r = rangeOf(L.field);
-    g.fillStyle = ink; g.font = (11 * k) + 'px ' + font;
-    [0, 0.25, 0.5, 0.75, 1].forEach((t) => {
-      const txt = num(r[0] + t * (r[1] - r[0]));
-      g.textAlign = t === 0 ? 'left' : (t === 1 ? 'right' : 'center');
-      g.fillText(txt, x0 + t * w, y0 + 30 * k);
+    const showTime = opt.time !== false, big = showTime && RS.label.pos !== 'none';
+    const bh0 = (big || !showTime ? 68 : 86) * k, step = 68 * k + 10 * k;
+    const yTop = y0 - (scales.length - 1) * step;
+    scales.forEach((L, j) => {
+      const yj = y0 - j * step;
+      g.fillStyle = bg; g.globalAlpha = 0.85;
+      g.fillRect(x0 - 10 * k, yj - 24 * k, w + 20 * k, j ? 68 * k : bh0); g.globalAlpha = 1;
+      g.fillStyle = ink; g.textBaseline = 'alphabetic';
+      g.font = '600 ' + (13 * k) + 'px ' + font;
+      g.fillText(fieldTitle(L.field), x0, yj - 6 * k);
+      const n = RS.levels > 1 ? RS.levels : 256;
+      for (let i = 0; i < n; i++) {
+        g.fillStyle = css(mapColour(RS.levels > 1 ? (i + 0.5) / n : i / (n - 1), L.cmap));
+        g.fillRect(x0 + (w * i) / n, yj, Math.ceil(w / n) + 1, 14 * k);
+      }
+      const r = rangeOf(L.field);
+      g.fillStyle = ink; g.font = (11 * k) + 'px ' + font;
+      [0, 0.25, 0.5, 0.75, 1].forEach((t) => {
+        const txt = num(r[0] + t * (r[1] - r[0]));
+        g.textAlign = t === 0 ? 'left' : (t === 1 ? 'right' : 'center');
+        g.fillText(txt, x0 + t * w, yj + 30 * k);
+      });
+      g.textAlign = 'left';
     });
-    g.textAlign = 'left';
-    if (!big) { g.fillText(timeText(RS.time), x0, y0 + 48 * k); return c; }
+    if (!big) { if (showTime) g.fillText(timeText(RS.time), x0, y0 + 48 * k); return c; }
     // the solution time, large, in a fixed-width face (the digits do not shift from frame to frame); a title above it
     const lines = (RS.label.title ? [[RS.label.title, '600 ' + (20 * k) + 'px ' + font]] : []).concat([[timeText(RS.time), '600 ' + (24 * k) + 'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace']]);
     let bw = 0;
@@ -986,7 +1184,7 @@ export function init(ctx) {
     const lh = 32 * k, pad = 10 * k, bh = lines.length * lh + pad;
     const pos = RS.label.pos;
     const bx = pos.endsWith('left') ? 16 * k : c.width - bw - 2 * pad - 16 * k;
-    const by = pos.startsWith('top') ? 16 * k : (pos.endsWith('right') ? y0 - 34 * k - bh : c.height - bh - 16 * k);
+    const by = pos.startsWith('top') ? 16 * k : (pos.endsWith('right') ? yTop - 34 * k - bh : c.height - bh - 16 * k);
     g.fillStyle = bg; g.globalAlpha = 0.85; g.fillRect(bx, by, bw + 2 * pad, bh); g.globalAlpha = 1;
     g.fillStyle = ink; g.textBaseline = 'middle';
     lines.forEach(([text, f], i) => { g.font = f; g.fillText(text, bx + pad, by + pad / 2 + (i + 0.5) * lh); });
@@ -1071,7 +1269,7 @@ export function init(ctx) {
   renderer.domElement.addEventListener('pointerup', (ev) => {
     if (S.mode !== 'results' || !down || ev.button !== 0) return;
     const moved = Math.abs(ev.clientX - down[0]) + Math.abs(ev.clientY - down[1]); down = null;
-    if (moved > 4) return;
+    if (moved > 4 || ctx.PIVOT.took === ev) return;
     const r = renderer.domElement.getBoundingClientRect();
     mouse.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
     raycaster.setFromCamera(mouse, camera);
@@ -1115,8 +1313,51 @@ export function init(ctx) {
       for (const L of RS.savedLayers || []) clearObjects(L);
       RS.layers = []; RS.selected = null; RS.info = null; RS.time = null; RS.ranges = {}; RS.report = null; RS.loadedCase = null;
       RS.source = 'saved'; RS.scenes = []; RS.savedLayers = null; RS.savedLook = null; RS.sceneLoaded = null; RS.lastMovie = null; RS.rec.note = '';
+      turboPanel.caseChanged();
+      aeroPanel.caseChanged();
+      propPanel.caseChanged(); RS.video = null;
       groups.resOutline.clear(); legend.hidden = true; timeLabelBox.hidden = true;
-      if (S.mode === 'results') refresh(null);
+      if (S.mode === 'results') { render(); refresh(null); }
+    },
+    // the assistant's viewer action "layers": what the view shows, as the layer panels would set it. spec: {replace,
+    // layers: [{kind: patches|slice|iso|streamlines|vectors, field, patches, axis, pos (0-1) or at (a coordinate),
+    // normal, origin, meshLines (slice), of, value, seed: patch name | 'tipgap', count, opacity, range: [lo, hi], cmap (its own)}], cmap, levels};
+    // resolves when they are read
+    async layers(spec) {
+      if (!RS.info || !RS.time) throw new Error('no saved results shown yet: open the Results tab of a solved case first');
+      if (spec.replace !== false) for (const L of [...RS.layers]) removeLayer(L);
+      if (spec.cmap) RS.cmap = spec.cmap;
+      if (spec.levels !== undefined) RS.levels = +spec.levels || 0;
+      if (spec.cmap || spec.levels !== undefined) colourTexture();
+      const made = [];
+      for (const q of spec.layers || []) {
+        const kind = q.kind || 'patches';
+        const extra = { field: q.field || defaultField(), opacity: q.opacity !== undefined ? +q.opacity : 1 };
+        if (q.cmap) extra.cmap = String(q.cmap);       // its own colour map ('plasma', 'magma_r'), else the common one
+        if (kind === 'patches') extra.patches = q.patches || RS.info.patches.map((p) => p.name).filter((n) => !/periodic|cyclic|inlet|outlet/i.test(n));
+        if (kind === 'slice' || kind === 'vectors') {
+          Object.assign(extra, { axis: q.axis || (q.normal ? 'custom' : 'z'), pos: q.pos !== undefined ? +q.pos : 0.5, normal: q.normal || [0, 0, 1] });
+          const i = { x: 0, y: 1, z: 2 }[extra.axis], b = bounds();
+          if (q.at !== undefined && i !== undefined && b[1][i] > b[0][i]) extra.pos = Math.min(1, Math.max(0, (+q.at - b[0][i]) / (b[1][i] - b[0][i])));
+          if (kind === 'slice' && q.meshLines) extra.meshLines = true;
+          if (kind === 'vectors') Object.assign(extra, { count: q.count || 1500, scale: q.scale || 1 });
+        }
+        if (kind === 'iso') Object.assign(extra, { of: q.of || extra.field, value: +q.value });
+        if (kind === 'streamlines') {
+          const b = bounds();
+          Object.assign(extra, { seedPatch: q.seed === 'tipgap' ? '@tipgap' : (q.seed || ''), from: q.from || b[0], to: q.to || b[1], count: q.count || 80 });
+          if (q.seed === 'tipgap') Object.assign(extra, { field: 'tipStart', name: 'Tip leakage paths' });
+        }
+        const L = newLayer(kind, extra);
+        if (Array.isArray(q.range) && q.range.length === 2) RS.ranges[L.field] = { mode: 'fixed', min: +q.range[0], max: +q.range[1] };
+        made.push(L);
+      }
+      renderLayers();
+      await Promise.all(made.map((L) => loadLayer(L)));
+      applyColours(); renderLayers(); renderScale();
+      const bad = made.filter((L) => L.error).map((L) => L.name + ': ' + L.error);
+      if (bad.length) throw new Error(bad.join('; '));
+      return made.map((L) => ({ name: L.name, field: L.field, parts: L.parts.length }));
     },
     // (for the browser self-tests)
     scenes: () => RS.scenes, source: () => RS.source, setSource, timeText: (t) => timeText(t), label: () => RS.label,

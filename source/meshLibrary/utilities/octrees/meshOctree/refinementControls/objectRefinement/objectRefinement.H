@@ -37,6 +37,7 @@ SourceFiles
 #define objectRefinement_H
 
 #include "word.H"
+#include "point.H"
 #include "scalar.H"
 #include "dictionary.H"
 
@@ -130,6 +131,14 @@ public:
 
         //- check if a boundBox intersects or is inside the object
         virtual bool intersectsObject(const boundBox&) const = 0;
+
+        //- a box that holds every point p for which a small box centred at p
+        //- may intersect the object; false if the object has none to give
+        //- (it is asked about every box then)
+        virtual bool centreBounds(point& /*lo*/, point& /*hi*/) const
+        {
+            return false;
+        }
 
       // Access
 

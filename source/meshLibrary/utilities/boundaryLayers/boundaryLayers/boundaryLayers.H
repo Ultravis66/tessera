@@ -79,6 +79,11 @@ class boundaryLayers
         //- (inlet/outlet, neutral plane) slides along that plane instead of
         //- collapsing to zero height
         bool slideAtTerminationPlanes_;
+
+        //- The points of the walls stay where they are (cut cells): all layered patches that share an edge are then
+        //- layered as one, with a mitre in the corner between two of them. Layered apart, such an edge gets cells of its
+        //- own (findPatchesToBeTreatedTogether), which open only as their points slide along the two walls.
+        bool wallPointsStay_ = false;
         mutable boolList zeroDistPoints_;
         mutable boolList rampSeedPoints_; //- finite ramp seeds: not collapsed, seeds ring prop, excluded from blblJunctionPoints_
         mutable scalarField layerScale_;
@@ -529,6 +534,18 @@ public:
         const scalarField& layerScale() const
         {
             return layerScale_;
+        }
+
+        //- Is the scale of a boundary point below 1 only for a sharp edge
+        //- between two patches with layers, at it or a few points away?
+        bool scaledForSharpEdge(const label bpI) const
+        {
+            const label ramp =
+                bpI < label(blRampRing_.size()) && blRampRing_[bpI] > 0
+              ? blRampSeedReason_[bpI] : 0;
+            return
+                (ramp > 0 ? ramp : bpI < label(blSuppressReason_.size())
+              ? blSuppressReason_[bpI] : 0) == 6;
         }
 
         //- Return virtual topology face ring assignments

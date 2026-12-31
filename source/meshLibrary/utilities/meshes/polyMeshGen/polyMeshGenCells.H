@@ -130,6 +130,9 @@ public:
         void clearAddressingData() const;
 
     // Subsets
+        //- whether there are any, of points, faces or cells
+        bool hasSubsets() const { return pointSubsets_.size() || faceSubsets_.size() || cellSubsets_.size(); }
+
         label addCellSubset(const word&);
         void removeCellSubset(const label);
         word cellSubsetName(const label) const;

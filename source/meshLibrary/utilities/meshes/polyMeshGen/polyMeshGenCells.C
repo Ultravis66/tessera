@@ -52,7 +52,7 @@ void polyMeshGenCells::calculateOwnersAndNeighbours() const
 
     //- allocate owners
     ownerPtr_ =
-        new labelIOList
+        new asciiParallelLabelIOList
         (
             IOobject
             (
@@ -67,7 +67,7 @@ void polyMeshGenCells::calculateOwnersAndNeighbours() const
 
     //- allocate neighbours
     neighbourPtr_ =
-        new labelIOList
+        new asciiParallelLabelIOList
         (
             IOobject
             (
@@ -84,27 +84,30 @@ void polyMeshGenCells::calculateOwnersAndNeighbours() const
     nIntFaces_ = 0;
 
     # ifdef USE_OMP
-    const label nThreads = omp_get_max_threads();
-    const label chunkSize = faces_.size() / nThreads + 1;
+    // Every sender can allocate one queue per receiving worker.
+    // Limit the quadratic queue table on small meshes.
+    const label limit = Foam::min(label(omp_get_max_threads()), label(1+(cells_.size()-1)/4096));
     # else
-    const label nThreads = 1;
-    const label chunkSize = faces_.size();
+    const label limit = 1;
     # endif
 
     label nInternalFaces(0);
 
-    List<List<LongList<labelPair> > > dataForOtherThreads(nThreads);
+    List<List<LongList<labelPair> > > dataForOtherThreads(limit);
 
     # ifdef USE_OMP
-    # pragma omp parallel num_threads(nThreads) reduction(+ : nInternalFaces)
+    # pragma omp parallel num_threads(limit) reduction(+ : nInternalFaces)
     # endif
     {
         # ifdef USE_OMP
         const label threadI = omp_get_thread_num();
+        const label nThreads = omp_get_num_threads();
         # else
-        const label threadI(0);
+        const label threadI(0), nThreads(1);
         # endif
 
+        // The runtime can supply a smaller team than requested.
+        const label chunkSize = faces_.size() / nThreads + 1;
         const label startingFace = threadI * chunkSize;
         const label endFace =
             Foam::min(startingFace + chunkSize, faces_.size());
@@ -164,11 +167,9 @@ void polyMeshGenCells::calculateOwnersAndNeighbours() const
             }
         }
 
-        # ifdef USE_OMP
-        # pragma omp barrier
-
-        # pragma omp critical
-        # endif
+        // The work-sharing loop above ends with a barrier. Each
+        // receiver now reads its own column of queues, in sender order,
+        // and writes only its own non-overlapping range of faces.
         for(label i=0;i<nThreads;++i)
         {
             const LongList<labelPair>& data =

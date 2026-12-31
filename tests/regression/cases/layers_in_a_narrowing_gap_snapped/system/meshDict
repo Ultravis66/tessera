@@ -1,0 +1,20 @@
+FoamFile { version 2.0; format ascii; class dictionary; object meshDict; }
+
+surfaceFile "constant/geom.stl";
+maxCellSize 0.06;
+featureAngle 30;
+cutCell { enabled no; }
+boundaryLayers
+{
+    boundaryLayerArchitecture constraintPlanner;
+    patchBoundaryLayers
+    {
+        "(floor|blade)" { nLayers 10; thicknessRatio 1.25; maxFirstLayerThickness 0.001; }
+    }
+}
+renameBoundary
+{
+    defaultName ends;
+    defaultType patch;
+    newPatchNames { floor { newName floor; type wall; } blade { newName blade; type wall; } sides { newName sides; type symmetryPlane; } }
+}

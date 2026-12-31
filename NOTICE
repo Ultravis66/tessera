@@ -77,18 +77,17 @@ Other parts:
     source. speedline_100pct.csv: its 100 % speed line as read by the validation case.
     tp1337_table5a.csv: values typed from Table V(a) of Reid and Moore, NASA TP-1337 (1978);
     terms not stated by the source. Rotor37_cfmesh_gap.stl.xz: the owner's surface of NASA
-    Rotor 37; where it was made and under what terms are not yet recorded (placeholder lines in
-    SOURCES.txt there). Sources, URLs and checksums in SOURCES.txt there.
+    Rotor 37, built with Python scripts from curves of points downloaded from GrabCAD (not included).
+    Sources, URLs and checksums in SOURCES.txt there.
 
   tests/regression/cases/rotor37_coarse/constant/triSurface/Rotor37_cfmesh.stl
-    The owner's surface of NASA Rotor 37 without the tip gap; where it was made and under what
-    terms are not yet recorded (placeholder lines in SOURCES.txt in the case folder).
+    The owner's surface of NASA Rotor 37 without the tip gap, built the same way (SOURCES.txt in the
+    case folder).
 
   tests/validation/data/propeller_surface.npz (also the propeller surfaces of the regression
   cases propeller_cut_cells and propeller_offset_layers)
-    A four-bladed propeller "from a public CAD library" (tests/validation/cases/propeller.py);
-    the library, the model's author and its terms are not yet recorded (placeholder lines in
-    propeller_surface.SOURCES.txt there).
+    A four-bladed propeller from the GrabCAD Community Library, made ready for CFD by the owner. The
+    model's title and author were not recorded (propeller_surface.SOURCES.txt there).
 
   tests/validation/data/lid_cavity
     Unchanged copies of Ghia, Ghia and Shin's tables (1982) as reproduced in two GitHub gists (no

@@ -63,6 +63,10 @@ class decomposeFaces
         //- copy constructor
         decomposeFaces(const decomposeFaces&);
 
+        //- decomposeMeshFaces as written first, one face after another (a
+        //- parallel run, or faces in more than one patch)
+        void decomposeMeshFacesSerial(const boolList& decomposeFace);
+
 public:
 
     // Constructors

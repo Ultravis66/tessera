@@ -41,6 +41,7 @@ FILE_PATHS = {
     'meshOctreeAddressing.C': '/',
     'meshOctreeAutomaticRefinement.C': '/',
     'checkMeshDict.C': '/renameBoundary',
+    'cutSurfaceData.H': '/renameBoundary',
     'renameBoundaryPatches.C': '/renameBoundary/newPatchNames/<name>',
 }
 # Not meshDict settings: polyMesh boundary files, run state

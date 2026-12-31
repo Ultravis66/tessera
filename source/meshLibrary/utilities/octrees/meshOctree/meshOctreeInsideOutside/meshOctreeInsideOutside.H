@@ -35,6 +35,7 @@ SourceFiles
 #define meshOctreeInsideOutside_H
 
 #include "meshOctreeModifier.H"
+#include "dictionary.H"
 #include <map>
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -52,6 +53,9 @@ class meshOctreeInsideOutside
 
         //- meshOctreeAddressing
         meshOctreeModifier octreeModifier_;
+
+        //- the settings, for the types of the patches (nullptr: not known)
+        const dictionary* meshDictPtr_;
 
         //- group for a given leaf
         labelLongList cubeGroup_;
@@ -91,14 +95,27 @@ class meshOctreeInsideOutside
         //- mark INSIDE octree boxes
         void markInsideCubes();
 
+        //- take the INSIDE mark off what lies inside a closed body
+        void leaveOutClosedBodies();
+
+        //- give the INSIDE mark to boxes in the flow that no way of boxes
+        //- clear of the surface leads to
+        void takeInCutOffBoxes();
+
     public:
 
     // Constructor
 
         //- Construct from octree
+        //  cutOffBoxes: boxes in the flow that only boxes at the surface
+        //  join to the rest of it are part of the domain as well (for a mesh
+        //  that has cells in the boxes at the surface too)
+        //  meshDictPtr: the settings, which may give the types of the patches
         meshOctreeInsideOutside
         (
-            meshOctree& octree
+            meshOctree& octree,
+            const bool cutOffBoxes = false,
+            const dictionary* meshDictPtr = nullptr
         );
 
     // Destructor

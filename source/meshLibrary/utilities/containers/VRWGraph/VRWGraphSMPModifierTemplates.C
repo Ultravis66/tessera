@@ -24,7 +24,7 @@ License
 \*---------------------------------------------------------------------------*/
 
 #include "VRWGraphSMPModifier.H"
-#include "labelPair.H"
+#include "parallelLists.H"
 
 # ifdef USE_OMP
 #include <omp.h>
@@ -107,177 +107,131 @@ void VRWGraphSMPModifier::setSizeAndRowSize(const ListType& s)
     }
 }
 
-template<class GraphType>
-void VRWGraphSMPModifier::reverseAddressing(const GraphType& origGraph)
+template<class SizeOf, class At>
+void VRWGraphSMPModifier::reverseRows
+(
+    const label nRows,
+    const SizeOf& sizeOf,
+    const At& at
+)
 {
     graph_.setSize(0);
-    labelLongList nAppearances;
+    const int nThreads = listThreads(nRows);
 
+    label nLists(0);
     # ifdef USE_OMP
-    label nThreads = omp_get_max_threads();
-    if( origGraph.size() < 1000 )
-        nThreads = 1;
-    # else
-    const label nThreads(1);
+    # pragma omp parallel for num_threads(nThreads) schedule(static) \
+        reduction(max : nLists)
     # endif
-
-    label minRow(INT_MAX), maxRow(-1);
-    List<List<LongList<labelPair> > > dataForOtherThreads(nThreads);
-
-    # ifdef USE_OMP
-    # pragma omp parallel num_threads(nThreads)
-    # endif
+    for(label rowI=0;rowI<nRows;++rowI)
     {
-        # ifdef USE_OMP
-        const label threadI = omp_get_thread_num();
-        # else
-        const label threadI(0);
-        # endif
+        const label n = sizeOf(rowI);
+        for(label j=0;j<n;++j)
+            nLists = Foam::max(nLists, at(rowI, j) + 1);
+    }
 
-        List<LongList<labelPair> >& dot = dataForOtherThreads[threadI];
-        dot.setSize(nThreads);
-
-        //- find min and max entry in the graph
-        //- they are used for assigning ranges of values local for each process
-        label localMinRow(INT_MAX), localMaxRow(-1);
-        # ifdef USE_OMP
-        # pragma omp for schedule(static)
-        # endif
-        forAll(origGraph, rowI)
+    //- the lengths of the lists: counted by all threads in one list. (Every
+    //- thread used to pass what it met to the thread that owned it, through
+    //- a list for each two threads: a thousand pieces of 256 kB taken from
+    //- the system and given back each time, on 32 threads.)
+    rawList<label> number;
+    fillList(number, nLists, label(0));
+    if( nThreads < 2 )
+    {
+        for(label rowI=0;rowI<nRows;++rowI)
         {
-            forAll(origGraph[rowI], i)
+            const label n = sizeOf(rowI);
+            for(label j=0;j<n;++j)
+                ++number[at(rowI, j)];
+        }
+        setSizeAndRowSize(number);
+        fillList(number, nLists, label(0));
+        for(label rowI=0;rowI<nRows;++rowI)
+        {
+            const label n = sizeOf(rowI);
+            for(label j=0;j<n;++j)
             {
-                const label entryI = origGraph[rowI][i];
-                localMaxRow = Foam::max(localMaxRow, entryI);
-                localMinRow = Foam::min(localMinRow, entryI);
+                const label e = at(rowI, j);
+                graph_(e, number[e]++) = rowI;
+            }
+        }
+        return;
+    }
+
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(nThreads) schedule(static)
+    for(label rowI=0;rowI<nRows;++rowI)
+    {
+        const label n = sizeOf(rowI);
+        for(label j=0;j<n;++j)
+        {
+            label& c = number[at(rowI, j)];
+            # pragma omp atomic
+            ++c;
+        }
+    }
+
+    setSizeAndRowSize(number);
+
+    # pragma omp parallel num_threads(nThreads)
+    {
+        # pragma omp for schedule(static)
+        for(label e=0;e<nLists;++e)
+            number[e] = 0;
+
+        # pragma omp for schedule(static)
+        for(label rowI=0;rowI<nRows;++rowI)
+        {
+            const label n = sizeOf(rowI);
+            for(label j=0;j<n;++j)
+            {
+                const label e = at(rowI, j);
+                label& c = number[e];
+                label place;
+                # pragma omp atomic capture
+                place = c++;
+                graph_(e, place) = rowI;
             }
         }
 
-        ++localMaxRow;
-
-        # ifdef USE_OMP
-        # pragma omp critical
-        # endif
+        //- each list in order, as one thread would have made it
+        std::vector<label> many;
+        # pragma omp for schedule(dynamic, 4096)
+        for(label e=0;e<nLists;++e)
         {
-            minRow = Foam::min(minRow, localMinRow);
-            maxRow = Foam::max(maxRow, localMaxRow);
-
-            nAppearances.setSize(maxRow);
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-
-        //- initialise appearances
-        # pragma omp for schedule(static)
-        # endif
-        for(label i=0;i<maxRow;++i)
-            nAppearances[i] = 0;
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # endif
-
-        const label range = (maxRow - minRow) / nThreads + 1;
-        const label localMin = minRow + threadI * range;
-        const label localMax = Foam::min(localMin + range, maxRow);
-
-        //- find the number of appearances of each element in the original graph
-        # ifdef USE_OMP
-        # pragma omp for schedule(static)
-        # endif
-        forAll(origGraph, rowI)
-        {
-            forAll(origGraph[rowI], j)
+            const label n = graph_.sizeOfRow(e);
+            if( n > 32 )
             {
-                const label entryI = origGraph[rowI][j];
-
-                const label threadNo = (entryI - minRow) / range;
-
-                if( threadNo == threadI )
-                {
-                    ++nAppearances[entryI];
-                }
-                else
-                {
-                    dot[threadNo].append(labelPair(entryI, rowI));
-                }
+                many.resize(n);
+                for(label j=0;j<n;++j)
+                    many[j] = graph_(e, j);
+                std::sort(many.begin(), many.end());
+                for(label j=0;j<n;++j)
+                    graph_(e, j) = many[j];
+                continue;
             }
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # endif
-
-        //- count the appearances which are not local to the processor
-        for(label i=0;i<nThreads;++i)
-        {
-            const LongList<labelPair>& data =
-                dataForOtherThreads[i][threadI];
-
-            forAll(data, j)
-                ++nAppearances[data[j].first()];
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-
-        //- allocate graph
-        # pragma omp master
-        # endif
-        setSizeAndRowSize(nAppearances);
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # endif
-
-        for(label i=localMin;i<localMax;++i)
-        {
-            nAppearances[i] = 0;
-        }
-
-        //- start filling reverse addressing graph
-        //- update data from processors with smaller labels
-        for(label i=0;i<threadI;++i)
-        {
-            const LongList<labelPair>& data =
-                dataForOtherThreads[i][threadI];
-
-            forAll(data, j)
+            for(label j=1;j<n;++j)
             {
-                const label entryI = data[j].first();
-                graph_(entryI, nAppearances[entryI]++) = data[j].second();
-            }
-        }
-
-        //- update data local to the processor
-        # ifdef USE_OMP
-        # pragma omp for schedule(static)
-        # endif
-        forAll(origGraph, rowI)
-        {
-            forAll(origGraph[rowI], j)
-            {
-                const label entryI = origGraph[rowI][j];
-
-                if( (entryI >= localMin) && (entryI < localMax) )
-                    graph_(entryI, nAppearances[entryI]++) = rowI;
-            }
-        }
-
-        //- update data from the processors with higher labels
-        for(label i=threadI+1;i<nThreads;++i)
-        {
-            const LongList<labelPair>& data =
-                dataForOtherThreads[i][threadI];
-
-            forAll(data, j)
-            {
-                const label entryI = data[j].first();
-                graph_(entryI, nAppearances[entryI]++) = data[j].second();
+                const label rowI = graph_(e, j);
+                label k = j;
+                for(;k>0 && graph_(e, k-1)>rowI;--k)
+                    graph_(e, k) = graph_(e, k-1);
+                graph_(e, k) = rowI;
             }
         }
     }
+    # endif
+}
+
+template<class GraphType>
+void VRWGraphSMPModifier::reverseAddressing(const GraphType& origGraph)
+{
+    reverseRows
+    (
+        origGraph.size(),
+        [&](const label i) { return label(origGraph[i].size()); },
+        [&](const label i, const label j) { return label(origGraph[i][j]); }
+    );
 }
 
 template<class ListType, class GraphType>
@@ -287,174 +241,15 @@ void VRWGraphSMPModifier::reverseAddressing
     const GraphType& origGraph
 )
 {
-    ListType nAppearances;
-
-    # ifdef USE_OMP
-    label nThreads = omp_get_max_threads();
-    if( origGraph.size() < 1000 )
-        nThreads = 1;
-    # else
-    const label nThreads(1);
-    # endif
-
-    label minRow(INT_MAX), maxRow(-1);
-    List<List<LongList<labelPair> > > dataForOtherThreads(nThreads);
-
-    # ifdef USE_OMP
-    # pragma omp parallel num_threads(nThreads)
-    # endif
-    {
-        # ifdef USE_OMP
-        const label threadI = omp_get_thread_num();
-        # else
-        const label threadI(0);
-        # endif
-
-        List<LongList<labelPair> >& dot = dataForOtherThreads[threadI];
-        dot.setSize(nThreads);
-
-        //- find min and max entry in the graph
-        //- they are used for assigning ranges of values local for each process
-        label localMinRow(INT_MAX), localMaxRow(-1);
-        # ifdef USE_OMP
-        # pragma omp for schedule(static)
-        # endif
-        forAll(origGraph, rowI)
+    reverseRows
+    (
+        origGraph.size(),
+        [&](const label i) { return label(origGraph[i].size()); },
+        [&](const label i, const label j)
         {
-            forAll(origGraph[rowI], i)
-            {
-                const label entryI = mapper[origGraph[rowI][i]];
-                localMaxRow = Foam::max(localMaxRow, entryI);
-                localMinRow = Foam::min(localMinRow, entryI);
-            }
+            return label(mapper[origGraph[i][j]]);
         }
-
-        ++localMaxRow;
-
-        # ifdef USE_OMP
-        # pragma omp critical
-        # endif
-        {
-            minRow = Foam::min(minRow, localMinRow);
-            maxRow = Foam::max(maxRow, localMaxRow);
-            nAppearances.setSize(maxRow);
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-
-        //- initialise appearances
-        # pragma omp for schedule(static)
-        # endif
-        for(label i=0;i<maxRow;++i)
-            nAppearances[i] = 0;
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # endif
-
-        const label range = (maxRow - minRow) / nThreads + 1;
-        const label localMin = minRow + threadI * range;
-        const label localMax = Foam::min(localMin + range, maxRow);
-
-        //- find the number of appearances of each element in the original graph
-        # ifdef USE_OMP
-        # pragma omp for schedule(static)
-        # endif
-        forAll(origGraph, rowI)
-        {
-            forAll(origGraph[rowI], i)
-            {
-                const label entryI = mapper[origGraph[rowI][i]];
-
-                const label threadNo = (entryI - minRow) / range;
-
-                if( threadNo == threadI )
-                {
-                    ++nAppearances[entryI];
-                }
-                else
-                {
-                    dot[threadNo].append(labelPair(entryI, rowI));
-                }
-            }
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # endif
-
-        //- count the appearances which are not local to the processor
-        for(label i=0;i<nThreads;++i)
-        {
-            const LongList<labelPair>& data =
-                dataForOtherThreads[i][threadI];
-
-            forAll(data, j)
-                ++nAppearances[data[j].first()];
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-
-        //- allocate graph
-        # pragma omp master
-        # endif
-        {
-            setSizeAndRowSize(nAppearances);
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # endif
-
-        for(label i=localMin;i<localMax;++i)
-        {
-            nAppearances[i] = 0;
-        }
-
-        //- start filling reverse addressing graph
-        //- update data from processors with smaller labels
-        for(label i=0;i<threadI;++i)
-        {
-            const LongList<labelPair>& data =
-                dataForOtherThreads[i][threadI];
-
-            forAll(data, j)
-            {
-                const label entryI = data[j].first();
-                graph_(entryI, nAppearances[entryI]++) = data[j].second();
-            }
-        }
-
-        //- update data local to the processor
-        # ifdef USE_OMP
-        # pragma omp for schedule(static)
-        # endif
-        forAll(origGraph, rowI)
-        {
-            forAll(origGraph[rowI], j)
-            {
-                const label entryI = mapper[origGraph[rowI][j]];
-
-                if( (entryI >= localMin) && (entryI < localMax) )
-                    graph_(entryI, nAppearances[entryI]++) = rowI;
-            }
-        }
-
-        //- update data from the processors with higher labels
-        for(label i=threadI+1;i<nThreads;++i)
-        {
-            const LongList<labelPair>& data =
-                dataForOtherThreads[i][threadI];
-
-            forAll(data, j)
-            {
-                const label entryI = data[j].first();
-                graph_(entryI, nAppearances[entryI]++) = data[j].second();
-            }
-        }
-    }
+    );
 }
 
 template<class ListType>
@@ -464,171 +259,15 @@ void VRWGraphSMPModifier::reverseAddressing
     const VRWGraph& origGraph
 )
 {
-    ListType nAppearances;
-
-    # ifdef USE_OMP
-    label nThreads = omp_get_max_threads();
-    if( origGraph.size() < 1000 )
-        nThreads = 1;
-    # else
-    const label nThreads(1);
-    # endif
-
-    label minRow(INT_MAX), maxRow(-1);
-    List<List<LongList<labelPair> > > dataForOtherThreads(nThreads);
-
-    # ifdef USE_OMP
-    # pragma omp parallel num_threads(nThreads)
-    # endif
-    {
-        # ifdef USE_OMP
-        const label threadI = omp_get_thread_num();
-        # else
-        const label threadI(0);
-        # endif
-
-        List<LongList<labelPair> >& dot = dataForOtherThreads[threadI];
-        dot.setSize(nThreads);
-
-        //- find min and max entry in the graph
-        //- they are used for assigning ranges of values local for each process
-        label localMinRow(INT_MAX), localMaxRow(-1);
-        # ifdef USE_OMP
-        # pragma omp for schedule(static)
-        # endif
-        forAll(origGraph, rowI)
+    reverseRows
+    (
+        origGraph.size(),
+        [&](const label i) { return origGraph.sizeOfRow(i); },
+        [&](const label i, const label j)
         {
-            forAllRow(origGraph, rowI, i)
-            {
-                const label entryI = mapper[origGraph(rowI, i)];
-                localMaxRow = Foam::max(localMaxRow, entryI);
-                localMinRow = Foam::min(localMinRow, entryI);
-            }
+            return label(mapper[origGraph(i, j)]);
         }
-
-        ++localMaxRow;
-
-        # ifdef USE_OMP
-        # pragma omp critical
-        # endif
-        {
-            minRow = Foam::min(minRow, localMinRow);
-            maxRow = Foam::max(maxRow, localMaxRow);
-            nAppearances.setSize(maxRow);
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-
-        //- initialise appearances
-        # pragma omp for schedule(static)
-        # endif
-        for(label i=0;i<maxRow;++i)
-            nAppearances[i] = 0;
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # endif
-
-        const label range = (maxRow - minRow) / nThreads + 1;
-        const label localMin = minRow + threadI * range;
-        const label localMax = Foam::min(localMin + range, maxRow);
-
-        //- find the number of appearances of each element in the original graph
-        # ifdef USE_OMP
-        # pragma omp for schedule(static)
-        # endif
-        forAll(origGraph, rowI)
-        {
-            forAllRow(origGraph, rowI, i)
-            {
-                const label entryI = mapper[origGraph(rowI, i)];
-
-                const label threadNo = (entryI - minRow) / range;
-
-                if( threadNo == threadI )
-                {
-                    ++nAppearances[entryI];
-                }
-                else
-                {
-                    dot[threadNo].append(labelPair(entryI, rowI));
-                }
-            }
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # endif
-
-        //- count the appearances which are not local to the processor
-        for(label i=0;i<nThreads;++i)
-        {
-            const LongList<labelPair>& data =
-                dataForOtherThreads[i][threadI];
-
-            forAll(data, j)
-                ++nAppearances[data[j].first()];
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-
-        //- allocate graph
-        # pragma omp master
-        # endif
-        {
-            setSizeAndRowSize(nAppearances);
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # endif
-        for(label i=localMin;i<localMax;++i)
-            nAppearances[i] = 0;
-
-        //- start filling reverse addressing graph
-        //- update data from processors with smaller labels
-        for(label i=0;i<threadI;++i)
-        {
-            const LongList<labelPair>& data =
-                dataForOtherThreads[i][threadI];
-
-            forAll(data, j)
-            {
-                const label entryI = data[j].first();
-                graph_(entryI, nAppearances[entryI]++) = data[j].second();
-            }
-        }
-
-        //- update data local to the processor
-        # ifdef USE_OMP
-        # pragma omp for schedule(static)
-        # endif
-        forAll(origGraph, rowI)
-        {
-            forAllRow(origGraph, rowI, j)
-            {
-                const label entryI = mapper[origGraph(rowI, j)];
-
-                if( (entryI >= localMin) && (entryI < localMax) )
-                    graph_(entryI, nAppearances[entryI]++) = rowI;
-            }
-        }
-
-        //- update data from the processors with higher labels
-        for(label i=threadI+1;i<nThreads;++i)
-        {
-            const LongList<labelPair>& data =
-                dataForOtherThreads[i][threadI];
-
-            forAll(data, j)
-            {
-                const label entryI = data[j].first();
-                graph_(entryI, nAppearances[entryI]++) = data[j].second();
-            }
-        }
-    }
+    );
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

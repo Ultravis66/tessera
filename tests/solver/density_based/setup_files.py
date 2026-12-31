@@ -180,11 +180,12 @@ def stepping(case, m, f_old, lib, tag, rot):
     check(all(re.search(r'\b%s\s+%s(\.0)?;' % kv, pim) for kv in (('cflMin', 2), ('cflStart', 30), ('cflMax', 50), ('maxCo', 2))),
           '%s implicit: cflStart 30, cflMin 2, cflMax 50, maxCo 2 as given' % tag)
     check('cflTarget' not in pim, '%s implicit: no cflTarget written (the solver no longer has one)' % tag)
-    for k, v, where in (('numerics.cflMin', 40, 'numerics.cflStart'), ('numerics.cflMax', 25, 'numerics.cflMax'),
-                        ('numerics.cflMin', 0, 'numerics.cflMin')):
+    # numbers in the wrong order are a warning: the solver puts them in order itself (setRDeltaT.C); 0 is an error
+    for k, v, where, level in (('numerics.cflMin', 40, 'numerics.cflStart', 'warning'), ('numerics.cflMax', 25, 'numerics.cflMax', 'warning'),
+                               ('numerics.cflMin', 0, 'numerics.cflMin', 'error')):
         bad = S.set_value(case, mm, k, v)
-        errs = [p for p in S.problems(case, bad) if p['level'] == 'error']
-        check(any(p['where'] == where for p in errs), '%s implicit: %s %g is an error at %s' % (tag, k, v, where))
+        said = [p for p in S.problems(case, bad) if p['level'] == level]
+        check(any(p['where'] == where for p in said), '%s implicit: %s %g gives "%s" at %s' % (tag, k, v, level, where))
     # the largest change in one iteration: written as given; above 0.99 is refused
     pim = re.search(r'PIMPLE\s*\{([^}]*)\}', files(case, S.set_value(case, mm, 'numerics.cflMaxUpdate', 0.1))['fvSolution']).group(1)
     check(re.search(r'\bmaxUpdate\s+0\.1;', pim) is not None, '%s implicit: maxUpdate 0.1 as given' % tag)

@@ -1,0 +1,10 @@
+FoamFile { version 2.0; format ascii; class dictionary; object meshDict; }
+// seed 5407 A_step 2 blocks, offset 0.001 cells
+surfaceFile "constant/geom.fms";
+maxCellSize 0.029999999999999999;
+rootBoxShift 0.65;
+boundaryCellSize 0.029999999999999999;
+localRefinement { floor { cellSize 0.029999999999999999; } blk0 { cellSize 0.029999999999999999; } blk1 { cellSize 0.029999999999999999; } }
+cutCell { enabled no; }
+boundaryLayers { boundaryLayerArchitecture legacyEnhanced; patchBoundaryLayers { floor { nLayers 8; thicknessRatio 1.3; maxFirstLayerThickness 0.000159914; targetLayerThickness 0.00572277; } blk0 { nLayers 8; thicknessRatio 1.3; maxFirstLayerThickness 0.000159914; targetLayerThickness 0.00572277; } blk1 { nLayers 2; thicknessRatio 1.1; maxFirstLayerThickness 0.000159914; targetLayerThickness 0.000503729; } } }
+renameBoundary { defaultType patch; newPatchNames { outer { newName outer; type patch; } floor { newName floor; type wall; } blk0 { newName blk0; type wall; } blk1 { newName blk1; type wall; } } }

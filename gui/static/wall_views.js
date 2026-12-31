@@ -102,6 +102,7 @@ export function createWallViews({ THREE, $, api, fmt, S, groups, debugGroup, sce
     close(); wanted = 'request'; buttonState(); const id = ++generation;
     const previousPlan = S.layerPlan;
     const note = $('#wallPreviewNote');
+    if (S.caseInfo && S.caseInfo.hasSurface === false) { close(); if ($('#wallPreviewNote')) $('#wallPreviewNote').textContent = 'This case has no input surface to show the layers on.'; return; }
     if (note) note.textContent = 'Reading input surface and pending settings…';
     try {
       const [input, plan] = await Promise.all([api('geometry', { case: S.case }),

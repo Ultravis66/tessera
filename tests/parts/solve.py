@@ -11,7 +11,10 @@ flows past the block, which starts at 300 K.
 
 Checked: the solver starts and finishes its steps; both couples stay covered (the log's coverage
 lines); the block's mean temperature rises; the heat through the block's wall goes into the solid
-(negative into the fluid) and is of the order h A dT for a plausible h (1 to 200 W/m2K)."""
+(negative into the fluid) and is of the order h A dT for a plausible h (1 to 200 W/m2K).
+
+Then 20 steps each with k-omega SST and k-epsilon: the walls get the condition of the add-on libjointWalls, which holds
+where the couples give a cell more wall than it has, and omega (epsilon) at the walls does not grow from step to step."""
 import argparse
 import os
 import re
@@ -86,6 +89,28 @@ def main():
         area = 2 * (0.4 * 0.4) + 4 * (0.4 * 0.4)                      # the block of the test: 0.4 m cube
         h = abs(q) / (area * 50.0)
         check(q < 0 and 1.0 < h < 200.0, 'heat goes from the fluid into the block: %.3g W (as a heat transfer coefficient %.3g W/m2K over 50 K)' % (q, h))
+    for model, field in (('kOmegaSST', 'omega'), ('kEpsilon', 'epsilon')):
+        turbulent(case, m, model, field, a.bashrc, dt)
+
+
+def turbulent(case, m, model, field, bashrc, dt, steps=20):
+    for path, value in [('physics.turbulence', model), ('run.endTime', steps * dt), ('run.writeInterval', steps * dt)]:
+        m = S.set_value(case, m, path, value)
+    S.save(case, m)
+    S.write(case, m)
+    wall = 'joint%sWallFunction' % field.capitalize()
+    text = (case / '0' / S.FLUID_REGION / field).read_text()
+    check(wall in text and field + 'WallFunction' not in text and 'libjointWalls.so' in (case / 'system' / 'controlDict').read_text(),
+          '%s: every wall has %s, and its library is named' % (model, wall))
+    R.start(case, m, bashrc, fresh=True)
+    t0 = time.time()
+    while R.running(case) and time.time() - t0 < 600:
+        time.sleep(1)
+    log = (case / R.LOG).read_text(errors='replace')
+    # (what is left of the residual shrinks by the same factor in every step when one cell runs away: its size is in the scale)
+    left = [float(x) for x in re.findall(r'Solving for %s, .*?Final residual = ([\d.eE+-]+)' % field, log)]
+    check(R.status(case)['state'] == 'FINISHED' and len(left) >= steps and min(left[steps // 2:]) > 1e-3 * min(left[:steps // 2]),
+          '%s: %d steps, no cell in which %s runs away (%s)' % (model, len(left), field, R.status(case)['text'][:60]))
 
 
 if __name__ == '__main__':

@@ -1,0 +1,124 @@
+# Narrow gaps found by the mesher, refined or sealed. See utilities/gapFill/narrowGaps.H and sealGaps.C
+"/ narrowGaps":
+  type: dict
+  tier: advanced
+  tab: Refinement
+  summary: Gaps between walls that are too narrow for the cells asked for. The mesher finds them itself, and refines or seals
+    them.
+  use: Works on its own. Change it to put more or fewer cells across small gaps, to seal gaps up to a width you give, or
+    to keep the gaps of some walls open.
+  pros: No need to look for the gaps or to name the walls. The search takes seconds, once per mesh.
+  cons: Adds cells where walls are close together, and closes the gaps that are still too narrow. The log and the Quality
+    tab say how many.
+  help: 'Before the grid is made, the distance from every wall to the wall facing it across the fluid is measured. Where
+    a gap is narrower than one cell (three on a snapped mesh; narrowerThan), the cells there are halved until two fit
+    (four on a snapped mesh; cellsAcross), if that does not add too many. A gap that is still too narrow is sealed: it is
+    filled in the mesher''s own copy of the surface, never in the geometry file. With cut cells, boundary layers that a gap
+    would squeeze to less than a quarter of what is asked are left out in it. Patches named in a gapFill entry are left
+    to that.
+
+    '
+"/narrowGaps narrowerThan":
+  label: Refine gaps narrower than
+  tier: advanced
+  tab: Refinement
+  units: cells
+  default: '1 (snapped: 3)'
+  range: {min: 0}
+  summary: Gaps narrower than this many cells get smaller ones; 0 switches that off.
+  use: Raise it to 2 or 3 with cut cells where the flow through wider gaps matters too.
+  typical: 1 for cut cells, 3 for snapped (the defaults).
+  cons: Every halving makes four times as many cells in each boundary layer. At 3 a car with cut cells went from 9.7 to
+    15.3 million cells, for gaps that gave no trouble.
+  help: Counted in the cells the wall asks for, before any refinement for the gap. At 0 no gap gets finer cells; those too
+    narrow are still sealed.
+"/narrowGaps cellsAcross":
+  label: Cells across narrow gaps
+  tier: advanced
+  tab: Refinement
+  units: cells
+  default: '2 (snapped: 4)'
+  range: {min: 0}
+  summary: Cells to fit across the gaps that are refined.
+  use: More for a gap whose flow matters.
+  typical: 2 for cut cells, 4 for snapped (the defaults).
+  help: The cells are halved until this many fit, by maxLevels levels at most and never below the smallest cell of the
+    quality loop (meshQuality/minRefinementCellSize). A value below narrowerThan counts as narrowerThan.
+"/narrowGaps maxLevels":
+  label: Most levels finer in gaps
+  tier: advanced
+  tab: Refinement
+  range: {min: 0}
+  summary: Most times the cells in a gap may be halved, from the size asked for on the wall.
+  use: Raise it if a gap is sealed that should stay open.
+  typical: '4'
+  help: 4 levels turn cells of 16 mm into cells of 1 mm.
+"/narrowGaps maxAddedCells":
+  label: Most cells added in gaps
+  tier: advanced
+  tab: Refinement
+  range: {min: 0}
+  summary: Limit on the cells the gaps may add, as a share of the cells along the walls.
+  use: Raise it if the log says that gaps kept their cells to stay under it.
+  typical: '0.5'
+  help: The added cells are counted before the grid is made, against ten rows of cells and the boundary layers along all
+    walls. If there are more, the smallest cell used in the gaps is doubled until they fit. The first million never
+    counts as too many.
+"/narrowGaps seal":
+  label: Seal narrow gaps
+  tier: advanced
+  tab: Refinement
+  type: bool
+  default: 'true'
+  summary: Fill the gaps that are still narrower than sealNarrowerThan cells. The geometry file is not changed.
+  use: Set it to true yourself if gaps that flow would go through may stay closed; the mesh is then no longer held back
+    for them. Set it to false to leave every gap as it is.
+  pros: Without it the mesh has wall missing in such a gap, or separate pockets of cells, and checkMesh may still pass.
+  cons: Nothing flows through a sealed gap, and its walls are not in the mesh.
+  help: 'On by default. Gaps that got enough finer cells stay open. If the mesher seals a short gap that is open to the flow at both ends, such
+    as a tip clearance or the slot of a flap, the result is REVIEW(sealed-gaps) until you use finer cells there or write
+    this setting. The Quality tab lists the sealed gaps with their width and place. Gaps of a part with open edges are
+    not sealed, as the side the flow is on is not known there.
+
+    '
+"/narrowGaps sealNarrowerThan":
+  label: Seal gaps narrower than
+  tier: advanced
+  tab: Refinement
+  type: scalar
+  units: cells
+  default: '1 (snapped: 3)'
+  range: {min: 0}
+  summary: Gaps narrower than this many cells are sealed, after the finer cells are given out.
+  use: Leave it. Lower it only to test whether the mesh follows a gap that is a little narrower.
+  typical: 1 for cut cells, 3 for snapped (the defaults).
+  cons: Lower values can leave wall out of the mesh without a failed check.
+  help: Measured on small test shapes. Cut cells follow a gap of 0.9 cells or wider every time; from 0.3 to 0.7 cells it depends on where the
+    grid falls. A snapped mesh follows a gap of 3 cells or wider; at 2.5 it depends on the grid, and 2 or narrower is
+    always lost.
+"/narrowGaps sealBelow":
+  label: Seal all gaps below
+  tier: advanced
+  tab: Refinement
+  type: scalar
+  units: m
+  default: 0
+  range: {min: 0}
+  summary: Also seal every gap narrower than this width, whatever the cells.
+  use: For clearances and joints of a CAD model that do not matter to the flow. Set it to the widest gap that may be closed, and no
+    more.
+  pros: Such gaps are closed even where the cells would fit into them.
+  cons: It also closes gaps that matter, if they are narrower than this. Name their walls in neverSeal.
+  typical: 0 (off).
+  help: Works like the gap closure size of a surface wrapper. It needs seal on.
+"/narrowGaps neverSeal":
+  label: Never seal gaps of
+  tier: advanced
+  tab: Refinement
+  type: wordList
+  default: "()"
+  summary: Patches whose gaps are never sealed (names or expressions).
+  use: For a gap that must stay open, such as a tip clearance. Give its walls cells small enough as well.
+  cons: If the cells do not fit into the gap, wall can be missing from the mesh there.
+  typical: Empty.
+  help: One of the two walls of a gap is enough. Example - neverSeal (blade_tip "flap.*");

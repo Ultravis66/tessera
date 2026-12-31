@@ -41,39 +41,78 @@ void cutCellMesher::cutCloseCells(const gridData& grid, cutMeshData& cutMesh, cu
 
 
     // ---- close every cell; split it into connected pieces
-    // piece = (cell, list of (face, reversed?) and cut loops)
+    // (a cell that is not cut is one piece; those of a cut cell, with what bounds them:)
     struct piece
     {
-        label cell;
         std::vector<std::pair<label, bool>> faces;  // original face, reversed for this cell
         std::vector<std::pair<label, bool>> faces2; // the same for the second parts of faces cut in two
         std::vector<poly> cuts;                      // cut faces, outward
-        scalar volume;
     };
-    std::vector<piece> pieces;
-    std::vector<std::vector<label>> pieceOfCellFace(nCells);   // per cell: piece id per cell-face slot
     // the piece of the second part of a face cut in two, on its owner's
     // and its neighbour's side
     std::map<label, label> sideOwn2, sideNei2;
+    sectionTimer sub_;
+    sub_.next("  close: grid cell volumes");
     const scalarField& cellVol = mesh_.addressingData().cellVolumes();
+    sub_.next("  close: cells");
 
-    for( label c = 0; c < nCells; ++c )
+    // Each cell is looked at on its own first, in parallel (only reads): is
+    // it cut, its faces as clipped, its open loops and which of them hang
+    // together. The pieces are numbered in the order of the cells and take
+    // their faces, in parallel again; the cut faces that are split (which
+    // adds points and numbers them) are split in the order of the cells, one
+    // after the other; and last the volumes of the pieces of cut cells, each
+    // summed in its own fixed order, in parallel.
+    // (pieceEnd: per cell the number of its pieces, then the piece after its last)
+    rawList<char> whole(nCells);            // not cut, in the fluid
+    rawList<label> pieceEnd(nCells);
+    std::vector<label> cutCells;
+    gatherInOrder<label>(nCells, cutCells, [&](const label c, std::vector<label>& mine)
     {
         const cell& cf = cells[c];
-        pieceOfCellFace[c].assign(cf.size(), -1);
-        std::vector<poly> polys;
-        std::vector<label> slotOf;          // polys index -> cell face slot (-1 cut)
-        bool anyClip = false;
+        bool anyClip = false, anyFace = false;
         forAll(cf, s)
         {
             const label fI = cf[s];
             if( clipped[fI].empty() ) { anyClip = true; continue; }
+            anyFace = true;
+            if( anyClip ) continue;
             if( label(clipped[fI].size()) != faces[fI].size() ) anyClip = true;
             else
             {
                 const face& f = faces[fI];
                 forAll(f, i) if( clipped[fI][i] != f[i] ) { anyClip = true; break; }
             }
+            if( !clipped2.empty() && clipped2.count(fI) ) anyClip = true;
+        }
+        whole[c] = anyFace && !anyClip;
+        pieceEnd[c] = whole[c];
+        if( anyFace && anyClip ) mine.push_back(c);
+    });
+    struct cellWork
+    {
+        std::vector<poly> polys;
+        std::vector<label> slotOf;          // polys index -> cell face slot (-1 cut)
+        std::vector<poly> loops;
+        std::vector<label> part;            // per poly, then per loop: which piece of the cell it belongs to
+        label nParts = 0;                   // (0: pinched)
+    };
+    const label nCutCells = cutCells.size();
+    std::vector<cellWork> work(nCutCells);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64)
+    # endif
+    for( label k = 0; k < nCutCells; ++k )
+    {
+        const label c = cutCells[k];
+        const cell& cf = cells[c];
+        cellWork& w = work[k];
+        std::vector<poly>& polys = w.polys;
+        std::vector<label>& slotOf = w.slotOf;
+        forAll(cf, s)
+        {
+            const label fI = cf[s];
+            if( clipped[fI].empty() ) continue;
             poly pf = clipped[fI];
             if( own[fI] != c ) std::reverse(pf.begin(), pf.end());
             polys.push_back(pf);
@@ -87,18 +126,9 @@ void cutCellMesher::cutCloseCells(const gridData& grid, cutMeshData& cutMesh, cu
                     if( own[fI] != c ) std::reverse(pf2.begin(), pf2.end());
                     polys.push_back(pf2);
                     slotOf.push_back(-2 - s);       // second part of slot s
-                    anyClip = true;
                 }
             }
         }
-        if( polys.empty() ) continue;                 // fully outside
-        if( !anyClip )
-        {
-            pieces.push_back({c, {}, {}, {}, cellVol[c]});
-            forAll(cf, s) { pieces.back().faces.push_back({cf[s], own[cf[s]] != c}); pieceOfCellFace[c][s] = pieces.size() - 1; }
-            continue;
-        }
-        ++nCut;
         // open edges: directed edges whose reverse is missing
         std::map<std::pair<label, label>, label> dir;
         for( const poly& pf : polys )
@@ -112,7 +142,7 @@ void cutCellMesher::cutCloseCells(const gridData& grid, cutMeshData& cutMesh, cu
             if( kv.second > 1 ) { pinched = true; break; }
             if( !dir.count({v, u}) ) next[v].push_back(u);
         }
-        std::vector<poly> loops;
+        std::vector<poly>& loops = w.loops;
         if( !pinched )
         {
             for( const auto& kv : next ) if( kv.second.size() != 1 ) { pinched = true; break; }
@@ -138,7 +168,13 @@ void cutCellMesher::cutCloseCells(const gridData& grid, cutMeshData& cutMesh, cu
                 loops.push_back(loop);
             }
         }
-        if( pinched ) { ++nPinched; continue; }
+        if( pinched )
+        {
+            std::vector<poly>().swap(w.polys);
+            std::vector<label>().swap(w.slotOf);
+            std::vector<poly>().swap(w.loops);
+            continue;
+        }
         // connected pieces (polys and loops linked by shared edges)
         const label nP = polys.size(), nL = loops.size();
         std::vector<label> comp(nP + nL);
@@ -157,36 +193,111 @@ void cutCellMesher::cutCloseCells(const gridData& grid, cutMeshData& cutMesh, cu
         };
         for( label i = 0; i < nP; ++i ) link(polys[i], i);
         for( label i = 0; i < nL; ++i ) link(loops[i], nP + i);
-        std::map<label, label> pieceOfRoot;
+        // (numbered in the order in which their first poly or loop comes)
+        w.part.assign(nP + nL, -1);
+        std::vector<label> partOfRoot(nP + nL, -1);
         for( label i = 0; i < nP + nL; ++i )
         {
-            const label r = findC(i);
-            if( !pieceOfRoot.count(r) )
-            {
-                pieceOfRoot[r] = pieces.size();
-                pieces.push_back({c, {}, {}, {}, 0});
-            }
-            piece& pc = pieces[pieceOfRoot[r]];
-            if( i < nP )
-            {
-                const label s = slotOf[i];
-                if( s < 0 )
-                {
-                    const label fI = cf[-2 - s];
-                    pc.faces2.push_back({fI, own[fI] != c});
-                    (own[fI] == c ? sideOwn2 : sideNei2)[fI] = pieceOfRoot[r];
-                    continue;
-                }
-                pc.faces.push_back({cf[s], own[cf[s]] != c});
-                pieceOfCellFace[c][s] = pieceOfRoot[r];
-            }
-            else for( const poly& q : cutLines.splitJunction(loops[i - nP], c) ) pc.cuts.push_back(q);
+            label& part = partOfRoot[findC(i)];
+            if( part < 0 ) part = w.nParts++;
+            w.part[i] = part;
         }
-        if( pieceOfRoot.size() > 1 ) ++nSplit;
-        // volumes
-        for( const auto& kv : pieceOfRoot )
+        pieceEnd[c] = w.nParts;
+        // (the faces themselves are not needed again)
+        std::vector<poly>().swap(w.polys);
+    }
+
+    sub_.next("  close: pieces in order");
+    const label nPieces = runningSums(pieceEnd, 0, nCells);
+    std::vector<label> firstCut(nCutCells + 1, 0);              // per cut cell: the first of its pieces in cutPieces
+    for( label k = 0; k < nCutCells; ++k )
+    {
+        firstCut[k + 1] = firstCut[k] + work[k].nParts;
+        if( !work[k].nParts ) ++nPinched;
+        if( work[k].nParts > 1 ) ++nSplit;
+    }
+    nCut += nCutCells;
+    std::vector<piece> cutPieces(firstCut[nCutCells]);
+    rawList<label> pieceCell(nPieces);
+    rawList<scalar> pieceVolume(nPieces);
+    // the two pieces on either side of every clipped face
+    rawList<label> sideOwn, sideNei;
+    fillList(sideOwn, nFaces, label(-1));
+    fillList(sideNei, nFaces, label(-1));
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nCells)) schedule(static, 4096)
+    # endif
+    for( label c = 0; c < nCells; ++c )
+    {
+        if( !whole[c] ) continue;
+        const label pi = pieceEnd[c] - 1;
+        pieceCell[pi] = c;
+        pieceVolume[pi] = cellVol[c];
+        const cell& cf = cells[c];
+        forAll(cf, s) (own[cf[s]] == c ? sideOwn : sideNei)[cf[s]] = pi;
+    }
+    std::vector<char> inOrder(nCutCells, 0);                    // cut cells with something for the loop below
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 256)
+    # endif
+    for( label k = 0; k < nCutCells; ++k )
+    {
+        cellWork& w = work[k];
+        if( !w.nParts ) continue;
+        const label c = cutCells[k], first = pieceEnd[c] - w.nParts;
+        const cell& cf = cells[c];
+        for( label i = 0; i < w.nParts; ++i ) pieceCell[first + i] = c;
+        const label nP = w.slotOf.size(), nL = w.loops.size();
+        for( label i = 0; i < nP; ++i )
         {
-            piece& pc = pieces[kv.second];
+            piece& pc = cutPieces[firstCut[k] + w.part[i]];
+            const label s = w.slotOf[i];
+            if( s < 0 )
+            {
+                const label fI = cf[-2 - s];
+                pc.faces2.push_back({fI, own[fI] != c});
+                inOrder[k] = 1;
+                continue;
+            }
+            pc.faces.push_back({cf[s], own[cf[s]] != c});
+            (own[cf[s]] == c ? sideOwn : sideNei)[cf[s]] = first + w.part[i];
+        }
+        bool splits = false;
+        for( const poly& loop : w.loops ) if( cutLines.splitsAt(loop) ) { splits = true; break; }
+        if( splits ) inOrder[k] = 1;
+        else
+        {
+            for( label i = 0; i < nL; ++i ) cutPieces[firstCut[k] + w.part[nP + i]].cuts.push_back(std::move(w.loops[i]));
+            w.loops.clear();
+        }
+        if( !inOrder[k] ) w = cellWork();                       // (freed)
+    }
+    for( label k = 0; k < nCutCells; ++k )
+    {
+        if( !inOrder[k] ) continue;
+        const cellWork& w = work[k];
+        const label c = cutCells[k], first = pieceEnd[c] - w.nParts, nP = w.slotOf.size();
+        for( label i = 0; i < nP; ++i )
+            if( w.slotOf[i] < 0 )
+            {
+                const label fI = cells[c][-2 - w.slotOf[i]];
+                (own[fI] == c ? sideOwn2 : sideNei2)[fI] = first + w.part[i];
+            }
+        for( size_t i = 0; i < w.loops.size(); ++i )
+            for( const poly& q : cutLines.splitJunction(w.loops[i], c) ) cutPieces[firstCut[k] + w.part[nP + i]].cuts.push_back(q);
+    }
+    std::vector<cellWork>().swap(work);
+
+    sub_.next("  close: volumes");
+    // volumes (the points of the cut faces are all there now and do not move)
+    {
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64)
+        # endif
+        for( label k = 0; k < nCutCells; ++k )
+        for( label i = firstCut[k]; i < firstCut[k + 1]; ++i )
+        {
+            const piece& pc = cutPieces[i];
             scalar V = 0;
             auto addPoly = [&](const poly& pf)
             {
@@ -207,78 +318,75 @@ void cutCellMesher::cutCloseCells(const gridData& grid, cutMeshData& cutMesh, cu
                 addPoly(pf);
             }
             for( const poly& l : pc.cuts ) addPoly(l);
-            pc.volume = V;
+            pieceVolume[pieceEnd[cutCells[k]] - (firstCut[k + 1] - i)] = V;
         }
     }
-
+    sub_.next("  close: rebuild");
     // ---- drop empty pieces (small ones are handled by the repair below)
-    const label nPieces = pieces.size();
-    std::vector<char> alive(nPieces, 1);
-    for( label i = 0; i < nPieces; ++i )
-        if( pieces[i].volume <= 1e-12*max(cellVol[pieces[i].cell], VSMALL) ) { alive[i] = 0; ++nDropped; }
-    // the two pieces on either side of every clipped face
-    std::vector<label> sideOwn(nFaces, -1), sideNei(nFaces, -1);
-    for( label c = 0; c < nCells; ++c )
-        forAll(cells[c], s)
-        {
-            const label pi = pieceOfCellFace[c][s];
-            if( pi < 0 || !alive[pi] ) continue;
-            const label fI = cells[c][s];
-            (own[fI] == c ? sideOwn[fI] : sideNei[fI]) = pi;
-        }
+    rawList<label> newCell;
+    nNewCells = numberInOrder(newCell, nPieces, [&](const label i)
+    {
+        return !(pieceVolume[i] <= 1e-12*max(cellVol[pieceCell[i]], VSMALL));
+    });
+    nDropped += nPieces - nNewCells;
 
     // ---- rebuild the mesh
-    std::vector<label> newCell(nPieces, -1);
-    for( label i = 0; i < nPieces; ++i )
-        if( alive[i] ) newCell[i] = nNewCells++;
-    auto cellOfPiece = [&](const label pi) { return (pi < 0 || !alive[pi]) ? label(-1) : newCell[pi]; };
+    auto cellOfPiece = [&](const label pi) { return pi < 0 ? label(-1) : newCell[pi]; };
     // the volume of the grid cell each new cell was cut from
+    makeRoom(refVol, nNewCells);
     refVol.assign(nNewCells, 0);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nPieces)) schedule(static)
+    # endif
     for( label i = 0; i < nPieces; ++i )
-        if( alive[i] ) refVol[newCell[i]] = cellVol[pieces[i].cell];
+        if( newCell[i] >= 0 ) refVol[newCell[i]] = cellVol[pieceCell[i]];
 
     // (the new faces: nf, nfOwn, nfNei, nfBoundary)
     // what is left of a grid face (pf, stored pointing out of the owner's
-    // side) between the new cells a (the owner's side) and b
-    auto addGridFace = [&](poly pf, const label a, const label b)
+    // side) between the new cells a (the owner's side) and b, as face k
+    // (none outside, nor inside a merged cell)
+    auto isFace = [](const label a, const label b) { return a != b; };
+    auto setFace = [&](const label k, const poly& pf, const label a, const label b)
     {
-        if( a < 0 && b < 0 ) return;
-        if( a == b ) return;                           // inside a merged cell
-        if( a >= 0 && b >= 0 )
-        {
-            if( a < b ) { nf.push_back(pf); nfOwn.push_back(a); nfNei.push_back(b); }
-            else { std::reverse(pf.begin(), pf.end()); nf.push_back(pf); nfOwn.push_back(b); nfNei.push_back(a); }
-            nfBoundary.push_back(0);
-        }
-        else
-        {
-            if( a < 0 ) std::reverse(pf.begin(), pf.end());
-            nf.push_back(pf); nfOwn.push_back(a >= 0 ? a : b); nfNei.push_back(-1);
-            nfBoundary.push_back(1);
-        }
+        nf[k] = pf;
+        if( a < 0 || (b >= 0 && b < a) ) std::reverse(nf[k].begin(), nf[k].end());
+        const bool inside = a >= 0 && b >= 0;
+        nfOwn[k] = inside ? min(a, b) : max(a, b);
+        nfNei[k] = inside ? max(a, b) : label(-1);
+        nfBoundary[k] = !inside;
     };
-    for( label fI = 0; fI < nFaces; ++fI )
+    rawList<label> at;
+    label n = numberInOrder(at, nFaces, [&](const label fI)
     {
-        if( clipped[fI].empty() ) continue;
-        addGridFace(clipped[fI], cellOfPiece(sideOwn[fI]), cellOfPiece(sideNei[fI]));
-    }
+        return !clipped[fI].empty() && isFace(cellOfPiece(sideOwn[fI]), cellOfPiece(sideNei[fI]));
+    });
+    size_t nAll = n + clipped2.size();
+    for( const piece& pc : cutPieces ) nAll += pc.cuts.size();
+    auto resizeFaces = [&](const label m) { nf.resize(m); nfOwn.resize(m); nfNei.resize(m); nfBoundary.resize(m); };
+    makeRoom(nf, nAll); makeRoom(nfOwn, nAll); makeRoom(nfNei, nAll); makeRoom(nfBoundary, nAll);
+    resizeFaces(nAll);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nFaces)) schedule(static, 4096)
+    # endif
+    for( label fI = 0; fI < nFaces; ++fI )
+        if( at[fI] >= 0 ) setFace(at[fI], clipped[fI], cellOfPiece(sideOwn[fI]), cellOfPiece(sideNei[fI]));
     for( const auto& kv : clipped2 )
     {
         const auto io = sideOwn2.find(kv.first), in = sideNei2.find(kv.first);
-        addGridFace
-        (
-            kv.second,
-            cellOfPiece(io == sideOwn2.end() ? label(-1) : io->second),
-            cellOfPiece(in == sideNei2.end() ? label(-1) : in->second)
-        );
+        const label a = cellOfPiece(io == sideOwn2.end() ? label(-1) : io->second);
+        const label b = cellOfPiece(in == sideNei2.end() ? label(-1) : in->second);
+        if( isFace(a, b) ) setFace(n++, kv.second, a, b);
     }
-    for( label i = 0; i < nPieces; ++i )
-    {
-        const label c = cellOfPiece(i);
-        if( c < 0 ) continue;
-        for( const poly& l : pieces[i].cuts )
+    for( label k = 0; k < nCutCells; ++k )
+        for( label i = firstCut[k]; i < firstCut[k + 1]; ++i )
         {
-            nf.push_back(l); nfOwn.push_back(c); nfNei.push_back(-1); nfBoundary.push_back(1);
+            const label c = newCell[pieceEnd[cutCells[k]] - (firstCut[k + 1] - i)];
+            if( c < 0 ) continue;
+            for( poly& l : cutPieces[i].cuts )     // (moved: the pieces are not needed again)
+            {
+                nf[n] = std::move(l); nfOwn[n] = c; nfNei[n] = -1; nfBoundary[n] = 1;
+                ++n;
+            }
         }
-    }
+    resizeFaces(n);
 }

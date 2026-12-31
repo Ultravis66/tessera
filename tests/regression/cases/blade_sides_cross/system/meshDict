@@ -1,0 +1,31 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+
+// A wedge blade whose two sides cross by 0.002 mm just before the trailing
+// edge, as the triangulation of a hair-thin rounding can leave them. The
+// normals at the trailing edge point the wrong way; the grid points behind it
+// take their side from the winding number (a pocket of wall stood there).
+
+surfaceFile "constant/triSurface/geometry.stl";
+
+maxCellSize 0.004;
+
+localRefinement
+{
+    blade { cellSize 0.002; refinementThickness 0.006; }
+}
+
+boundaryLayers
+{
+    boundaryLayerArchitecture offsetLayers;
+    patchBoundaryLayers
+    {
+        blade { nLayers 5; thicknessRatio 1.3; maxFirstLayerThickness 1e-4; }
+    }
+}

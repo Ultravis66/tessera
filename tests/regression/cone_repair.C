@@ -20,6 +20,8 @@
 #include "cutCellMesher.H"
 #include "scopeTimer.H"
 #include "threadBudget.H"
+#include "localFaceQuality.H"
+#include "centreClearance.H"
 #include "OStringStream.H"
 
 namespace Foam
@@ -130,6 +132,68 @@ int checkConeRepair()
               << " faces on the split patch, remainder " << hasRemainder
               << ", triangle " << hasTriangle << '\n';
     return 1;
+}
+
+
+// Two cubes side by side (cells 0 and 1) with the folds of no thickness that a cut leaves at a very thin edge: two wall
+// faces of one cell on the same points; a wall face on the points of the inner face to a splinter that has only walls
+// besides; the same with a cell that stays; and a wall face on both sides of an inner face.
+int checkFolds()
+{
+    const auto run = [](const char* what, const int kind, const label cellsLeft, const label facesLeft, const label wallsOf1) -> bool
+    {
+        std::vector<point> P;
+        for( const scalar x : {0.0, 1.0, 2.0} ) for( const point& q : {point(x, 0, 0), point(x, 1, 0), point(x, 1, 1), point(x, 0, 1)} ) P.push_back(q);
+        P.insert(P.end(), {point(0.9, 0.4, 0.4), point(0.9, 0.5, 0.4), point(0.9, 0.4, 0.5), point(0.8, 0.4, 0.4)});
+        std::vector<poly> nf;
+        std::vector<label> own, nei;
+        std::vector<char> wall;
+        const auto add = [&](const poly& q, const label a, const label b = -1) { nf.push_back(q); own.push_back(a); nei.push_back(b); wall.push_back(b < 0); };
+        for( label c = 0; c < 2; ++c )
+        {
+            const label l = 4*c, r = l + 4;
+            add({l, r, r + 3, l + 3}, c); add({l + 1, l + 2, r + 2, r + 1}, c);
+            add({l, l + 1, r + 1, r}, c); add({l + 3, r + 3, r + 2, l + 2}, c);
+        }
+        add({0, 3, 2, 1}, 0); add({4, 5, 6, 7}, 0, 1); add({8, 9, 10, 11}, 1);
+        label nCells = 2;
+        if( kind == 0 ) { add({12, 13, 14}, 0); add({12, 14, 13}, 0); }
+        if( kind == 1 )                                              // (a splinter: three more walls)
+        {
+            nCells = 3;
+            add({12, 13, 14}, 0, 2); add({14, 13, 12}, 0);
+            add({12, 15, 13}, 2); add({13, 15, 14}, 2); add({14, 15, 12}, 2);
+        }
+        if( kind == 2 ) { add({12, 13, 14}, 0, 1); add({14, 13, 12}, 0); }
+        if( kind == 3 ) { add({12, 13, 14}, 0, 1); add({14, 13, 12}, 0); add({12, 13, 14}, 1); }
+        if( kind == 4 ) { add({12, 13, 14}, 0); add({12, 14, 13}, 1); }     // (a sheet between two cells: no fold)
+        const label nBefore = nf.size();
+        std::vector<scalar> ref(nCells, 1);
+        const label nFolds = cancelFolds(P, nf, own, nei, wall, nCells, &ref);
+        label walls1 = 0;
+        for( size_t f = 0; f < nf.size(); ++f )
+            if( wall[f] && own[f] == 1 && nf[f].size() == 3 )
+            {
+                ++walls1;                                           // (out of cell 1: the other way round than out of cell 0)
+                vector a; point c;
+                polyGeometry(nf[f], P, a, c);
+                vector b; polyGeometry(poly{12, 13, 14}, P, b, c);
+                if( kind == 2 && (a & b) > 0 ) walls1 = -10;
+            }
+        const label expected = kind == 4 ? 0 : 1;
+        const bool good = nFolds == expected && nCells == cellsLeft && label(ref.size()) == cellsLeft && label(nf.size()) == facesLeft
+            && walls1 == wallsOf1 && (kind != 4 || label(nf.size()) == nBefore);
+        if( !good )
+            std::cerr << "Folds, " << what << ": " << nFolds << " taken out, " << nCells << " cells, " << nf.size() << " faces, "
+                      << walls1 << " triangles left on the wall of cell 1\n";
+        return good;
+    };
+    const bool good =
+        run("two wall faces", 0, 2, 11, 0) & run("a splinter behind a wall face", 1, 2, 11, 0)
+      & run("a cell behind a wall face", 2, 2, 12, 1) & run("a wall face on both sides", 3, 2, 11, 0)
+      & run("a sheet between two cells", 4, 2, 13, 1);
+    if( good ) std::cout << "Folds of no thickness are taken out, and nothing else\n";
+    return good ? 0 : 1;
 }
 
 
@@ -255,5 +319,6 @@ int checkWallRepair()
 int main()
 {
     if( Foam::checkConeRepair() ) return 1;
+    if( Foam::checkFolds() ) return 1;
     return Foam::checkWallRepair();
 }

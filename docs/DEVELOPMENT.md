@@ -205,8 +205,8 @@ zips) and `TODO.md` (skipped cases, pictures not made). It can be run again at a
 * **Cases:** only finished ones: a case is skipped while a variant folder has no `result.json`, while its files
   changed within `--settle-minutes` (30), or without a marker in `--finished-markers` (the validation queue's
   marker folder). `--cases` / `--skip` take shell patterns.
-* **Variants with a download:** the best PASS of each mesher path (snapped, snapped with layers, offset layers,
-  cut cells, 2D; best = smallest largest error, as in RESULTS.md), plus a case's `PUBLISH = [...]`, plus
+* **Variants with a download:** the best PASS of each mesher path (snapped, snapped with layers, snapped with
+  offset layers, offset layers, cut cells, 2D; best = smallest largest error, as in RESULTS.md), plus a case's `PUBLISH = [...]`, plus
   `--select` (`tests/validation/publish.json`) and `--variant case/variant`. ERROR and BADMESH never; MISS and
   INFO are in every table and get a download only when selected. A case over `--split-mb` (500 MB before
   compression) gets one zip per variant; a variant over `--max-zip-mb` (1900) gets none.
@@ -259,6 +259,33 @@ production Rotor37 setup that exercises the boundary-layer and patch-role code, 
 `singleOrifice_legacy`, the single orifice with the original cfMesh layer code
 (`boundaryLayerArchitecture legacy`). The whole
 suite takes about ten minutes; run all of it, not only Rotor37.
+
+A second test takes the same shapes through every wall treatment and layer method that can go together:
+
+```bash
+tests/regression/combinations.py                         # all eight, about an hour on 32 threads
+tests/regression/combinations.py --combos cut_planner rotor37_coarse
+```
+
+It compares verdicts with `combinations.json`, not meshes: checkMesh, the walls, missing patches and layers. Run it after
+a change to a repair or to the quality loop. Those serve all combinations, and a gain in one has been a loss in another.
+
+A third one looks for what nobody has thought of. It takes the same shapes with random cell sizes and layers:
+
+```bash
+tests/regression/random_runs.py 1                                             # 784 meshes, the same ones for the same number
+tests/regression/random_runs.py 1 --part 0/4 --against /path/to/older/build   # a quarter of them; what goes wrong also with the older build
+tests/cloud/hunt.sh 1 0 8                                                     # an eighth, on a machine without OpenFOAM (tests/cloud/README.md)
+```
+
+There is no expected result. It lists the runs that fail, or that leave a face squashed to a line.
+
+The first two tests fail on a mesh with a face squashed to a line, which `checkMesh` does not report. To see which step of the
+mesher made it, run the case with `CFMESH_TRACE_FLAT=1`. `tests/regression/check_flat_faces.sh build` tests the step that
+takes such faces out, on small blocks of cells. `tests/regression/check_random_blocks.sh build` puts 6,000 random blocks with
+faults of every kind through it, in a quarter of a minute, and checks that nothing is broken and next to none are left. Run
+it after a change to that step, with more seeds (`check_random_blocks.sh build 1 200000`); a seed that goes wrong can be
+told in words and made small (`-one SEED -words 1`, `-reduce SEED CODE`).
 
 The rule:
 

@@ -1012,7 +1012,7 @@ characteristic condition turns a run that never settles into one that settles in
 
 ### 9.4 The setup
 
-`numerics.densityOpenBoundaries` = `characteristic` | `fixed` (characteristic was the default from 2026-11-26 to 2026-11-27; fixed again since, see 9.6); the form shows it as "Open boundaries" for
+`numerics.densityOpenBoundaries` = `characteristic` | `fixed` (characteristic was the default from 2026-11-26 to 2026-11-27; fixed again since, see 9.6); the form shows it as "Acoustic boundary treatment" for
 densityFluid. Characteristic writes the condition on p and U of every pressure outlet, velocity inlet (a vector, or
 normal to a flat patch) and total-pressure inlet, with the role's values, relaxationLength = the mesh's largest extent
 (checkMesh's bounding box, else the points) and sigma 0.1 (since 2026-11-27: see 9.6); not for shockFluid/shockFluidMRF (central flux, explicit:

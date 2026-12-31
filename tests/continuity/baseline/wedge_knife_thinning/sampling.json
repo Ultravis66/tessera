@@ -1,0 +1,43 @@
+{
+  "reference_sha256": "c5e16089542e9459ed7d1034209acbd317f4885a5b35415f0c35863d073f28be",
+  "walls": [
+    "body"
+  ],
+  "mesh_walls": [
+    "body"
+  ],
+  "turn": 0.0,
+  "origin": [
+    0,
+    0,
+    0
+  ],
+  "sheet": false,
+  "airfoil": false,
+  "sections": 200,
+  "rays": 600,
+  "triangulation": "vtk",
+  "frames": [
+    [
+      "xyz",
+      120000,
+      45981,
+      0,
+      0
+    ],
+    [
+      "yzx",
+      120000,
+      87295,
+      0,
+      0
+    ],
+    [
+      "zxy",
+      120000,
+      105753,
+      0,
+      0
+    ]
+  ]
+}

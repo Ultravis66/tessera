@@ -1,0 +1,7 @@
+label,threads,stage,wall_s,cpu_s,mean_cpu,calls
+Propeller 2.0 (VP1304),32,sharedEdges,0.214,2.329,10.90,1
+Propeller 2.0 (VP1304),32,rebuildIrregularRegions,54.407,77.063,1.42,1
+Propeller 2.0 (VP1304),32,rebuildNeighbours,44.688,67.447,1.51,1
+Propeller 1.0,32,sharedEdges,0.113,1.414,12.53,1
+Propeller 1.0,32,rebuildIrregularRegions,50.411,56.340,1.12,1
+Propeller 1.0,32,rebuildNeighbours,29.327,35.219,1.20,1

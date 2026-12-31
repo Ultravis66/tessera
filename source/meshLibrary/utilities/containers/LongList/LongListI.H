@@ -109,6 +109,21 @@ inline void Foam::LongList<T, Offset>::allocateSize(const label s)
 }
 
 template<class T, Foam::label Offset>
+inline void Foam::LongList<T, Offset>::reserveTable(const label n)
+{
+    const label nBlocks = n > 0 ? ((n - 1)>>shift_) + 1 : 0;
+    if( nBlocks < numAllocatedBlocks_ )
+        return;
+
+    T** table = new T*[nBlocks + 64];
+    for(label i=0;i<numBlocks_;++i)
+        table[i] = dataPtr_[i];
+    delete [] dataPtr_;
+    dataPtr_ = table;
+    numAllocatedBlocks_ = nBlocks + 64;
+}
+
+template<class T, Foam::label Offset>
 void Foam::LongList<T, Offset>::clearOut()
 {
     for(label i=0;i<numBlocks_;++i)

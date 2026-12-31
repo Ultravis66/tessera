@@ -10,7 +10,8 @@ the operations that prepare it for meshing.
 
 Operations (apply): scale, translate, rotate, mirror, rename_patch, set_type,
 merge_patches, delete_patch, split_by_angle, assign_region, flip_patch, add_box,
-add_sphere, add_cylinder, weld, fill_holes, cut_plane, chamfer, blend, remove_and_heal.
+add_sphere, add_cylinder, weld, fill_holes, cut_plane, chamfer, blend, remove_and_heal, close_gap,
+fill_corner, add_outline (a slab from an outline: see outline.py), split_by_plane.
 
 Features edit tessellated geometry. NumPy and SciPy handle topology and coordinates.
 VTK triangulates caps and performs surface booleans.
@@ -21,6 +22,7 @@ import json
 import math
 import re
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -63,6 +65,15 @@ def _vtk_triangles(V, T):
     ca.SetCells(len(T), ns.numpy_to_vtkIdTypeArray(np.hstack([np.full((len(T), 1), 3, np.int64), np.asarray(T, np.int64)]).ravel(), deep=True))
     pd.SetPolys(ca)
     return pd
+
+
+def _turned(k):
+    """The k-th of a row of rotations that have nothing to do with the axes."""
+    q = np.random.default_rng(k).normal(size=4)
+    w, x, y, z = q / np.linalg.norm(q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
 
 
 def _boolean_raw(pds, code):
@@ -121,14 +132,27 @@ class Model:
         """A surface file, or a CAD file (STEP, IGES, BREP: every CAD face a patch; per_circle and
         max_size set how fine its triangles are, see cad.read)."""
         path = Path(path)
+        notes = []
         if path.suffix.lower() in CAD_TYPES:
             import cad
+            done = {}
             try:
-                names, V, T = cad.read(path, per_circle, max_size)
+                names, V, T = cad.read(path, per_circle, max_size, report=done)
             except cad.CadUnavailable as e:
                 raise OpError(str(e))
             except ValueError as e:
                 raise OpError(str(e))
+            if done.get('bodies'):
+                notes.append('%d bodies: %s. Where two of them touch, the shared face is a patch of its own (A_to_B)' % (len(done['bodies']), ', '.join(done['bodies'])))
+            if done.get('overlap'):
+                notes.append('bodies that overlap (the shared space was given to the first): ' + ', '.join('%s and %s' % q for q in done['overlap']))
+            if done.get('touching', 0) > cad.JOIN[0] * 1.01 * float(np.ptp(V, axis=0).max()):
+                notes.append('edges of bodies less than %.2g apart were taken as one: they leave faces too narrow for a mesh' % done['touching'])
+            if done.get('before'):
+                notes.append('%d folded triangle edges taken out (the surface moved by %.2g at most)'
+                             % (done['before'] - done['after'], done['largest_change']))
+            if done.get('names'):
+                notes.append('faces narrower than the tolerance, now part of a sharp edge: ' + ', '.join(done['names']))
         else:
             names, V, T = read_any(path)
         T = np.asarray(T, np.int64).reshape(-1, 4)
@@ -139,6 +163,9 @@ class Model:
                    for n in names]
         m = cls(V, T[:, :3], T[:, 3], patches, str(path))
         m._drop_unused_points()
+        if path.suffix.lower() in CAD_TYPES:
+            m._drop_empty_patches()               # a face narrower than the tolerance may have no triangle left
+        m.notes = notes
         return m
 
     def copy(self):
@@ -215,12 +242,16 @@ class Model:
 
     # ------------------------------------------------------------- state ----
     def checks(self):
+        """Open and non-manifold edges, triangles without area or twice over, and triangles folded back onto
+        their neighbour (the surface doubles back on itself: folds.py; a sharp edge is not counted)."""
+        import folds
         e, inv, count = self._edges()
         area2 = np.linalg.norm(self.normals(), axis=1)
         srt = np.sort(self.T, 1)
         dup = len(srt) - len(np.unique(srt, axis=0))
         return {'openEdges': int((count == 1).sum()), 'nonManifoldEdges': int((count > 2).sum()),
-                'degenerateTriangles': int((area2 <= 1e-30).sum()), 'duplicateTriangles': int(dup)}
+                'degenerateTriangles': int((area2 <= 1e-30).sum()), 'duplicateTriangles': int(dup),
+                'foldedTriangles': folds.count(self.P, self.T)}
 
     def state(self):
         area = 0.5 * np.linalg.norm(self.normals(), axis=1)
@@ -253,6 +284,14 @@ class Model:
         from solid_features import edge_feature
         return edge_feature(self, patches, name, size, segments)
 
+    def op_close_gap(self, patches, gap=None, name=None):
+        from close_gap import close_gap
+        return close_gap(self, patches, gap, name)
+
+    def op_fill_corner(self, patches, radius, angle=80.0, name=None):
+        from fill_corner import fill_corner
+        return fill_corner(self, patches, radius, angle, name)
+
     def op_remove_and_heal(self, patches, name=None):
         from solid_features import remove_and_heal
         return remove_and_heal(self, patches, name)
@@ -276,10 +315,12 @@ class Model:
         ax = {'x': (1, 0, 0), 'y': (0, 1, 0), 'z': (0, 0, 1)}.get(axis, axis) if isinstance(axis, str) else axis
         k = np.asarray(ax, float)
         k /= np.linalg.norm(k)
-        t, o = math.radians(float(angle)), np.asarray(origin, float)
+        o = np.asarray(origin if origin is not None else (0, 0, 0), float).reshape(3)
+        t = math.radians(float(angle))
         v = self.P - o
         self.P = o + v * math.cos(t) + np.cross(k, v) * math.sin(t) + np.outer(v @ k, k) * (1 - math.cos(t))
-        return 'rotate %g deg about %s' % (float(angle), axis if isinstance(axis, str) else tuple(ax))
+        return 'rotate %g deg about %s%s' % (float(angle), axis if isinstance(axis, str) else tuple(ax),
+                                             ' through (%g %g %g)' % tuple(o) if o.any() else '')
 
     def op_mirror(self, axis, position=0.0, keep=False):
         i = 'xyz'.index(axis)
@@ -369,6 +410,142 @@ class Model:
         self.R[sel] = j
         self._drop_empty_patches()
         return 'assign %d triangles of %s to %s' % (int(sel.sum()), patch, name)
+
+    def op_split_in_region(self, patch, p0, p1, radius, inner_radius=0.0, name=None, type=None):
+        """The triangles of a patch whose centres lie inside a cylinder (axis p0 to p1, radius), or inside the
+        ring between inner_radius and radius, move to patch 'name'. For a refinement that is wanted on part of a
+        surface only (the tips of the blades: export that patch alone as a refinement surface, or give it its
+        own cell size). The split follows the triangles: its edge is as ragged as they are."""
+        i = self._patch(patch)
+        a, b = np.asarray(p0, float).reshape(3), np.asarray(p1, float).reshape(3)
+        ro, ri = float(radius), float(inner_radius or 0.0)
+        L = float(np.linalg.norm(b - a))
+        if not L > 0:
+            raise OpError('the two axis points are the same point')
+        if not ro > ri >= 0:
+            raise OpError('the outer radius must be larger than the inner one (and that 0 or more)')
+        d = (b - a) / L
+        c = self.P[self.T].mean(1) - a
+        t = c @ d
+        r = np.linalg.norm(c - np.outer(t, d), axis=1)
+        sel = (self.R == i) & (t >= 0) & (t <= L) & (r >= ri) & (r <= ro)
+        n = int(sel.sum())
+        if n == 0:
+            raise OpError('no triangle of %s has its centre inside that region' % patch)
+        if n == int((self.R == i).sum()):
+            raise OpError('every triangle of %s lies inside that region: nothing to split' % patch)
+        j = self._new_patch(name or '%s_region' % self.patches[i]['name'], type or self.patches[i]['type'])
+        if j == i:
+            raise OpError('give the new part a name other than %s' % patch)
+        self.R[sel] = j
+        return 'split %d triangles of %s inside the %s into %s' % (n, patch, 'ring' if ri > 0 else 'cylinder', self.patches[j]['name'])
+
+    def _thin(self, rows, t):
+        """Which of the given triangles lie where the surface faces itself across less than t (a thin part, a narrow
+        gap). Measured at points every t/3 over the triangles, against the points of all triangles turned the other way."""
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        from scipy.spatial import cKDTree
+        s = t / 3.0
+        A, B, C = (self.P[self.T[:, k]] for k in range(3))
+        N = np.cross(B - A, C - A)
+        size = np.linalg.norm(N, axis=1)
+        N = N / np.maximum(size, 1e-300)[:, None]
+        # rows of points along the longest side, so that a long thin triangle takes few
+        L = np.stack([np.linalg.norm(B - A, axis=1), np.linalg.norm(C - B, axis=1), np.linalg.norm(A - C, axis=1)], 1)
+        k = L.argmax(1)
+        V = np.stack([A, B, C], 1)
+        at = np.arange(len(k))
+        p, q, o = V[at, k], V[at, (k + 1) % 3], V[at, (k + 2) % 3]
+        lo, hi = self.P[self.T[rows]].reshape(-1, 3).min(0) - t, self.P[self.T[rows]].reshape(-1, 3).max(0) + t
+        near = np.all((V.max(1) >= lo) & (V.min(1) <= hi), 1) & (size > 0)
+        along = np.maximum(1, np.ceil(L[at, k] / s)).astype(np.int64)
+        across = np.maximum(1, np.ceil(size / np.maximum(L[at, k], 1e-300) / s)).astype(np.int64)
+        near &= along * across < 4000000        # (a side of a domain against a part of a millimetre)
+        X, W = [], []
+        for n in np.unique(across[near]):
+            g = np.flatnonzero(near & (across == n))
+            m = along[g]
+            w = np.repeat(g, m)
+            u = (np.arange(len(w)) - np.repeat(np.cumsum(m) - m, m) + 0.5) / np.repeat(m, m)
+            for v in (np.arange(n) + 0.5) / n:
+                base = p[w] + (q[w] - p[w]) * u[:, None]
+                x = base + (o[w] - base) * v
+                inside = np.all((x >= lo) & (x <= hi), 1)
+                X.append(x[inside])
+                W.append(w[inside])
+            if sum(map(len, X)) > 40000000:
+                raise OpError('that thickness is too small for a surface of this size')
+        X, W = np.vstack(X), np.concatenate(W)
+        # one point per small box and direction: many thin triangles side by side count once
+        key = np.column_stack([np.floor((X - lo) / (0.5 * s)).astype(np.int64), np.rint(2 * N[W]).astype(np.int64)])
+        _, first = np.unique(key, axis=0, return_index=True)
+        X1, N1 = X[first], N[W[first]]
+        mine = np.flatnonzero(np.isin(W, rows))
+        hit = np.zeros(len(X), bool)
+        # for every direction a tree of only the points that face the other way: the same side never fills the list
+        facing = np.rint(N[W[mine]]).astype(np.int64)
+        for f in np.unique(facing, axis=0):
+            src = mine[(facing == f).all(1)]
+            other = np.flatnonzero(N1 @ f < 0)
+            if not len(other):
+                continue
+            tree = cKDTree(X1[other])
+            for start in range(0, len(src), 200000):
+                part = src[start:start + 200000]
+                _, i = tree.query(X[part], k=min(24, len(other)), distance_upper_bound=t, workers=-1)
+                i = i.reshape(len(part), -1)
+                ok = i < len(other)
+                i = other[np.where(ok, i, 0)]
+                to = X1[i] - X[part][:, None, :]
+                n = N[W[part]][:, None, :]
+                ok &= (n * N1[i]).sum(2) < -0.5
+                ok &= np.abs((n * to).sum(2)) >= 0.7 * np.linalg.norm(to, axis=2)
+                hit[part] = ok.any(1)
+        total = np.bincount(W, minlength=len(self.T))
+        thin = np.bincount(W, weights=hit, minlength=len(self.T)) >= 0.5 * np.maximum(total, 1)
+        thin &= np.isin(at, rows)
+        # the rounded edge between the two sides faces nothing: a strip that lies wholly within t of the thin part
+        if thin.any():
+            rest = rows[~thin[rows]]
+            if len(rest):
+                pt = self.T[rest].ravel()
+                tri = np.repeat(np.arange(len(rest)), 3)
+                g = coo_matrix((np.ones(len(pt)), (tri, pt)), (len(rest), len(self.P))).tocsr()
+                _, piece = connected_components(g @ g.T, directed=False)
+                far = np.zeros(piece.max() + 1, bool)
+                held = np.isin(W, np.flatnonzero(thin))
+                around = cKDTree(X[held])
+                d, _ = around.query(self.P[self.T[rest]].mean(1), k=1, distance_upper_bound=t)
+                far[piece[~np.isfinite(d)]] = True
+                thin[rest[~far[piece]]] = True
+        return thin
+
+    def op_split_thin(self, patch, thickness, name=None, type=None):
+        """The triangles of a patch (or of several) where the part is thinner than 'thickness', or faces another
+        wall across less than that, move to patch 'name': the front and rear edges of a blade or wing, to give them
+        smaller cells than the rest. The split follows the triangles: its edge is as ragged as they are."""
+        names = [patch] if isinstance(patch, str) else list(patch)
+        ids = [self._patch(p) for p in names]
+        t = float(thickness)
+        if not t > 0:
+            raise OpError('the thickness must be more than 0')
+        rows = np.flatnonzero(np.isin(self.R, ids))
+        sel = self._thin(rows, t)
+        n = int(sel.sum())
+        what = ', '.join(names)
+        if n == 0:
+            raise OpError('no part of %s is thinner than %g' % (what, t))
+        if n == len(rows):
+            raise OpError('all of %s is thinner than %g: nothing to split' % (what, t))
+        j = self._new_patch(name or '%s_thin' % names[0], type or self.patches[ids[0]]['type'])
+        if j in ids:
+            raise OpError('give the new part a name of its own')
+        self.R[sel] = j
+        v = self.P[self.T]
+        a = 0.5 * np.linalg.norm(np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]), axis=1)
+        return 'split the part of %s thinner than %g into %s: %d triangles, %.1f %% of its area' % (
+            what, t, self.patches[j]['name'], n, 100 * a[sel].sum() / a[rows].sum())
 
     def op_flip_patch(self, patch):
         sel = self.R == self._patch(patch)
@@ -575,6 +752,143 @@ class Model:
             if c.GetNumberOfPoints() == 3:
                 new.append([ids[c.GetPointId(k)] for k in range(3)])
         return np.array(new, np.int64).reshape(-1, 3)
+
+    @staticmethod
+    def _uncancelled(T, npts):
+        """The sides (from, to) that no other triangle runs through the other way: none in a closed surface."""
+        a, b = np.concatenate([T[:, 0], T[:, 1], T[:, 2]]), np.concatenate([T[:, 1], T[:, 2], T[:, 0]])
+        key, sign = np.minimum(a, b) * np.int64(npts) + np.maximum(a, b), np.where(a < b, 1, -1)
+        key, at = np.unique(key, return_inverse=True)
+        net = np.bincount(at, weights=sign, minlength=len(key)).astype(int)
+        lo, hi = key // npts, key % npts
+        return [(int(p), int(q)) if n > 0 else (int(q), int(p)) for p, q, n in zip(lo[net != 0], hi[net != 0], net[net != 0]) for _ in range(abs(n))]
+
+    def _face_anew(self, V, T, point, normal, corner, size):
+        """The surface with one of its flat faces taken out and filled again from the rim that all the other triangles
+        leave open; the face: what lies in the plane and hangs together with `corner`, if only by a point. None where
+        that rim is no set of closed loops, or its filling does not cover it exactly."""
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        on = np.abs((V - point) @ normal) < 1e-6 * size
+        own = on[T].all(1)
+        rim = [(b, a) for a, b in self._uncancelled(T[~own], len(V)) if on[a] and on[b]]
+        links = np.vstack([T[own][:, :2], T[own][:, 1:], np.array(rim, np.int64).reshape(-1, 2)])
+        group = connected_components(coo_matrix((np.ones(len(links)), (links[:, 0], links[:, 1])), shape=(len(V), len(V))), directed=False)[1]
+        own &= group[T[:, 0]] == group[corner]
+        rim = [q for q in rim if group[q[0]] == group[corner]]
+        rest = T[~own]
+        if len(set(rim)) != len(rim):
+            return None
+        if not rim:
+            return rest
+        a, b = np.array(rim).T
+        if (np.bincount(a, minlength=len(V)) != np.bincount(b, minlength=len(V))).any():
+            return None
+        area = float(np.cross(V[a] - point, V[b] - point).sum(0) @ normal)               # (twice the area, of either sign)
+        if abs(area) < 1e-12 * size ** 2:
+            return None
+        normal = normal * np.sign(area)
+        new = self._fill_segments(V, rim, normal)
+        if not len(new):
+            return None
+        up = np.cross(V[new[:, 1]] - V[new[:, 0]], V[new[:, 2]] - V[new[:, 0]]) @ normal
+        new[up < 0] = new[up < 0][:, ::-1]
+        if abs(np.abs(up).sum() - abs(area)) > 1e-6 * abs(area) or not np.abs(up).min() > 0 or set(self._uncancelled(new, len(V))) != set(rim):
+            return None
+        return np.vstack([rest, new])
+
+    @staticmethod
+    def _winding(V, T, Q):
+        """How often a closed surface goes round each of the points Q: 0 outside, 1 or -1 inside."""
+        w = np.zeros(len(Q))
+        for t in np.array_split(T, len(T) // 500 + 1):
+            a, b, c = (V[t[:, k]][None] - Q[:, None] for k in range(3))
+            la, lb, lc = (np.linalg.norm(x, axis=2) for x in (a, b, c))
+            dot = lambda p, q: np.einsum('ijk,ijk->ij', p, q)
+            w += np.arctan2(dot(a, np.cross(b, c)), la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb).sum(1)
+        return np.round(w / (2 * np.pi)).astype(int)
+
+    def _right_side_everywhere(self, V, T, parts, code):
+        """Whether a result of the operation holds the points it should: some hundred at random in the box round both
+        bodies and in the box they share. (Closed and of a volume that adds up is not enough: with faces in the same
+        plane a piece can be on the wrong side in the result and in the one it is checked with.)"""
+        rng = np.random.default_rng(1)
+        lo, hi = (np.array([getattr(p[0], f)(0) for p in parts]) for f in ('min', 'max'))
+        n = int(np.clip(1e7 / (len(T) + len(parts[0][1]) + len(parts[1][1])), 40, 500))
+        Q = np.vstack([rng.uniform(lo.min(0), hi.max(0), (n, 3)), rng.uniform(lo.max(0), np.maximum(hi.min(0), lo.max(0)), (n, 3))])
+        a, b = (self._winding(p[0], p[1], Q) != 0 for p in parts[:2])
+        w = self._winding(V, T, Q)
+        return bool((np.abs(w) <= 1).all() and ((w != 0) == (a | b if code == 0 else a & b if code == 1 else a & ~b)).all())
+
+    @staticmethod
+    def _planes(parts):
+        """Of every triangle of the two bodies: a point, the unit normal, and the box round it."""
+        flat = [(p[t[:, 0]], np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]), p[t].min(1), p[t].max(1)) for p, t, *_ in parts]
+        at, normal, lo, hi = (np.vstack([q[k] for q in flat]) for k in range(4))
+        length = np.linalg.norm(normal, axis=1)
+        k = length > 0
+        return at[k], normal[k] / length[k][:, None], lo[k], hi[k]
+
+    def _into_the_planes(self, V, new, parts):
+        """The points `new` of a result, off by the library's single precision, moved into the planes of the triangles
+        they lie on: a flat face stays flat to the last digit."""
+        at, normal, lo, hi = self._planes(parts)
+        V, size = V.copy(), float(np.ptp(V, axis=0).max())
+        tol, new = 1e-6 * size, np.flatnonzero(new)
+        if len(new) * len(at) > 3e8:                            # (a minute's work: left as they are)
+            return V
+        for i in new:
+            k = np.flatnonzero((V[i] > lo - tol).all(1) & (V[i] < hi + tol).all(1))
+            off = np.einsum('ij,ij->i', V[i] - at[k], normal[k])
+            k, off = k[np.abs(off) < tol], off[np.abs(off) < tol]
+            if len(k):
+                move = -np.linalg.lstsq(normal[k], off, rcond=1e-3)[0]
+                if np.linalg.norm(move) < tol:
+                    V[i] += move
+        return V
+
+    def _mend_flat_faces(self, V, T, parts):
+        """What the library makes of two bodies, closed and unfolded. In a flat face that the other body cuts into it may
+        leave out a piece, put in a piece of the other side, or lay triangles on top of each other, some of them upside
+        down (closed then, of the right volume, but folded). Such a face is filled anew from its rim; what is folded
+        beyond that goes to the repair of folds.py. The caller checks that the result is closed and its volume."""
+        import folds
+        size, end = float(np.ptp(V, axis=0).max()), time.monotonic() + 20     # (a large body with many knife edges: not for ever)
+        at, normal, lo, hi = self._planes(parts)
+        bad, tried, tol = self._uncancelled(T, len(V)), set(), 1e-6 * size
+        while bad and time.monotonic() < end:
+            todo = [q for q in bad if q not in tried]
+            if not todo:
+                break
+            a, b = todo[0]
+            tried.add((a, b))
+            near = np.flatnonzero((np.abs(np.einsum('ij,ij->i', V[a] - at, normal)) < tol) & (np.abs(np.einsum('ij,ij->i', V[b] - at, normal)) < tol)
+                                  & (np.minimum(V[a], V[b]) > lo - tol).all(1) & (np.maximum(V[a], V[b]) < hi + tol).all(1))
+            for k in near:                                      # the flat faces of the two bodies this side lies in
+                new = self._face_anew(V, T, at[k], normal[k], a, size)
+                left = bad if new is None else self._uncancelled(new, len(V))
+                if len(left) < len(bad):
+                    T, bad, tried = new, left, set()
+                    break
+        done = set()
+        while not bad and time.monotonic() < end:
+            todo = [i for i in np.unique(np.concatenate(folds.find(V, T))) if tuple(T[i]) not in done]
+            if not todo:
+                break
+            n = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+            area = np.linalg.norm(n, axis=1)
+            seed = max(todo, key=lambda i: area[i])
+            done.add(tuple(T[seed]))
+            if area[seed] > 0:
+                new = self._face_anew(V, T, V[T[seed, 0]], n[seed] / area[seed], T[seed, 0], size)
+                if new is not None and not self._uncancelled(new, len(V)) and folds.count(V, new) < folds.count(V, T):
+                    T = new
+        if not bad and folds.count(V, T):
+            W, X, _ = folds.repair(V, np.hstack([T, np.zeros((len(T), 1), np.int64)]), 1e-6 * size)
+            if folds.count(W, X[:, :3]) < folds.count(V, T):
+                V, T = W, X[:, :3]
+        sides = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+        return V, T, not bad and bool((np.unique(sides, axis=0, return_counts=True)[1] == 2).all())
 
     def _subtract_through_flat_faces(self, partA, partB):
         """b subtracted from a where b passes through flat faces of a only (a wing or a strut through the
@@ -794,29 +1108,64 @@ class Model:
         # inputs, a coarse box cut by a fine sphere for one, and that must not take the caller along.
         import subprocess
         import tempfile
-        with tempfile.TemporaryDirectory(prefix='boolean_') as tmp:
-            src, out = str(Path(tmp) / 'in.npz'), str(Path(tmp) / 'out.npz')
-            np.savez(src, V0=parts[0][0], T0=parts[0][1], V1=parts[1][0], T1=parts[1][1], codes=np.array([code, 0 if code == 1 else 1]))
-            r = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--boolean', src, out], capture_output=True)
-            if r.returncode != 0 or not Path(out).exists():
-                raise OpError('%s: no result: the operation broke off inside the geometry library. The usual cause: faces of the '
-                              'two bodies in the same plane, or edges and points of one lying exactly on the other. Move one '
-                              'body by about a thousandth of its size so that it cuts clearly through the other; nothing was '
-                              'changed' % label)
-            with np.load(out) as z:
-                V, T, closed = z['V0'], z['T0'], bool(z['closed0'])
-                Vc, Tc, closed_c = z['V1'], z['T1'], bool(z['closed1'])
-        if not len(T) or not len(Tc):
-            raise OpError('%s: the two bodies do not cut each other (they are apart, or one lies wholly inside the other); '
-                          'nothing was changed' % label)
-        vol, vol_c = abs(volume(V, T)), abs(volume(Vc, Tc))
-        expected = {0: vols[0] + vols[1] - vol_c, 1: vols[0] + vols[1] - vol_c, 2: vols[0] - vol_c}[code]
-        if not closed or not closed_c or abs(vol - expected) > 1e-5 * (vols[0] + vols[1]):
-            raise OpError('%s: no clean result (the surface came out %s, volume %g where the parts give %g). The usual cause: '
-                          'faces of the two bodies in the same plane, or edges and points of one lying exactly on the '
-                          'other. Move one body by about a thousandth of its size so that it cuts clearly through the '
-                          'other; nothing was changed'
-                          % (label, 'closed' if closed else 'open', vol, expected))
+
+        def attempt(scale, turn):
+            with tempfile.TemporaryDirectory(prefix='boolean_') as tmp:
+                src, out = str(Path(tmp) / 'in.npz'), str(Path(tmp) / 'out.npz')
+                np.savez(src, V0=parts[0][0] @ turn.T * scale, T0=parts[0][1], V1=parts[1][0] @ turn.T * scale, T1=parts[1][1],
+                         codes=np.array([code, 0 if code == 1 else 1]))
+                r = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--boolean', src, out], capture_output=True)
+                if r.returncode != 0 or not Path(out).exists():
+                    raise OpError('%s: no result: the operation broke off inside the geometry library. The usual cause: faces of the '
+                                  'two bodies in the same plane, or edges and points of one lying exactly on the other. Move one '
+                                  'body by about a thousandth of its size so that it cuts clearly through the other; nothing was '
+                                  'changed' % label)
+                with np.load(out) as z:
+                    V, T, closed = z['V0'] @ turn / scale, z['T0'], bool(z['closed0'])
+                    if (scale != 1.0 or turn[0, 0] != 1.0) and len(V):
+                        # (the library works in single precision: corners that are still those of the two bodies go back exactly)
+                        from scipy.spatial import cKDTree
+                        own = np.vstack([parts[0][0], parts[1][0]])
+                        far, i = cKDTree(own).query(V)
+                        corner = (far < 1e-3 * small) & (far < 1e-6 * np.abs(own).max())
+                        V = self._into_the_planes(np.where(corner[:, None], own[i], V), ~corner, parts)
+                    Vc, Tc, closed_c = z['V1'] @ turn / scale, z['T1'], bool(z['closed1'])
+            if len(T):
+                V, T, closed = self._mend_flat_faces(V, T, parts)
+            if len(Tc) and not closed_c:
+                Vc, Tc, closed_c = self._mend_flat_faces(Vc, Tc, parts)
+            if not len(T) or not len(Tc):
+                raise OpError('%s: the two bodies do not cut each other (they are apart, or one lies wholly inside the other); '
+                              'nothing was changed' % label)
+            vol, vol_c = abs(volume(V, T)), abs(volume(Vc, Tc))
+            expected = {0: vols[0] + vols[1] - vol_c, 1: vols[0] + vols[1] - vol_c, 2: vols[0] - vol_c}[code]
+            shared = vol if code == 1 else vol_c                   # (what both have fits into the smaller one)
+            if (not closed or not closed_c or abs(vol - expected) > 1e-5 * (vols[0] + vols[1]) or not 0 < shared <= min(vols) * (1 + 1e-5)
+                    or not self._right_side_everywhere(V, T, parts, code)):
+                raise OpError('%s: no clean result (the surface came out %s, volume %g where the parts give %g). The usual cause: '
+                              'faces of the two bodies in the same plane, or edges and points of one lying exactly on the '
+                              'other. Move one body by about a thousandth of its size so that it cuts clearly through the '
+                              'other; nothing was changed'
+                              % (label, 'closed' if closed else 'open', vol, expected))
+            return V, T, vol
+
+        # The library's tolerances are plain lengths (about 1e-6): a nose of 0.75 mm cutting a box "did not cut" it.
+        # What fails as it is, is tried again with the smaller body of size one, and then with both bodies turned
+        # together (the shape stays, the result is turned back): edges and points of one that lie exactly on the
+        # other, as round numbers bring them about, are apart by the last digits then.
+        small = min(float(np.ptp(q[0], axis=0).max()) for q in parts)
+        scales = [1.0] + ([1.0 / small] if small > 0 and not 0.5 < small < 2 else [])
+        first = None
+        for scale, turn in [(q, np.eye(3)) for q in scales] + [(scales[-1], _turned(k)) for k in range(1, 7)]:
+            try:
+                V, T, vol = attempt(scale, turn)
+                break
+            except OpError as e:
+                first = first or e
+                if 'do not cut' in str(e) and scale == scales[-1]:
+                    raise first
+        else:
+            raise first
         # the patch of every new triangle: that of the nearest triangle of a or b
         if name:
             R = np.full(len(T), self._new_patch(name, 'wall'), np.int64)
@@ -870,7 +1219,8 @@ class Model:
         return 'add %s: %d triangles as %s' % (Path(path).name, len(other.T), ', '.join(added))
 
     def op_add_box(self, min, max, name='farfield', faces=None, type=None):
-        """A box; faces: optional names for (xMin, xMax, yMin, yMax, zMin, zMax), else one patch."""
+        """A box; faces: optional names for (xMin, xMax, yMin, yMax, zMin, zMax), else one patch.
+        Faces given the same name are one patch (inlet outlet sides sides sides sides)."""
         lo, hi = np.asarray(min, float), np.asarray(max, float)
         if (hi <= lo).any():
             raise OpError('box max must be greater than min in every direction')
@@ -878,13 +1228,13 @@ class Model:
         quads = [(0, 4, 6, 2), (1, 3, 7, 5), (0, 1, 5, 4), (2, 6, 7, 3), (0, 2, 3, 1), (4, 5, 7, 6)]
         names = list(faces) if faces else [name]
         if faces and len(names) != 6:
-            raise OpError('give six face names: xMin xMax yMin yMax zMin zMax')
+            raise OpError('give six face names: xMin xMax yMin yMax zMin zMax (the same name twice or more: one patch)')
         T = []
         for k, (a, b, c, d) in enumerate(quads):
             r = k if faces else 0
             T += [(a, b, c, r), (a, c, d, r)]
-        self._add(V, T, names, type)
-        return 'add box (%g %g %g) to (%g %g %g) as %s' % (*lo, *hi, ', '.join(names))
+        self._add(V, T, names, type)        # a name given again maps to the same patch (_new_patch)
+        return 'add box (%g %g %g) to (%g %g %g) as %s' % (*lo, *hi, ', '.join(dict.fromkeys(names)))
 
     def op_add_sphere(self, centre, radius, name='farfield', segments=48, type=None):
         c, r, n = np.asarray(centre, float), float(radius), int(max(8, int(segments)))
@@ -907,6 +1257,177 @@ class Model:
                 T += [(ring(i, j), ring(i + 1, j), ring(i + 1, j + 1), 0), (ring(i, j), ring(i + 1, j + 1), ring(i, j + 1), 0)]
         self._add(V, T, [name], type)
         return 'add sphere radius %g at (%g %g %g) as %s' % (r, *c, name)
+
+    @staticmethod
+    def naca4_outline(code='0012', chord=1.0, points=160, blunt=False):
+        """Outline of a NACA four-digit section (leading edge at 0 0, chord along +x): counter-clockwise from
+        the trailing edge over the upper side to the nose and back along the lower side. -> (xy, index of the
+        nose point, closed by a base: bool). code: four digits (2412: camber 2 %, at 40 %, 12 % thick). Points
+        are spaced by the cosine rule (close at the nose and the trailing edge). blunt: the standard definition
+        (last coefficient -0.1015, a trailing edge 0.25 % of the chord thick for 12 %, closed by a flat base);
+        else the sharp variant used for computations (-0.1036)."""
+        code = str(code).strip()
+        if not re.fullmatch(r'\d{4}', code):
+            raise OpError('a NACA four-digit section is given by four digits, 0012 or 2412')
+        m, p, t = int(code[0]) / 100.0, int(code[1]) / 10.0, int(code[2:]) / 100.0
+        if t <= 0:
+            raise OpError('the thickness (the last two digits) must be more than 0')
+        if m > 0 and not 0 < p < 1:
+            raise OpError('a cambered section needs the place of its highest camber (the second digit) between 1 and 9')
+        n = int(points)
+        if n < 20:
+            raise OpError('give at least 20 points per side')
+        beta = np.linspace(0, np.pi, n + 1)
+        x = 0.5 * (1 + np.cos(beta))                      # 1 -> 0
+        a4 = -0.1015 if blunt else -0.1036
+        yt = 5 * t * (0.2969 * np.sqrt(x) - 0.1260 * x - 0.3516 * x ** 2 + 0.2843 * x ** 3 + a4 * x ** 4)
+        yc, dy = np.zeros_like(x), np.zeros_like(x)
+        if m > 0:
+            f = x < p
+            yc[f] = m / p ** 2 * (2 * p * x[f] - x[f] ** 2)
+            dy[f] = 2 * m / p ** 2 * (p - x[f])
+            yc[~f] = m / (1 - p) ** 2 * (1 - 2 * p + 2 * p * x[~f] - x[~f] ** 2)
+            dy[~f] = 2 * m / (1 - p) ** 2 * (p - x[~f])
+        th = np.arctan(dy)
+        up = np.stack([x - yt * np.sin(th), yc + yt * np.cos(th)], 1)
+        lo = np.stack([x + yt * np.sin(th), yc - yt * np.cos(th)], 1)
+        if blunt:
+            pts = np.vstack([up, lo[::-1][1:]])           # back to the trailing edge's lower corner: the base closes it
+        else:
+            pts = np.vstack([up, lo[::-1][1:-1]])         # the sharp trailing edge is the first point
+        return pts * float(chord), n, bool(blunt)
+
+    def op_add_airfoil(self, code='0012', chord=1.0, z0=-0.6, z1=0.6, alpha=0.0, pivot=0.25, origin=(0, 0, 0),
+                       points=160, blunt=False, spanwise=0, names=('upper', 'lower', 'base', 'tip'), type='wall'):
+        """A wing of a NACA four-digit section, straight along z from z0 to z1, closed by flat end caps: a solid
+        for the pre-processor (a section between two side planes: make it longer than the domain and let the
+        enclosure cut it off). The leading edge is at origin (x y; z is z0..z1), the chord along +x; alpha turns
+        it nose up (towards +y) about the point `pivot` of the chord (0.25: the quarter chord). Patches: the
+        upper side, the lower side, the flat base of a blunt trailing edge and the two end caps (names in that
+        order). spanwise: the number of strips along the span (0: from the chord)."""
+        z0, z1, c = float(z0), float(z1), float(chord)
+        if c <= 0 or z1 <= z0:
+            raise OpError('the chord must be positive and the span end z1 above its start z0')
+        names = list(names) if names else ['upper', 'lower', 'base', 'tip']
+        if len(names) != 4 or len(set(names)) != 4:
+            raise OpError('give four different names: upper side, lower side, base of the trailing edge, end caps')
+        xy, nose, base = self.naca4_outline(code, c, points, blunt)
+        a = math.radians(-float(alpha))
+        q = xy - [float(pivot) * c, 0.0]
+        xy = np.stack([q[:, 0] * math.cos(a) - q[:, 1] * math.sin(a), q[:, 0] * math.sin(a) + q[:, 1] * math.cos(a)], 1) \
+            + [float(pivot) * c, 0.0] + np.asarray(origin, float)[:2]
+        m = len(xy)
+        k = int(spanwise) if int(spanwise or 0) > 0 else max(1, int(math.ceil((z1 - z0) / (0.0213 * c))))
+        zs = np.linspace(z0, z1, k + 1)
+        P = np.vstack([np.column_stack([xy, np.full(m, z)]) for z in zs])
+        T = []
+        for j in range(k):
+            for i in range(m):
+                a0, b0 = j * m + i, j * m + (i + 1) % m
+                r = 0 if i < nose else (2 if base and i == m - 1 else 1)
+                T += [(a0, b0, b0 + m, r), (a0, b0 + m, a0 + m, r)]      # outward for a counter-clockwise outline
+        segs = [(i, (i + 1) % m) for i in range(m)]
+        cap = self._fill_segments(np.column_stack([xy, np.zeros(m)]), segs, normal=(0, 0, 1))
+        e = xy[cap[:, 1]] - xy[cap[:, 0]], xy[cap[:, 2]] - xy[cap[:, 0]]
+        up = (e[0][:, 0] * e[1][:, 1] - e[0][:, 1] * e[1][:, 0]) > 0
+        cap[up] = cap[up][:, [0, 2, 1]]                                   # every cap triangle facing -z
+        for tri in cap:
+            T.append((tri[0], tri[1], tri[2], 3))                         # the z0 cap looks down
+            T.append((k * m + tri[0], k * m + tri[2], k * m + tri[1], 3))  # the z1 cap looks up
+        used = [0, 1, 3] + ([2] if base else [])
+        T = np.asarray(T, np.int64)
+        remap = np.full(4, -1)
+        remap[used] = np.arange(len(used))
+        T[:, 3] = remap[T[:, 3]]
+        n0 = len(self.P)
+        ids = np.array([self._new_patch(names[i], type or 'wall') for i in used], np.int64)
+        self.P = np.vstack([self.P, P])
+        self.T = np.vstack([self.T, T[:, :3] + n0])
+        self.R = np.r_[self.R, ids[T[:, 3]]]
+        return 'add NACA %s wing, chord %g, z %g to %g, %g deg about %g of the chord, %s trailing edge, as %s' % (
+            str(code).strip(), c, z0, z1, float(alpha), float(pivot), 'blunt' if base else 'sharp',
+            ', '.join(names[i] for i in used))
+
+    def op_add_outline(self, rows=None, shape=None, values=None, thickness=None, plane='xy', place=0.0, segments=None, types=None, fresh=False):
+        """A slab from an outline (outline.py): rows of lines, arcs, curves and circles with their patch names, or a
+        ready-made shape with its values. The flat sides are the patches back and front. fresh: in place of what is there."""
+        import outline
+        try:
+            if not rows:
+                rows, own = outline.shape(shape, values)
+                thickness = thickness or own
+            V, T, names, kinds, made = outline.slab(rows, self._fill_segments, thickness, plane, place or 0.0, segments or outline.SEGMENTS)
+        except outline.OutlineError as e:
+            raise OpError(str(e))
+        if fresh:
+            self.P, self.T, self.R, self.patches = np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0, np.int64), []
+        n = len(self.P)
+        used = {q['name'] for q in self.patches}
+        ids = []
+        for nm, kind in zip(names, kinds):
+            new, k = nm, 2
+            while new in used:                              # a name in use keeps its patch: this one gets a number
+                new = '%s_%d' % (nm, k)
+                k += 1
+            ids.append(self._new_patch(new, (types or {}).get(nm, kind)))
+        self.P = np.vstack([self.P, V])
+        self.T = np.vstack([self.T, T[:, :3] + n])
+        self.R = np.r_[self.R, np.asarray(ids, np.int64)[T[:, 3]]]
+        return 'add a slab from an outline, %.4g m thick, area %.6g m2%s, as %s' % (
+            made['thickness'], made['area'], ', %d hole%s' % (made['holes'], 's' if made['holes'] > 1 else '') if made['holes'] else '', ', '.join(names))
+
+    def op_split_by_plane(self, patches, origin, normal, name=None, type=None):
+        """Cuts patches along the line where a plane meets them; the part on the side the normal points to becomes the
+        patch `name`. The triangles are cut exactly at the line, those of the neighbours too where they share an edge."""
+        sel, names = self._selection(patches, 'the split')
+        n, o = np.asarray(normal, float).reshape(3), np.asarray(origin, float).reshape(3)
+        if not np.linalg.norm(n) > 0:
+            raise OpError('give the direction the plane faces')
+        n = n / np.linalg.norm(n)
+        d = (self.P - o) @ n
+        eps = 1e-9 * (float(np.linalg.norm(self.P.max(0) - self.P.min(0))) or 1.0)
+        d[np.abs(d) <= eps] = 0.0
+        P, new = [p for p in self.P], {}
+        for t in self.T[sel]:
+            for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+                k = (int(min(a, b)), int(max(a, b)))
+                if d[a] * d[b] < 0 and k not in new:
+                    new[k] = len(P)
+                    P.append(self.P[k[0]] + d[k[0]] / (d[k[0]] - d[k[1]]) * (self.P[k[1]] - self.P[k[0]]))
+        side = np.where(sel, d[self.T].sum(1) > 0, False)
+        T, R, S = [], [], []
+        for t, r, s, up in zip(self.T, self.R, sel, side):
+            t = [int(v) for v in t]
+            m = [new.get((min(t[i], t[(i + 1) % 3]), max(t[i], t[(i + 1) % 3]))) for i in range(3)] if new else [None] * 3
+            c = [i for i in range(3) if m[i] is not None]
+            if not c:
+                T.append(t), R.append(r), S.append(up)
+                continue
+            if len(c) == 1:
+                i = c[0]
+                a, b, q = t[i], t[(i + 1) % 3], t[(i + 2) % 3]
+                parts = [(a, m[i], q), (m[i], b, q)]
+            elif len(c) == 2:
+                i = next(k for k in range(3) if m[k] is not None and m[(k + 2) % 3] is not None)      # the corner between the two cut edges
+                a, b, q = t[i], t[(i + 1) % 3], t[(i + 2) % 3]
+                p1, p2 = m[i], m[(i + 2) % 3]
+                parts = [(a, p1, p2), (p1, b, q), (p1, q, p2)]
+            else:
+                parts = [(t[0], m[0], m[2]), (m[0], t[1], m[1]), (m[2], m[1], t[2]), (m[0], m[1], m[2])]
+            for q in parts:
+                T.append(q), R.append(r)
+                S.append(bool(s) and sum(d[v] if v < len(d) else 0.0 for v in q) > 0)
+        S = np.asarray(S, bool)
+        if not S.any() or not (np.asarray(sel).any() and (~S & np.isin(np.asarray(R), np.unique(self.R[sel]))).any()):
+            raise OpError('the plane does not cut %s: nothing was changed' % ', '.join(names))
+        self.P, self.T, self.R = np.asarray(P, float), np.asarray(T, np.int64), np.asarray(R, np.int64)
+        old = self.patches[int(self.R[np.flatnonzero(S)[0]])]
+        j = self._new_patch(name or self._unique_name(old['name'] + '_part'), type or old['type'])
+        if j in np.unique(self.R[S]):
+            raise OpError('give the new part another name than the patch it is cut from')
+        self.R[S] = j
+        self._drop_empty_patches()
+        return 'split %s along a plane: %d triangles are now %s' % (', '.join(names), int(S.sum()), name or old['name'] + '_part')
 
     def op_add_cylinder(self, p0, p1, radius, name='farfield', ends=None, segments=64, type=None):
         """A closed cylinder from p0 to p1; ends: optional names for the two end caps."""

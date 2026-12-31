@@ -35,6 +35,7 @@ SourceFiles
 #ifndef meshOctreeSlot_H
 #define meshOctreeSlot_H
 
+#include <algorithm>
 #include "VRWGraph.H"
 #include "FRWGraph.H"
 #include "meshOctreeCube.H"
@@ -64,6 +65,44 @@ public:
 
         //- feature edges contained in an octree cube
         VRWGraph containedEdges_;
+
+    //- Before the boxes for which refined(leafI) holds are refined on all
+    //- threads: room in every slot's tables of triangles for the children
+    //- of all of them, as other threads read there meanwhile
+    template<class Refined>
+    static void reserveForRefinement
+    (
+        List<meshOctreeSlot>& slots,
+        const LongList<meshOctreeCube*>& leaves,
+        const Refined& refined
+    )
+    {
+        long long nBoxes = 0, nTriangles = 0;
+        # ifdef USE_OMP
+        # pragma omp parallel for schedule(static) \
+            reduction(+ : nBoxes, nTriangles) if( leaves.size() > 10000 )
+        # endif
+        forAll(leaves, leafI)
+        {
+            const meshOctreeCube& oc = *leaves[leafI];
+            if( !oc.hasContainedElements() || !refined(leafI) )
+                continue;
+            ++nBoxes;
+            nTriangles +=
+                oc.slotPtr()->containedTriangles_.sizeOfRow
+                (
+                    oc.containedElements()
+                );
+        }
+
+        const long long most = 2147483647LL;
+        forAll(slots, slotI)
+            slots[slotI].containedTriangles_.reserveTables
+            (
+                label(std::min(8*nBoxes, most)),
+                label(std::min(8*nTriangles, most))
+            );
+    }
 };
 
 

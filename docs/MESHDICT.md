@@ -150,14 +150,14 @@ All live in the `boundaryLayers` dictionary. Defaults in brackets.
 
 | Keyword | Meaning |
 |---|---|
-| `boundaryLayerArchitecture` [legacyEnhanced] | the layer method: `legacy` (the layer code of original cfMesh, unchanged: fast, no guards, simple geometry only), `legacyEnhanced` ("Legacy enhanced" in the GUI), `constraintPlanner` (plans heights and counts before the cells are created) or `offsetLayers` (below) |
+| `boundaryLayerArchitecture` [legacyEnhanced] | the layer method: `legacy` (the layer code of original cfMesh, unchanged: fast, no guards, simple geometry only), `legacyEnhanced` ("Legacy enhanced" in the GUI; where it leaves cells that are not valid and finer cells do not mend them, the mesh is made with `constraintPlanner` instead, and the log and the GUI say so), `constraintPlanner` (plans heights and counts before the cells are created) or `offsetLayers` (below) |
 | `constraintPlanner { maxLayerStep neutralProjectionFloor heightPlanner {...} }` | planner settings |
 | `layerCellRows` [1] | local background rows available to the 3D Legacy enhanced or Constraint planner stack |
 | `targetLayerThickness` [0] | requested total wall-normal depth in metres for those methods and for `offsetLayers` (below). May be set globally or per patch. |
 | `terminationPatches` | patches where layers end (no layers grown, neighbours tapered) |
 | `excludedPatches` | skip splitting on these patches unless a matching patch entry explicitly requests two or more layers. A single sheet can remain. |
 | `optimiseLayer`, `optimisationParameters {...}` | smooth layer thickness and normals after generation |
-| `optimiseLayerBuffer` [false] | with `optimiseLayer`, protect a buffer layer during the optimisation. Much better coverage with all layers on Rotor37, at about 24% more cells; skipped safely where the buffer cannot be built. Not used with cut cells |
+| `optimiseLayerBuffer` [false] | with `optimiseLayer`, protect a buffer layer during the optimisation. Much better coverage with all layers on Rotor37, at about 24% more cells; skipped safely where the buffer cannot be built. Not used with cut cells or offset layers |
 | `postBLSnap` [false], `postBLSnapTolerance` | re-project drifted wall points onto the surface before the layers are split |
 | `cfmitchV52aFrontCensus` [false] | census of layer columns that cannot reach full depth. Diagnostic, but it costs about 30% of each pass on Rotor37; the mesh differs slightly with it off |
 | `detectGaps`, `gapThreshold`, `gapPatchPairs`, `gapLoserRing1MaxLayers`, `gapLoserRing1Suppress` (experimental) | reduce layers across narrow gaps; for a set cell count across a gap use `gapFill` below |
@@ -214,8 +214,11 @@ What it needs (clean geometry):
   (`"blade_.*"`) also sets every patch it matches: a `blade_tip` is one of them.
   Without `targetLayerThickness`: `maxFirstLayerThickness` for every layered patch and
   the same `thicknessRatio` on all of them.
-* Offset layers always uses cut cells, including with `cutCell/enabled false` or no
-  `cutCell` block. Other cut-cell settings can still tune the cut. Keep the quality loop on.
+* Without a `cutCell` block, or without `enabled` in it, the mesh outside the layers is one of
+  cut cells. With `cutCell { enabled no; }` it is snapped: the layers are cut out and built in
+  the same way, and the mesh beyond them is moved onto their outer edge and onto the walls
+  without layers. That form is new. Other cut-cell settings can still tune the cut on both.
+  Keep the quality loop on.
 
 Concave corners between layered walls, intersections with domain openings, and gaps narrower
 than two requested stacks can limit layer coverage and clearance. On the tested Rotor 37
@@ -252,6 +255,54 @@ kept its faces with 3. The log warns when it happens ("gapFill ...: WARNING: the
 ... % of the area of ... that faces the gap"), and the layer preview warns beforehand. Cut
 cells follow a gap with 3 cells.
 
+## Narrow gaps the mesher finds itself
+
+`gapFill` is for a pair of patches you name. All other gaps between walls are found before the grid is made, on cut-cell
+and on snapped meshes. A gap that is narrower than the cells there gets finer cells if that does not add too many. If it
+is still too narrow, it is sealed: the mesher fills it in its own copy of the surface, never in your geometry file.
+Nothing has to be set:
+
+```
+narrowGaps
+{
+    narrowerThan      1;    // cells (snapped: 3); gaps narrower than this get finer cells, 0 switches that off
+    cellsAcross       2;    // cells to fit across those (snapped: 4)
+    maxLevels         4;    // the most times the cells there may be halved
+    maxAddedCells     0.5;  // limit on the cells added, as a share of those along the walls
+    // seal           yes;  // on by default; writing it yourself also says that sealed gaps are meant (see below)
+    sealNarrowerThan  1;    // cells (snapped: 3); gaps still narrower than this are sealed
+    sealBelow         0;    // m; also seal every gap narrower than this, whatever the cells
+    neverSeal         ();   // patches whose gaps stay open, e.g. (blade_tip "flap.*")
+}
+```
+
+Finer cells:
+
+* The cells are halved until `cellsAcross` fit, down to the smallest cell of the quality loop. That is a quarter of the
+  smallest size you ask for, or `meshQuality/minRefinementCellSize`.
+* With cut cells, where the gap would squeeze the boundary layers to less than a quarter of their thickness, there are
+  none.
+* The first million cells added is always allowed, whatever `maxAddedCells` is.
+* The log says how many wall triangles face such a gap and about how many cells it adds.
+
+Sealing:
+
+* The defaults are measured. Cut cells follow a gap of 0.9 cells or wider every time; from 0.3 to 0.7 cells it depends on
+  where the grid falls. A snapped mesh follows a gap of 3 cells or wider; at 2.5 it depends on the grid, and 2 or
+  narrower is always lost, with no failed check. If that happens to a gap that is not sealed, one between a body and an
+  inlet or an outer boundary for example, the mesh gets `REVIEW(shape)` and the Quality tab shows the place.
+* The log and the Quality tab list the sealed gaps: between which patches, how wide, and where. The run summary has them
+  too (`sealedGaps`, `sealedGapArea`, `sealedPassages`, `sealedGapList`).
+* A sealed gap that flow would go through (short, and open to the flow at both ends, such as a tip clearance or the slot
+  of a flap) gives `REVIEW(sealed-gaps)`. Either use finer cells on those walls, or write `seal yes;` if the gap may stay
+  closed, and run again.
+* `sealBelow` works like the gap closure size of a surface wrapper. Use it for clearances and joints that do not matter
+  to the flow.
+* `neverSeal` keeps a gap open if it names one of its two walls. If the cells do not fit into it, wall can be missing
+  from the mesh there. `seal no;` does that for all gaps.
+* The parts have to be closed surfaces. For one with open edges the side the flow is on is not known, and its gaps are
+  left as they are.
+
 ## Cut cells (experimental)
 
 ```
@@ -270,7 +321,10 @@ least-squares gradient needs three directions in a cell, and that cell had two.
 
 `legacyEnhanced` and `constraintPlanner` use snapped cells when `cutCell/enabled` is false
 or omitted, and cut cells when it is true. `legacy` supports only snapped cells.
-`offsetLayers` always uses cut cells at the outer edge of the layers. Once the layers
+`offsetLayers` uses cut cells when `cutCell/enabled` is true or omitted. When it is written as
+false the mesh is a snapped one: every patch with layers gets the sum of its layers as
+`targetLayerThickness` (first height, growth and count, unless a thickness is given), and the
+constraint planner makes the layers from there. With cut cells, once the layers
 stand, a cell outside them that the cut left under `boundaryLayers/minOuterCellFraction`
 (0.05) of its largest neighbour is merged with a neighbouring cell outside the layers;
 0 switches that off.
@@ -304,7 +358,8 @@ meshQuality
     targetMaxSkewness     3.5;   // repair wherever a face exceeds this
     maxAcceptableSkewness 3.8;   // a pass at or above this counts as failing (checkMesh: 4)
     maxRefinementPasses   4;     // remeshing passes after the first one
-    minRefinementCellSize 1e-5;  // never refine below this (default maxCellSize/256)
+    faceTetPasses         0;     // of those, how many only for faces that fail the tetrahedron decomposition
+    minRefinementCellSize 1e-5;  // never refine below this (default: maxCellSize/256, or a quarter of the smallest cellSize asked for if that is less)
 }
 ```
 
@@ -332,7 +387,10 @@ the values). On each finished mesh it measures OpenFOAM's skewness and validity,
    **and around validity errors** (inverted pyramids, negative cells, faces at 90 degrees),
    and remeshes, up to `maxRefinementPasses` times.
 
-The local cell size of a face is its longest edge. Where no face can be refined at its own
+The local cell size of a face is its longest edge. In a cut mesh a face that checkMesh
+rejects and whose own size is too small to be halved is refined at the size of the octree
+cell it lies in, in every pass; the log names the first five ("faces that checkMesh rejects
+at ..."). In a snapped mesh that is the last resort only: where no face can be refined at its own
 size (half of it is under `minRefinementCellSize`, or under the seam limit below), the loop
 has one last resort before it stops: a face that checkMesh rejects (a validity error, or
 skewness above 4) and that is under half the size of the octree cell it lies in, such as a

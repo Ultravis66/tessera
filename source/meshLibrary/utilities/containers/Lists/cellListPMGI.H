@@ -30,6 +30,7 @@ Description
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 #include "SubList.H"
+#include "parallelLists.H"
 
 namespace Foam
 {
@@ -49,6 +50,8 @@ inline cellListPMG::cellListPMG()
 
 inline cellListPMG::~cellListPMG()
 {
+    cellList& all = *this;
+    forgetInnerLists(all);
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -66,6 +69,11 @@ inline void cellListPMG::setSize(const label nElmts)
         {
             Info << "Resizing cells!" << endl;
             cellList copy(label(1.5*nElmts));
+            // (each on its own: on several threads)
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(listThreads(nElmts_)) \
+                schedule(static)
+            # endif
             for(label i=0;i<nElmts_;++i)
                 copy[i].transfer(this->operator[](i));
 

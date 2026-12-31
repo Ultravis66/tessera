@@ -1,0 +1,5 @@
+app,samples,duration_s,max_threads,max_active,mean_cores,all_32_samples,rss_MiB
+cartesianMesh,1275,515.76,32,32,9.09,665,33758.0
+checkMesh,839,337.43,1,1,1.0,0,8705.64
+meshFaceTets,59,23.36,1,1,1.0,0,6122.62
+meshLayerWalk,31,12.08,1,1,1.01,0,4131.05

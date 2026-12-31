@@ -32,6 +32,11 @@
   <div id="caseMsg" class="small"></div>
   </div>
   <div class="tb-center">
+    <fieldset id="meshPath" disabled hidden>
+      <legend>3D mesh method</legend>
+      <label title="Clip Cartesian cells at the surface. Works with every layer method but original legacy."><input type="radio" name="meshPath" value="cut">Cut cell</label>
+      <label title="Move the Cartesian boundary onto the surface. Works with every layer method but offset layers."><input type="radio" name="meshPath" value="snapped">Snapped</label>
+    </fieldset>
     <button id="runMesh" class="btn primary" disabled title="Open a case first">Run mesher</button>
     <button id="stopMesh" class="btn danger" hidden title="Stop the mesher now. Use it when a run is going wrong or eating the machine's memory; the mesh of this run is not usable.">Stop mesher</button>
     <button id="partsBtn" class="btn" title="Mesh the geometry part by part: each part (a region that turns, a solid body, the rest) is a case of its own that is meshed by itself; the parts are then joined">Parts…</button>
@@ -39,6 +44,7 @@
     <button id="nextStep" class="btn primary" hidden title="Open simulation setup for this mesh">To Simulation &#8594;</button>
     <span id="runMemory" class="small muted" hidden title="Memory the mesher holds, of the machine's total"></span>
     <input id="runThreads" type="number" min="1" value="1" title="Threads the mesher uses"> <span class="muted small">threads</span>
+    <label class="small" title="Also run every OpenFOAM geometry and topology test"><input type="checkbox" id="extendedCheck" checked> Full checks</label>
     <select id="runBuild" hidden title="The build (OpenFOAM version) the run uses"></select>
     <select id="runMesher" title="3D: the mesher for every case. 2D (experimental): one cell thick between two empty planes; the surface must be the outline in the x-y plane extruded along z, with no end faces"><option value="cartesianMesh">3D</option><option value="cartesian2DMesh">2D (experimental)</option></select>
   </div>
@@ -62,22 +68,26 @@
         <div class="row buttons"><button class="btn primary" id="prepOpenPath">Open</button><button class="btn" id="prepBrowse">Browse…</button></div>
         <div class="row" id="prepCadRow" hidden title="A CAD file holds exact faces; they are turned into triangles when it is opened."><label title="How finely a CAD file's curved faces are turned into triangles">CAD detail</label><input id="prepCadCircle" type="number" value="48" min="6" max="720" step="1" style="width:64px" title="Triangle edges round a full circle on curved faces: more is finer"> <span class="muted small">per circle</span> <input id="prepCadMax" type="number" value="5" min="0.01" max="100" step="any" style="width:56px" title="Longest triangle edge, in percent of the model's size"> <span class="muted small">% max</span></div>
         <p class="small" id="prepCadNote" hidden></p>
-        <p class="small muted">or <label class="linkish" for="prepFile">a file from this PC</label><input id="prepFile" type="file" accept=".stl,.fms,.obj,.vtk,.ftr,.step,.stp,.iges,.igs,.brep" hidden> · <a href="#" class="linkish" id="prepFromCase" title="The surface of the case open in the Mesher">the open case's surface</a></p>
+        <p class="small muted">or <label class="linkish" for="prepFile">a file from this PC</label><input id="prepFile" type="file" accept=".stl,.fms,.obj,.vtk,.ftr,.step,.stp,.iges,.igs,.brep" hidden> · <a href="#" class="linkish" id="prepFromCase" title="The surface of the case open in the Mesher">the open case's surface</a> · <a href="#" class="linkish" id="prepAirfoil" title="A wing of a NACA four-digit section made here (0012, 2412, ...): a new geometry, or a part added to the open one">a NACA airfoil…</a> · <a href="#" class="linkish" id="prepOutline" title="A slab for a 2D mesh: a ball in a tube, a pipe, a cylinder in a channel, a nozzle, a step, ... with your dimensions, or your own table of lines, arcs and curves">a slab from an outline…</a></p>
         <div class="row buttons" id="prepAddRow" hidden><button class="btn" id="prepAddPart" title="Another part for the same model (a body into a domain, a second body): its patches are added to the open geometry.">Add a part…</button></div>
         <p class="small muted" id="prepChecks"></p>
       </div></details>
 
-      <details class="group"><summary>Units, scale, move, rotate</summary><div class="body">
-        <div class="row"><label>Scale</label><input id="prepScale" type="text" placeholder="1 number, or x y z" spellcheck="false" style="width:130px" title="One factor for all directions (0.001), or three: 1 1 2 doubles the size along z only. About the origin.">
-          <button class="btn" id="prepDoScale">Scale</button>
-          <button class="btn ghost" data-scale="0.001" title="millimetres to metres">mm → m</button>
-          <button class="btn ghost" data-scale="0.0254" title="inches to metres">in → m</button></div>
+      <details class="group" id="prepUnits"><summary>Units, scale, move, rotate</summary><div class="body">
+        <p class="small" id="prepSizeNow" title="The size of the whole geometry as it is now. The mesher and the solver read these numbers as metres."></p>
+        <div class="row"><label>Units</label><select id="prepUnitFrom" title="The unit the geometry was drawn in"><option value="0.001" selected>mm</option><option value="0.01">cm</option><option value="1">m</option><option value="0.0254">in</option><option value="0.3048">ft</option></select>
+          <span class="muted small">to</span><select id="prepUnitTo" title="The unit to convert to (metres for a case)"><option value="1" selected>m</option><option value="0.001">mm</option><option value="0.01">cm</option><option value="0.0254">in</option><option value="0.3048">ft</option></select>
+          <button class="btn" id="prepDoUnits" title="Scale the geometry once from the first unit to the second. Each press scales again.">Convert</button></div>
+        <div class="row"><label>Scale by</label><input id="prepScale" type="text" class="wide" placeholder="0.001, or x y z" spellcheck="false" title="One factor for all directions (0.001), or three: 1 1 2 doubles the size along z only. About the origin.">
+          <button class="btn" id="prepDoScale">Scale</button></div>
         <div class="row"><label>Move by</label><input id="prepMove" class="wide" placeholder="dx dy dz" spellcheck="false"><button class="btn" id="prepDoMove">Move</button></div>
         <div class="row"><label>Rotate</label><select id="prepRotAxis"><option>x</option><option>y</option><option selected>z</option></select>
-          <input id="prepRotAngle" type="number" value="90" step="any" style="width:70px"> <span class="muted small">deg</span><button class="btn" id="prepDoRotate">Rotate</button></div>
+          <input id="prepRotAngle" type="number" value="90" step="any" style="width:52px"> <span class="muted small">deg</span><button class="btn" id="prepDoRotate">Rotate</button></div>
+        <div class="row"><label>about</label><input id="prepRotOrigin" class="wide" spellcheck="false" placeholder="x y z (empty: the geometry centre)" title="The point the rotation axis passes through. Empty: the centre of the geometry's bounding box (shown greyed). 0 0 0 for the origin."></div>
         <div class="row"><label>Mirror</label><select id="prepMirAxis"><option>x</option><option>y</option><option>z</option></select>
-          <span class="muted small">=</span><input id="prepMirPos" type="number" value="0" step="any" style="width:70px">
-          <label class="small"><input type="checkbox" id="prepMirKeep"> keep original</label><button class="btn" id="prepDoMirror">Mirror</button></div>
+          <span class="muted small">=</span><input id="prepMirPos" type="number" value="0" step="any" style="width:58px">
+          <button class="btn" id="prepDoMirror">Mirror</button></div>
+        <div class="row"><label></label><span class="small"><input type="checkbox" id="prepMirKeep"> <label for="prepMirKeep">keep the original as well</label></span></div>
       </div></details>
 
       <details class="group" open><summary>Patches</summary><div class="body">
@@ -99,10 +109,11 @@
       </div></details>
 
       <details class="group" id="prepFeatureGroup"><summary>Chamfer, blend and heal</summary><div class="body">
-        <div class="row"><label for="prepFeatureOp">Operation</label><select id="prepFeatureOp"><option value="chamfer">Chamfer</option><option value="blend">Round blend</option><option value="remove_and_heal">Remove and heal</option></select></div>
+        <div class="row"><label for="prepFeatureOp">Operation</label><select id="prepFeatureOp"><option value="chamfer">Chamfer</option><option value="blend">Round blend</option><option value="remove_and_heal">Remove and heal</option><option value="close_gap">Close gap</option><option value="fill_corner">Fill corner</option></select></div>
         <p class="small muted" id="prepFeatureHint"></p>
         <p class="small" id="prepFeatureSelection"></p>
         <div class="row" id="prepFeatureSizeRow"><label for="prepFeatureSize" id="prepFeatureSizeLabel">Setback</label><input id="prepFeatureSize" type="number" min="0" step="any" placeholder="model units" class="wide"></div>
+        <div class="row" id="prepFeatureAngleRow" hidden><label for="prepFeatureAngle">Narrower than</label><input id="prepFeatureAngle" type="number" value="80" min="10" max="150" step="5" style="width:70px" title="Only where the two walls stand closer to each other than this is the corner filled"> <span class="muted small">degrees between the walls</span></div>
         <div class="row" id="prepFeatureSegmentsRow" hidden><label for="prepFeatureSegments">Arc segments</label><input id="prepFeatureSegments" type="number" value="8" min="2" max="32"></div>
         <div class="row"><label for="prepFeatureName">Result patch</label><input id="prepFeatureName" class="wide" spellcheck="false"></div>
         <div class="row buttons"><button class="btn primary" id="prepFeatureApply" disabled>Apply chamfer</button></div>
@@ -110,7 +121,7 @@
 
       <details class="group" id="prepEncGroup"><summary>Far field / enclosure</summary><div class="body">
         <p class="small muted">The shape is drawn in the view while this section is open and follows the numbers as you type. Nothing is added until you press Add enclosure.</p>
-        <div class="row"><label>Shape</label><select id="prepEncShape"><option value="box">box</option><option value="sphere">sphere</option><option value="cylinder">cylinder</option></select>
+        <div class="row"><label>Shape</label><select id="prepEncShape"><option value="box">box</option><option value="sphere">sphere</option><option value="cylinder">cylinder</option><option value="disk" title="A flat cylinder along z with symmetry planes as its two flat faces: the far field of a wing section (external aerodynamics in 2D)">disk (section between side planes)</option></select>
           <button class="btn ghost" id="prepEncSuggest" title="Sizes from the geometry: this many body lengths of room">Suggest</button>
           <input id="prepEncFactor" type="number" value="5" min="0.1" step="any" style="width:60px" title="Room around the body, in body lengths"></div>
         <div class="row"><label id="prepEncL1">min x y z</label><input id="prepEncA" class="wide" spellcheck="false"></div>
@@ -119,7 +130,7 @@
         <div class="row"><label>Patch name</label><input id="prepEncName" class="wide" value="farfield" spellcheck="false"></div>
         <div class="row"><label>Type</label><select id="prepEncType" title="A far field or enclosure is a flow boundary (patch); a wall makes the shape a solid body or a duct"><option value="patch">patch (flow boundary)</option><option value="wall">wall (a body, or a duct)</option></select></div>
         <div class="row" id="prepEncFacesRow"><label></label><label class="small"><input type="checkbox" id="prepEncFaces"> a patch for each face</label></div>
-        <div class="row" id="prepEncEndsRow" hidden><label>Their names</label><input id="prepEncEndNames" class="wide" spellcheck="false" title="Names of the faces, separated by spaces"></div>
+        <div class="row" id="prepEncEndsRow" hidden><label>Their names</label><input id="prepEncEndNames" class="wide" spellcheck="false" title="Names of the faces, separated by spaces. For a box: xMin xMax yMin yMax zMin zMax; a name given more than once makes those faces one patch (inlet outlet sides sides sides sides)"></div>
         <div class="row"><label></label><label class="small" title="For a body that is longer than the enclosure (a wing between two side planes, a strut through a duct): the part outside is cut off and the enclosure's faces get the body's outline as a hole. Leave it off for a body that lies wholly inside."><input type="checkbox" id="prepEncCut"> the body sticks out through it: cut it off there</label></div>
         <div class="row buttons"><button class="btn primary" id="prepEncAdd">Add enclosure</button></div>
       </div></details>
@@ -169,7 +180,7 @@
       <details class="group" open><summary>Export</summary><div class="body">
         <div class="row"><label>Name</label><input id="prepExpName" class="wide" placeholder="case / file name" spellcheck="false"></div>
         <div class="row"><label>In folder</label><input id="prepExpFolder" class="wide" spellcheck="false" title="The folder the case (or the geometry file) is made in: your project folder. It is added to the folders the Mesher lists cases from. Empty: the default case folder."><button class="btn" id="prepExpBrowse">Browse…</button></div>
-        <p class="small muted" id="prepExpWhere"></p>
+        <p class="small muted" id="prepExpWhere" style="min-height:2.8em" title="(the height is kept, so the buttons below do not move when the path appears)"></p>
         <div class="row"><label>Format</label><select id="prepExpFormat"><option value="fms">.fms (patches with types)</option><option value="stl">.stl</option></select></div>
         <div class="row"><label>Sharp edges</label><input id="prepExpAngle" type="number" value="30" min="0" step="1" style="width:70px"> <span class="muted small">degrees kept as feature edges in the .fms (0: none)</span></div>
         <div class="row buttons">
@@ -204,10 +215,11 @@
       <div class="row">
         <label>Normal</label>
         <div class="seg" id="sliceAxis">
-          <button data-axis="x" class="active">X</button><button data-axis="y">Y</button><button data-axis="z">Z</button>
+          <button data-axis="x" class="active">X</button><button data-axis="y">Y</button><button data-axis="z">Z</button><button data-axis="n" title="Any direction: type the normal (a plane through the axis of a rotor: a normal across the axis)">Other</button>
         </div>
       </div>
-      <div class="row"><label>Position</label><input type="range" id="slicePos" min="0" max="1000" value="500"><span id="slicePosVal" class="val"></span></div>
+      <div class="row" id="sliceNormalRow" hidden><label for="sliceNormal">Normal</label><input id="sliceNormal" value="1, 0, 0" title="nx, ny, nz (need not be of unit length)" style="width:9em"></div>
+      <div class="row"><label>Position</label><input type="range" id="slicePos" min="0" max="1000" value="500"><input type="number" id="slicePosNum" step="any" class="val" title="Distance of the plane from the origin along the normal (m): type an exact position" style="width:6.5em"></div>
       <div class="row">
         <label>Mode</label>
         <div class="seg" id="sliceMode">
@@ -289,14 +301,21 @@
 
   <main id="viewport">
     <div id="viewToolbar">
-      <button class="btn ghost" data-view="reset" title="Fit view">Fit</button>
+      <button class="btn ghost" data-view="reset" title="Fit everything to the view">Fit</button>
+      <button class="btn ghost" id="fitTicked" data-view="ticked" title="Fit the selected parts to the view. Click a part in the view or its name in the list to select it (Ctrl+click for more)">Fit selected</button>
       <button class="btn ghost" data-view="x" title="Look along X">X</button>
       <button class="btn ghost" data-view="y" title="Look along Y">Y</button>
       <button class="btn ghost" data-view="z" title="Look along Z">Z</button>
+      <button class="btn ghost" id="pickPivot" title="Click a point on the surface: the view turns about it from then on. Click this button again to turn about the middle of the view.">Rotation point</button>
       <button class="btn ghost" id="toggleEdges" title="Grid lines">Edges</button>
+      <button class="btn ghost" id="toggleMeasure" title="Ruler: click two points on the surface for the distance between them (Esc ends it). Right-click for the size of the ticked patches.">Measure</button>
+      <button class="btn ghost" id="toggleOrigin" title="Axes at the origin (0 0 0), on or off">Origin</button>
       <button class="btn ghost" id="screenshot" title="Save a PNG">PNG</button>
-      <button class="btn ghost" id="toggleLog" title="Mesher log (opens by itself while a run is going)">Log</button>
+      <button class="btn ghost" id="pictureStyle" title="Picture style: lit light-grey surfaces with thin dark edges, for figures">Picture</button>
+      <button class="btn ghost" id="pictureOpen" title="Picture at a chosen resolution (download or save into the case), exact views and saved camera views">Views…</button>
+      <button class="btn ghost" id="toggleLog" title="Log of the mesher; on the Simulation and Results pages the solver output">Log</button>
     </div>
+    <div id="measureBox" hidden><button id="measureClose" title="Clear">×</button><div id="measureText"></div></div>
     <div id="wallLegend" hidden><b id="wallLegendTitle"></b><div id="wallScale"></div><span id="wallLegendText"></span><div id="wallPicked"></div></div>
     <div id="legend" hidden><div class="bar"></div><div class="lbl"><span id="legMin"></span><span id="legTitle"></span><span id="legMax"></span></div></div>
     <div id="solveBar" hidden></div>
@@ -306,16 +325,16 @@
     <div id="logdock" hidden>
       <div id="loggrip" title="Drag to resize"></div>
       <div class="loghead">
-        <b>Log</b> <select id="logFile" title="Which log"></select> <span id="logState" class="small"></span>
+        <b id="logTitle">Log</b> <select id="logFile" title="Which log"></select> <span id="logState" class="small"></span>
         <span class="spacer"></span>
-        <label class="small" title="Only the lines that say what the mesher is doing"><input type="checkbox" id="logKey" checked> key steps</label>
+        <label class="small" id="logKeyLabel" title="Only the lines that say what the mesher is doing"><input type="checkbox" id="logKey" checked> key steps</label>
         <input id="logFilter" placeholder="filter…" class="small" spellcheck="false">
         <label class="small" title="Keep the newest line in view"><input type="checkbox" id="logFollow" checked> follow</label>
         <button class="btn ghost" id="logClose" title="Hide the log">✕</button>
       </div>
       <pre id="logBody"></pre>
     </div>
-    <div id="hint" class="muted small">Left drag: rotate · Right drag: pan · Wheel: zoom · Right click a patch: options</div>
+    <div id="hint" class="muted small">Left drag: rotate (any way round) · Right drag: pan · Wheel: zoom · Right click a patch: options</div>
   </main>
 
   <aside id="aipanel">
@@ -326,7 +345,9 @@
         <option value="claude-code">Claude — my subscription (via Claude Code, no key)</option>
         <option value="codex">ChatGPT — my plan (via Codex CLI, no key)</option>
         <option value="anthropic">Claude API (key)</option>
-        <option value="openai">OpenAI-compatible API (key: GPT, Azure, or local model)</option></select></div>
+        <option value="gemini">Gemini API (key)</option>
+        <option value="deepseek">DeepSeek API (key)</option>
+        <option value="openai">OpenAI-compatible API (key: GPT, Azure, other providers, or local model)</option></select></div>
       <p id="aiSubNote" class="muted small" hidden>Uses the command-line tool on this machine, logged in with your account (run <code>claude</code> or <code>codex login</code> once in a terminal if it asks). Usage counts against your plan.</p>
       <div class="row"><label>Model</label><input id="aiModel" class="wide" list="aiModelList" placeholder=""><datalist id="aiModelList"></datalist></div>
       <div class="row"><label></label><button class="btn" type="button" id="aiListModels">List models for my key</button></div>
@@ -335,18 +356,23 @@
       <div class="row" id="aiKeyRow"><label>API key</label><input id="aiKey" type="password" class="wide" autocomplete="off" placeholder="paste key"></div>
       <div class="row" style="align-items:flex-start"><label>May</label><div class="small">
         <label><input type="radio" name="aiAccess" value="read" checked> diagnose and explain only (look at results, settings, failed cells, solver setups and runs, geometry; preview changes)</label><br>
-        <label><input type="radio" name="aiAccess" value="write"> also create new cases (from changes or geometry files), run the mesher, change and write solver setups, start and stop flow runs (after you agree)</label>
-        <div class="muted">Never: edit code, read files other than cases and geometry files, delete, or overwrite an existing mesh or geometry file.</div></div></div>
+        <label><input type="radio" name="aiAccess" value="write"> also create new cases (from changes or geometry files), run the mesher, change and write solver setups, start and stop flow runs (after you agree)</label><br>
+        <label><input type="radio" name="aiAccess" value="full"> also work on its own: carry out a whole plan you agreed to (hours if need be), write and run its own check scripts, read the web, keep notes, publish to your GitHub (you allow each time)</label>
+        <div class="muted" id="aiFullNote" hidden>Its scripts run locked in: no network, and they can write only into the folder <code>.assistant</code> of your case folder. They can read the files on this machine, except hidden folders (keys, passwords, browsers) and Windows drives, and what they print goes to the provider. Its notes are files there too (<code>.assistant/notes</code>), so they stay when the GUI is closed. Long work uses many tokens of your plan or key. The search in the web comes with Claude and ChatGPT; other models can open pages by their address.</div>
+        <div class="muted">Never: change Tessera itself, read files other than cases and geometry files (with full access its scripts can), delete your cases, or overwrite an existing mesh or geometry file.</div></div></div>
       <div class="row buttons"><button class="btn primary" type="submit">Use for this session</button><button class="btn ghost" type="button" id="aiClearKey">Remove key</button><button class="btn ghost" type="button" id="aiClose">Close</button></div>
-      <p class="muted small"><b>Nothing is saved:</b> provider, model and key are kept in memory only, never written to disk
-        or sent back to the browser, and are forgotten when the GUI closes — sign in again each session.
-        <b>Privacy:</b> your questions and what the assistant reads (settings, reports, mesh coordinates) go to this provider.
+      <p class="muted small"><b>Not saved:</b> provider, model, key and conversation are kept in memory only, never written to disk
+        (the key is not sent back to the browser either), and are forgotten when the GUI closes — sign in again each session.
+        <b>Privacy:</b> your questions and what the assistant reads (settings, reports, mesh coordinates, pictures it looks at) go to this provider.
         For CUI or export-controlled work, use a provider your organisation has approved, or a local model (e.g. Ollama: endpoint
         <code>http://localhost:11434/v1</code>, no key). The assistant's geometry tools send surface facts
         (sizes, gaps, coordinates) to this provider.</p>
     </form>
     <div id="chat"></div>
-    <div id="chatActions" class="muted small"></div>
+    <div id="chatAsk" hidden></div>
+    <div class="row" id="chatBar"><span id="chatActions" class="muted small grow"></span>
+      <button class="btn" type="button" id="chatStop" hidden title="Stop the assistant and its scripts. Meshes and flow runs it started go on.">Stop</button>
+      <button class="btn ghost" type="button" id="chatNew" title="Forget this conversation and start a new one">New conversation</button></div>
     <form id="chatForm">
       <textarea id="chatInput" rows="3" placeholder="Ask about this mesh or its settings… (Enter to send)"></textarea>
       <button class="btn" type="submit">Send</button>

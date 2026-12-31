@@ -53,6 +53,9 @@ def patch_targets(name, layers, global_settings, patches, totals, firsts, is_3d,
             matched = False
         if matched:
             physical = settings.get('targetLayerThickness', physical)
+    if not physical:
+        # (offset layers on a snapped mesh: the sum of the layers, which the plan has worked out)
+        physical = layers.get('targetLayerThickness')
     n, ratio = layers['nLayers'], layers['thicknessRatio']
     cap = layers.get('maxFirstLayerThickness')
     has_cap = cap is not None and np.isfinite(cap) and cap > 0

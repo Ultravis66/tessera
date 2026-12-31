@@ -3,7 +3,7 @@
 """Recorded views ("scenes", movies made during the run): the function objects the solver setup writes, real tiny runs
 that record them, the reader, the stitching of frames into a video, and drawing frames without a browser.
 
-    tests/solver/movies/run.py [--version 14|13|both] [--only files,transient,dambreak,splitpost,parallel,moving,stitch,render]
+    tests/solver/movies/run.py [--version 14|13|both] [--only files,transient,dambreak,splitpost,parallel,moving,meshlines,stitch,render]
                                [--work DIR]
 
 files      For each version, no run: the function objects of a scene with a plane cut, an iso-surface of Q and a
@@ -31,6 +31,11 @@ splitpost  No flow run: the serial dam break's saved times (0, 0.05, 0.1 s), spl
 moving     The obstacle as a body moved by its acceleration alone (a dry run of the 6-DoF mover, the flow solved
            around it), 0.05 s: the recorded wall is where the moved mesh's wall is (to float rounding) and has moved
            with the body; the plane cut keeps cutting the moving mesh.
+meshlines  No flow run: the mesh lines of a plane cut (view.layers[i].meshLines) in a case whose mesh changes on the way
+           (another mesh in 0.05/polyMesh, none in 0.1: the one of 0.05 still holds), the plane halfway through, in the
+           faces of the mesh. At each time the lines of the recorded file and of the saved fields are those of the mesh of
+           that time, counted by hand, and the cut has no holes; they are sent only when asked for; drawn with the view's
+           key or with --mesh-lines (the same picture), not without.
 stitch     tools/post/stitch.py on synthetic numbered frames: a GIF with as many frames as files and 1/fps each (to
            the hundredth of a second a GIF keeps); with a fake ffmpeg on the PATH (a script that records its
            arguments) the documented call; without one the plain line, exit 0, the GIF written.
@@ -225,8 +230,14 @@ def files(work, bashrc, tag):
           'an iso-surface of speed through a magnitude function object; vorticity computed; arrows sample U')
     m5 = S.set_scene(case, base, 'bad', {'every': 'steps', 'steps': 4, 'layers': [{'kind': 'iso', 'of': 'U:x', 'value': 0.5, 'field': 'p'},
                                                                                 {'kind': 'slice', 'origin': [0, 0, 0], 'normal': [0, 0, 1], 'field': 'T'}]})
-    msgs = [q['message'] for q in S.problems(case, m5) if q['level'] == 'error']
-    check(any('iso-surface of U:x' in x for x in msgs) and any('T is not computed' in x for x in msgs), 'a component as iso-surface and a field the setup lacks are refused (%s)' % msgs)
+    m5 = S.set_scene(case, m5, 'good', {'every': 'steps', 'steps': 4, 'layers': [CUT]})
+    said = [q for q in S.problems(case, m5) if q.get('risk')]
+    msgs = [q['message'] for q in said]
+    check(any('iso-surface of U:x' in x for x in msgs) and any('T is not computed' in x for x in msgs), 'a component as iso-surface and a field the setup lacks are named (%s)' % msgs)
+    check(all(q['level'] == 'warning' and 'continues without this view' in q['message'] for q in said)
+          and not any(q['level'] == 'error' for q in S.problems(case, m5)), 'they are warnings: the run goes on without that view')
+    fo5 = functions_of(case, m5)
+    check('scene_good_1' in fo5 and not any(k.startswith('scene_bad') for k in fo5), 'the view that cannot be recorded is left out, the other is written (%s)' % sorted(fo5))
     try:
         S.set_scene(case, base, 'lines', {'layers': [{'kind': 'streamlines', 'field': 'U'}]})
         check(False, 'streamlines are refused')
@@ -255,8 +266,8 @@ def files(work, bashrc, tag):
     m = S.set_value(case, m, 'scenes.wake.interval', 0.025)
     check('scenes.wake.steps' in paths and m['scenes']['wake']['interval'] == 0.025 and functions_of(case, m)['scene_wake_1'].get('writeInterval') == '0.025',
           'the interval is a setting of the form (%s) and set through it' % ', '.join(p for p in paths if p))
-    no = [s['id'] for s in S.form(case, base)['sections']]
-    check('scenes' not in no, 'without scenes the form has no such section')
+    none = [f.get('path') for s in S.form(case, base)['sections'] if s['id'] == 'scenes' for f in s['fields'] if str(f.get('path')).startswith('scenes.')]
+    check(not none, 'without scenes the form has no setting of one')
 
 
 # ---------------------------------------------------------------- the runs --
@@ -539,6 +550,78 @@ def moving(work, bashrc, tag):
     check(cut is not None and cut.GetNumberOfCells() > 1000, 'the plane cut of the moving mesh at the end: %d faces' % (cut.GetNumberOfCells() if cut else 0))
 
 
+# -------------------------------------------------------------- mesh lines --
+def mesh_lines(work, bashrc, tag):
+    print('== the mesh lines of a plane cut, on a mesh that changes (%s)' % tag)
+    import fields as F
+    import scenes as SC
+    from PIL import Image
+    case, finer = work / 'mesh_lines', work / 'mesh_lines_finer'
+    for d in (case, finer):
+        shutil.rmtree(d, ignore_errors=True)
+    obstacle_mesh(case, bashrc, nz=2)
+    want = {'0': grid_count()}
+    keep = NX[:], NY[:]
+    NX[:], NY[:] = [2 * n for n in NX], [2 * n for n in NY]
+    try:
+        obstacle_mesh(finer, bashrc, nz=4)
+        want['0.05'] = want['0.1'] = grid_count()
+    finally:
+        NX[:], NY[:] = keep
+    m = model_of(case, CHANNEL, write=False)
+    view = {'camera': {'position': [0.1, 0.0, 0.6], 'target': [0.1, 0.0, 0.005], 'up': [0, 1, 0], 'fov': 35, 'aspect': 2.0},
+            'ranges': {'U': {'mode': 'fixed', 'min': 0.0, 'max': 2.0}}}
+    m = S.set_scene(case, m, 'plain', {'every': 'steps', 'steps': 1, 'layers': [CUT], 'view': view})
+    m = S.set_scene(case, m, 'lines', {'every': 'steps', 'steps': 1, 'layers': [CUT], 'view': dict(view, layers=[{'visible': True, 'opacity': 1, 'meshLines': True}])})
+    check(m['scenes']['lines']['view']['layers'][0].get('meshLines') is True, 'the view keeps its mesh lines')
+    m.setdefault('px', {})['refine'] = {'on': True}
+    S.write(case, m)
+    at = [float(x) for x in functions_of(case, m)['scene_lines_1']['surfaces']['layer1']['point'].strip('()').split()]
+    check(0 < abs(at[2] - 0.005) < 1e-6 and at[:2] == [0.1, 0.0], 'cells split on the way: the recorded plane is moved out of the faces by %.2g m' % abs(at[2] - 0.005))
+    control = case / 'system' / 'controlDict'               # (from the first time on, not from the last one saved)
+    control.write_text(re.sub(r'startFrom\s+latestTime', 'startFrom startTime', control.read_text()))
+    for t in ('0.05', '0.1'):
+        shutil.copytree(case / '0', case / t)
+    shutil.copytree(finer / 'constant' / 'polyMesh', case / '0.05' / 'polyMesh')
+    r = subprocess.run(['bash', '-c', 'source "$1" >/dev/null 2>&1; cd "$2" && foamPostProcess -time 0: > log.foamPostProcess 2>&1', '_', bashrc, str(case)])
+    times = SC.scene_times(case, m, 'lines')
+    if not check(r.returncode == 0 and times == ['0', '0.05', '0.1'], 'recorded at %s (see %s)' % (', '.join(times), case / 'log.foamPostProcess')):
+        return
+    for t in times:
+        pd = SC.layer_surface(case, m, 'lines', 1, t)
+        got = (pd.GetNumberOfPolys(), len(F.mesh_edges(pd)[1]))
+        fr = SC.frame(case, m, 'lines', t, mesh_lines=[1])['layers'][0]['parts'][0]
+        check(got == want[t] and fr.get('lineCount') == want[t][1], 'recorded at %s: %d cells cut and %d mesh lines (%d and %d)' % ((t,) + got + want[t]))
+        saved = F.plane_lines(case, t, 'U', CUT['origin'], CUT['normal'], m)
+        check(saved['lineCount'] == want[t][1], 'saved fields at %s: %d mesh lines (%d)' % (t, saved['lineCount'], want[t][1]))
+    check('lineCount' not in SC.frame(case, m, 'lines', '0.05')['layers'][0]['parts'][0]
+          and 'lineCount' not in F.slice(case, '0.05', 'U', CUT['origin'], CUT['normal'], m), 'not sent unless asked for')
+    # drawn: with matplotlib (no display needed), with VTK where there is a display
+    script = REPO / 'tools' / 'post' / 'scene_frames.py'
+    for way in [['--2d']] + ([[]] if os.environ.get('DISPLAY') else []):
+        for source in ([], ['--from-results']):
+            pic = {}
+            for key, name, more in (('plain', 'plain', []), ('view', 'lines', []), ('switch', 'plain', ['--mesh-lines'])):
+                out = case / 'images' / key
+                r = subprocess.run([sys.executable, str(script), str(case), name, '--out', str(out), '--clear', '--size', '1280x960'] + way + source + more,
+                                   capture_output=True, text=True)
+                pics = sorted(out.glob('frame_*.png'))
+                if not check(r.returncode == 0 and pics, '%s %s: %d pictures %s' % (key, ' '.join(way + source), len(pics), r.stderr.strip()[-200:])):
+                    return
+                pic[key] = [np.asarray(Image.open(p).convert('RGB'), int) for p in pics]
+            changed = [int((np.abs(a - b).max(2) > 20).sum()) for a, b in zip(pic['plain'], pic['view'])]
+            check(min(changed) > 5000, '%s: the mesh lines are seen on every frame (%s pixels)' % (' '.join(way + source) or 'VTK', ', '.join(map(str, changed))))
+            check(all((a == b).all() for a, b in zip(pic['view'], pic['switch'])), 'the same picture with --mesh-lines')
+            if not source:
+                check(changed[1] > 1.3 * changed[0], 'more lines on the finer mesh')
+
+
+def grid_count():
+    """(cells, edges) of one layer of the obstacle's mesh in the plane: the grid less the block of the obstacle."""
+    nx, ny = sum(NX), sum(NY)
+    return nx * ny - NX[1] * NY[1], (nx + 1) * ny - (NX[1] - 1) * NY[1] + (ny + 1) * nx - (NY[1] - 1) * NX[1]
+
+
 # ------------------------------------------------------------------ stitch --
 def stitch_test(work):
     print('== stitching frames into a video (tools/post/stitch.py)')
@@ -627,7 +710,7 @@ def render(work, tag, dam_case):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--version', default='both', choices=['14', '13', 'both'])
-    ap.add_argument('--only', default='files,transient,dambreak,splitpost,moving,stitch,render')
+    ap.add_argument('--only', default='files,transient,dambreak,splitpost,moving,meshlines,stitch,render')
     ap.add_argument('--work', default=str(REPO / 'work' / 'solver_tests' / 'movies'))
     a = ap.parse_args()
     only = a.only.split(',')
@@ -650,6 +733,8 @@ def main():
             parallel(work, bashrc, tag, serial)
         if 'moving' in only:
             moving(work, bashrc, tag)
+        if 'meshlines' in only:
+            mesh_lines(work, bashrc, tag)
         if 'render' in only and v == (['14', '13'] if a.version == 'both' else [a.version])[0]:
             render(work, tag, serial)
     if 'stitch' in only:

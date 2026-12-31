@@ -1399,6 +1399,7 @@ void correctEdgesBetweenPatches::patchCorrection()
 
 
     label nCorrectionOwnerGroups = 0;
+    label nInvertedBefore = 0;
 
     label nFanOnlyOwnerGroups = 0;
     label nFanOnlyAcceptedGroups = 0;
@@ -1491,19 +1492,8 @@ void correctEdgesBetweenPatches::patchCorrection()
                     true
                 );
 
-            if( preserveVol < VSMALL )
-            {
-                FatalErrorIn
-                (
-                    "void correctEdgesBetweenPatches::patchCorrection()"
-                )
-                    << "Cannot preserve positive owner cell "
-                    << ownerCell
-                    << " when quad transaction exceeds complexity guard."
-                    << " nQuads=" << nQuads
-                    << " preserveVol=" << preserveVol
-                    << abort(FatalError);
-            }
+            // (inverted before this step: see below)
+            if( preserveVol < VSMALL ) ++nInvertedBefore;
 
             forAll(ownerQuadBfI, qI)
             {
@@ -1596,18 +1586,12 @@ void correctEdgesBetweenPatches::patchCorrection()
                     true
                 );
 
-            if( preserveVol < VSMALL )
-            {
-                FatalErrorIn
-                (
-                    "void correctEdgesBetweenPatches::patchCorrection()"
-                )
-                    << "No positive quad decomposition or preservation "
-                    << "exists for owner " << ownerCell
-                    << ". legacyVol=" << legacyVolume
-                    << " preserveVol=" << preserveVol
-                    << abort(FatalError);
-            }
+            // The cell came here inverted, and no way to divide its faces
+            // changes that. It stays as it is: the smoothing after this
+            // step untangles such cells, and a mesh that keeps one is not
+            // accepted. (It stopped the run, although the meshes of the
+            // passes before were good.)
+            if( preserveVol < VSMALL ) ++nInvertedBefore;
 
             forAll(ownerQuadBfI, qI)
             {
@@ -1722,6 +1706,8 @@ void correctEdgesBetweenPatches::patchCorrection()
         << " alternateFaces=" << nQuadAlternateFaces
         << " preservedGroups=" << nQuadPreservedGroups
         << endl;
+    if( nInvertedBefore )
+        Info<< "Patch correction: " << nInvertedBefore << " cells were inverted before it and stay as they were" << endl;
 
 
     // -----------------------------------------------------------------

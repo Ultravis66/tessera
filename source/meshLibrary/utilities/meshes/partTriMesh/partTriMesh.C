@@ -242,55 +242,19 @@ void partTriMesh::updateVertex(const label pI, const point& newP)
     }
 }
 
-void partTriMesh::updateVerticesSMP(const List<LongList<labelledPoint> >& np)
+void partTriMesh::updateAfterMoving(std::vector<label>& moved)
 {
     triSurfModifier sMod(surf_);
     pointField& pts = sMod.pointsAccess();
     const VRWGraph& pointFacets = surf_.pointFacets();
 
-    List<direction> updateType(pts.size(), direction(0));
-
-    # ifdef USE_OMP
-    # pragma omp parallel num_threads(np.size())
-    # endif
-    {
-        # ifdef USE_OMP
-        const LongList<labelledPoint>& newPoints = np[omp_get_thread_num()];
-        # else
-        const LongList<labelledPoint>& newPoints = np[0];
-        # endif
-
-        // Point writes parallel -- each pointI unique per thread
-        forAll(newPoints, i)
-            pts[newPoints[i].pointLabel()] = newPoints[i].coordinates();
-
-        // Serial: updateType |= races on shared tri face-centre nodes
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # pragma omp single
-        # endif
-        {
-            forAll(np, threadI)
-            {
-                const LongList<labelledPoint>& tpts = np[threadI];
-                forAll(tpts, i)
-                {
-                    const label pointI = tpts[i].pointLabel();
-                    updateType[pointI] |= SMOOTH;
-                    forAllRow(pointFacets, pointI, ptI)
-                    {
-                        const labelledTri& tri = surf_[pointFacets(pointI, ptI)];
-                        if( pointType_[tri[2]] & FACECENTRE )
-                            updateType[tri[2]] |= FACECENTRE;
-                    }
-                }
-            }
-        }
-    }
-
     //- update coordinates of buffer layer points
     if( Pstream::parRun() )
     {
+        boolList isMoved(pts.size(), false);
+        for(const label pointI : moved)
+            isMoved[pointI] = true;
+
         const labelLongList& bufferLayerPoints = this->bufferLayerPoints();
         const VRWGraph& pProcs = this->pointAtProcs();
         const labelLongList& globalPointLabel = this->globalPointLabel();
@@ -310,7 +274,7 @@ void partTriMesh::updateVerticesSMP(const List<LongList<labelledPoint> >& np)
         {
             const label pointI = bufferLayerPoints[pI];
 
-            if( !(updateType[pointI] & SMOOTH) )
+            if( !isMoved[pointI] )
                 continue;
 
             forAllRow(pProcs, pointI, i)
@@ -338,45 +302,78 @@ void partTriMesh::updateVerticesSMP(const List<LongList<labelledPoint> >& np)
             const label triPointI = globalToLocal[lp.pointLabel()];
             pts[triPointI] = lp.coordinates();
 
-            forAllRow(pointFacets, triPointI, ptI)
-            {
-                const labelledTri& tri = surf_[pointFacets(triPointI, ptI)];
-
-                if( pointType_[tri[2]] & FACECENTRE )
-                    updateType[tri[2]] |= FACECENTRE;
-            }
+            moved.push_back(triPointI);
         }
     }
 
-    //- update coordinates of FACECENTRE vertices
-    # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 20)
-    # endif
-    forAll(updateType, pI)
-    {
-        if( updateType[pI] & FACECENTRE )
+    //- the face centres at the moved points, each once, and their new
+    //- positions (read: corners of faces, no other centre)
+    std::vector<label> centres;
+    centresMet_
+    (
+        moved.size(),
+        pts.size(),
+        centres,
+        [&](const label i, const auto& met)
         {
-            point centre(vector::zero);
-            scalar faceArea(0.0);
-            forAllRow(pointFacets, pI, ptI)
+            forAllRow(pointFacets, moved[i], ptI)
             {
-                const labelledTri& tri = surf_[pointFacets(pI, ptI)];
-                point c(vector::zero);
-                for(label i=0;i<3;++i)
-                    c += pts[tri[i]];
-                c /= 3;
-                const scalar area = tri.mag(pts) + VSMALL;
-
-                centre += c * area;
-                faceArea += area;
+                const label c = surf_[pointFacets(moved[i], ptI)][2];
+                if( pointType_[c] & FACECENTRE )
+                    met(c);
             }
-
-            pts[pI] = centre / faceArea;
         }
-    }
+    );
+    eachItem(centres, [&](const label pI)
+    {
+        point centre(vector::zero);
+        scalar faceArea(0.0);
+        forAllRow(pointFacets, pI, ptI)
+        {
+            const labelledTri& tri = surf_[pointFacets(pI, ptI)];
+
+            point c(vector::zero);
+            for(label i=0;i<3;++i)
+                c += pts[tri[i]];
+            c /= 3;
+            const scalar area = tri.mag(pts) + VSMALL;
+
+            centre += c * area;
+            faceArea += area;
+        }
+
+        pts[pI] = centre / faceArea;
+    });
 
     if( Pstream::parRun() )
         updateBufferLayers();
+}
+
+void partTriMesh::updateVerticesSMP(const List<LongList<labelledPoint> >& np)
+{
+    triSurfModifier sMod(surf_);
+    pointField& pts = sMod.pointsAccess();
+
+    //- the positions, and the points in one list (each is in one list only)
+    std::vector<label> start(np.size() + 1, 0);
+    forAll(np, threadI)
+        start[threadI + 1] = start[threadI] + np[threadI].size();
+    std::vector<label> moved(start[np.size()]);
+
+    # ifdef USE_OMP
+    # pragma omp parallel for schedule(dynamic, 1) if( moved.size() > 2000 )
+    # endif
+    forAll(np, threadI)
+    {
+        const LongList<labelledPoint>& newPoints = np[threadI];
+        forAll(newPoints, i)
+        {
+            pts[newPoints[i].pointLabel()] = newPoints[i].coordinates();
+            moved[start[threadI] + i] = newPoints[i].pointLabel();
+        }
+    }
+
+    updateAfterMoving(moved);
 }
 
 void partTriMesh::updateVertices()
@@ -395,137 +392,29 @@ void partTriMesh::updateVertices(const labelLongList& movedPoints)
     const meshSurfaceEngine& mse = mPart_.surfaceEngine();
     const pointFieldPMG& points = mse.points();
     const labelList& bPoints = mse.boundaryPoints();
-
     triSurfModifier sMod(surf_);
     pointField& pts = sMod.pointsAccess();
-    const VRWGraph& pointFacets = surf_.pointFacets();
-
-    List<direction> updateType(pts.size(), direction(0));
 
     //- update coordinates of vertices which exist in the surface
     //- of the volume mesh
-    // Parallel: point position writes -- each triPointI unique -- safe
-    # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 50)
-    # endif
-    forAll(movedPoints, i)
-    {
-        const label bpI = movedPoints[i];
-        const label pointI = bPoints[bpI];
-        const label triPointI = meshSurfacePointLabelInTriMesh_[bpI];
-        if( triPointI < 0 ) continue;
-        pts[triPointI] = points[pointI];
-    }
-
-    // Serial: updateType |= races on shared face-centre nodes
-    forAll(movedPoints, i)
-    {
-        const label bpI = movedPoints[i];
-        const label triPointI = meshSurfacePointLabelInTriMesh_[bpI];
-
-        if( triPointI < 0 )
-            continue;
-
-        updateType[triPointI] |= SMOOTH;
-
-        forAllRow(pointFacets, triPointI, ptI)
+    std::vector<label> moved;
+    gatherInOrder<label>
+    (
+        movedPoints.size(),
+        moved,
+        [&](const label i, std::vector<label>& mine)
         {
-            const labelledTri& tri = surf_[pointFacets(triPointI, ptI)];
+            const label bpI = movedPoints[i];
+            const label triPointI = meshSurfacePointLabelInTriMesh_[bpI];
+            if( triPointI < 0 )
+                return;
 
-            if( pointType_[tri[2]] & FACECENTRE )
-                updateType[tri[2]] |= FACECENTRE;
+            pts[triPointI] = points[bPoints[bpI]];
+            mine.push_back(triPointI);
         }
-    }
+    );
 
-    //- update coordinates of buffer layer points
-    if( Pstream::parRun() )
-    {
-        const labelLongList& bufferLayerPoints = this->bufferLayerPoints();
-        const VRWGraph& pProcs = this->pointAtProcs();
-        const labelLongList& globalPointLabel = this->globalPointLabel();
-        const Map<label>& globalToLocal = this->globalToLocalPointAddressing();
-        const DynList<label>& neiProcs = this->neiProcs();
-
-        //- create the map
-        std::map<label, LongList<labelledPoint> > exchangeData;
-        forAll(neiProcs, i)
-            exchangeData.insert
-            (
-                std::make_pair(neiProcs[i], LongList<labelledPoint>())
-            );
-
-        //- add points into the map
-        forAll(bufferLayerPoints, pI)
-        {
-            const label pointI = bufferLayerPoints[pI];
-
-            if( !(updateType[pointI] & SMOOTH) )
-                continue;
-
-            forAllRow(pProcs, pointI, i)
-            {
-                const label neiProc = pProcs(pointI, i);
-
-                if( neiProc == Pstream::myProcNo() )
-                    continue;
-
-                exchangeData[neiProc].append
-                (
-                    labelledPoint(globalPointLabel[pointI], pts[pointI])
-                );
-            }
-        }
-
-        LongList<labelledPoint> receivedData;
-        help::exchangeMap(exchangeData, receivedData);
-
-        forAll(receivedData, i)
-        {
-            const labelledPoint& lp = receivedData[i];
-
-            if( !globalToLocal.found(lp.pointLabel()) ) continue;
-            const label triPointI = globalToLocal[lp.pointLabel()];
-            pts[triPointI] = lp.coordinates();
-
-            forAllRow(pointFacets, triPointI, ptI)
-            {
-                const labelledTri& tri = surf_[pointFacets(triPointI, ptI)];
-
-                if( pointType_[tri[2]] & FACECENTRE )
-                    updateType[tri[2]] |= FACECENTRE;
-            }
-        }
-    }
-
-    //- update coordinates of FACECENTRE vertices
-    # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 20)
-    # endif
-    forAll(updateType, pI)
-    {
-        if( updateType[pI] & FACECENTRE )
-        {
-            point centre(vector::zero);
-            scalar faceArea(0.0);
-            forAllRow(pointFacets, pI, ptI)
-            {
-                const labelledTri& tri = surf_[pointFacets(pI, ptI)];
-                point c(vector::zero);
-                for(label i=0;i<3;++i)
-                    c += pts[tri[i]];
-                c /= 3;
-                const scalar area = tri.mag(pts) + VSMALL;
-
-                centre += c * area;
-                faceArea += area;
-            }
-
-            pts[pI] = centre / faceArea;
-        }
-    }
-
-    if( Pstream::parRun() )
-        updateBufferLayers();
+    updateAfterMoving(moved);
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

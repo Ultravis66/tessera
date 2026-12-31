@@ -51,6 +51,19 @@ void record();
 //- Threads the user asked for (at least 1)
 int requested();
 
+//- Start this program again with waiting threads as the machine has room for
+//  them, unless the environment says how they should wait (call first in
+//  main). Between two loops the threads wait awake for up to about a
+//  millisecond: on a machine of 32 threads a loop starts in 0.05 ms, and in
+//  0.8 ms where the threads must be woken first; a mesh has tens of thousands
+//  of loops. But a thread that has lost its core to another program then holds
+//  up all the others, which keep their cores busy (8 cores taken by others:
+//  the same mesh in 66 s awake, 15 s asleep). So the use of the machine is
+//  watched: while other programs need the cores, the threads sleep at once.
+//  The setting is read before main, hence the second start (the process keeps
+//  its number).
+void waitAsleep(char* argv[]);
+
 } // End namespace threadBudget
 
 //- Run the enclosing scope on one OpenMP thread (restores the count on exit),
@@ -144,7 +157,6 @@ struct singleThreadedScope
         }
 
         serial_ = !leftThreaded(stage);
-
         # ifdef USE_OMP
         nThreads_ = omp_get_max_threads();
         if( serial_ )

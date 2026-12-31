@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The 2D mesher where layers end at a patch in the same plane.
+"""The 2D mesher where layers end at a patch in the same plane, and far from the origin.
 
     tests/tools/twod_layer_end.py [--build DIR] [--work DIR]
 
@@ -12,7 +12,9 @@ only, about five thousand cells each):
   the same layers on both     (in the settings) passes, no warning
   layers on the wall only,    as before the mesher did this: the layers are bent into the
   continuing switched off     run-in boundary, the mesh check fails with highly skewed faces,
-                              and the summary carries the warning of tools/summary/twod_checks.py"""
+                              and the summary carries the warning of tools/summary/twod_checks.py
+  300 m from the origin       in a case that asks for 6 digits: the mesh is written with all of
+                              them, or the points of the layers would be in one place"""
 import argparse
 import json
 import os
@@ -41,13 +43,13 @@ def check(ok, what):
     return ok
 
 
-def make(case, build, both, refine_both=None, switch_off=False):
+def make(case, build, both, refine_both=None, switch_off=False, at=0.0):
     shutil.rmtree(case, ignore_errors=True)
     (case / 'constant').mkdir(parents=True)
     (case / 'system').mkdir()
     L, H, run = 1.0, 0.3, 0.2
-    lines = [('runin', geom.line((-run, 0), (0, 0))), ('plate', geom.line((0, 0), (L, 0))), ('outlet', geom.line((L, 0), (L, H))),
-             ('top', geom.line((L, H), (-run, H))), ('inlet', geom.line((-run, H), (-run, 0)))]
+    corner = [(at + x, at + y) for x, y in ((-run, 0), (0, 0), (L, 0), (L, H), (-run, H))]
+    lines = [(name, geom.line(corner[i], corner[(i + 1) % 5])) for i, name in enumerate(('runin', 'plate', 'outlet', 'top', 'inlet'))]
     geom.write(geom.ribbon(lines, thickness=0.05, walls=('plate',)), case / 'constant' / 'geometry.fms')
     size = 0.01
     refine = {'plate': {'cellSize': size / 2}}
@@ -106,6 +108,12 @@ def main():
     skew = re.search(r'skewFaces=(\d+)', status)
     check(status.startswith('FAIL') and skew is not None and int(skew.group(1)) > 0, 'as before: highly skewed faces and a failed mesh check (%s)' % status[:90])
     check(len(before) == 1 and len(warned) == 1 and 'Give runin the same layers' in warned[0]['text'], 'and the summary warns with the remedy (the check of tools/summary/twod_checks.py)')
+
+    print('300 m from the origin, in a case that asks for 6 digits')
+    status, before, warned = make(a.work / 'far', a.build, both=True, at=300.0)
+    flat = a.work / 'far' / 'squashedFaces.csv'
+    check(status.startswith('PASS') and flat.exists() and len(flat.read_text().splitlines()) == 1,
+          'the mesh passes, and none of its faces is squashed to a line (%s)' % status[:90])
 
 
 if __name__ == '__main__':

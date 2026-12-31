@@ -27,6 +27,7 @@ License
 #include "polyMeshGenAddressing.H"
 #include "pyramidPointFaceRef.H"
 #include "tetrahedron.H"
+#include "threadBudget.H"
 
 # ifdef USE_OMP
 #include <omp.h>
@@ -348,17 +349,18 @@ bool checkCellVolumes
 
     label nNegVolCells = 0;
 
-    forAll(cells, cellI)
+    // each cell's volume on the threads (the same sums, cell by cell); the
+    // counts, sets and messages below in cell order as before
+    scalarField volOf(cells.size());
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static, 4096)
+    # endif
+    for(label cellI = 0; cellI < cells.size(); ++cellI)
     {
         const cell& c = cells[cellI];
-
-        // a cell without faces has no volume (and would divide by zero)
         if( c.empty() )
         {
-            if( setPtr )
-                setPtr->insert(cellI);
-            ++nNegVolCells;
-            minVolume = min(minVolume, scalar(0));
+            volOf[cellI] = 0;
             continue;
         }
 
@@ -376,6 +378,24 @@ bool checkCellVolumes
             cellVol += pyr3Vol;
         }
         cellVol /= 3.0;
+        volOf[cellI] = cellVol;
+    }
+
+    forAll(cells, cellI)
+    {
+        const cell& c = cells[cellI];
+
+        // a cell without faces has no volume (and would divide by zero)
+        if( c.empty() )
+        {
+            if( setPtr )
+                setPtr->insert(cellI);
+            ++nNegVolCells;
+            minVolume = min(minVolume, scalar(0));
+            continue;
+        }
+
+        const scalar cellVol = volOf[cellI];
 
         if( cellVol < VSMALL )
         {
@@ -2011,7 +2031,7 @@ bool checkFaceFlatness
 
     // Areas are calculated as the sum of areas. (see
     // polyMeshGenAddressingFaceCentresAndAreas.C)
-    scalarField magAreas(mag(mesh.addressingData().faceAreas()));
+    const vectorField& areas = mesh.addressingData().faceAreas();
 
     label nWarped = 0;
 
@@ -2036,7 +2056,10 @@ bool checkFaceFlatness
 
             const face& f = faces[faceI];
 
-            if( f.size() > 3 && magAreas[faceI] > VSMALL )
+            // (of the faces asked for, often a few: not of all, on one thread)
+            const scalar magArea = mag(areas[faceI]);
+
+            if( f.size() > 3 && magArea > VSMALL )
             {
                 const point& fc = fctrs[faceI];
 
@@ -2055,7 +2078,7 @@ bool checkFaceFlatness
                     sumA += mag(n);
                 }
 
-                scalar flatness = magAreas[faceI] / (sumA+VSMALL);
+                scalar flatness = magArea / (sumA+VSMALL);
 
                 sumFlatness += flatness;
                 ++nSummed;

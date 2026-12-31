@@ -29,6 +29,7 @@ Description
 #include "demandDrivenData.H"
 #include "OFstream.H"
 #include "OSspecific.H"
+#include <limits>
 
 namespace Foam
 {
@@ -148,7 +149,10 @@ void polyMeshGen::write() const
         Foam::rmDir(meshDir/"sets");
     }
 
-    //- write the mesh
+    //- write the mesh. With all the digits of a number, whatever the case asks for: with fewer of them, points of a thin layer
+    //- far from the origin would be in one place, and cells that are sound here turned over in the file
+    const unsigned int digits = IOstream::defaultPrecision(), all = std::numeric_limits<scalar>::max_digits10;
+    IOstream::defaultPrecision(digits > all ? digits : all);
     polyMeshGenCells::write();
 
     //- write meta data
@@ -156,6 +160,7 @@ void polyMeshGen::write() const
 
     metaDict_.writeHeader(fName);
     metaDict_.writeData(fName);
+    IOstream::defaultPrecision(digits);
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

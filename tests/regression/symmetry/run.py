@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check renamed intersecting symmetry planes, and an incompatible merge, on a tilted duct."""
+"""Check renamed intersecting symmetry planes, and two planes merged into one patch, on a tilted duct."""
 import argparse
 from pathlib import Path
 import shutil
@@ -41,11 +41,11 @@ def main():
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='symmetry-', dir=args.work)).resolve()
-    for mode in ('regular', 'quality-disabled', 'incompatible-merge'):
+    for mode in ('regular', 'quality-disabled', 'two-planes-in-one-patch'):
         case = work / mode
         shutil.copytree(HERE.parent / 'cases/sBendOctree/system', case / 'system')
         shutil.copyfile(HERE / 'oblique.fms', case / 'shape.fms')
-        second = 'first' if mode == 'incompatible-merge' else 'second'
+        second = 'first' if mode == 'two-planes-in-one-patch' else 'second'
         enabled = 'false' if mode == 'quality-disabled' else 'true'
         (case / 'system/meshDict').write_text(f'''FoamFile
 {{
@@ -70,11 +70,12 @@ renameBoundary
         with (case / 'runner.log').open('w') as log:
             result = subprocess.run([ROOT / 'tests/tools/run_mesher.sh', case, args.build.resolve(),
                                      '16', '5', '2'], stdout=log, stderr=subprocess.STDOUT)
-        if mode == 'incompatible-merge':
-            reason = 'No single input plane for symmetryPlane first'
-            if (result.returncode != 2 or reason not in (case / 'log.cartesianMesh').read_text()
-                    or (case / 'constant/polyMesh/faces').exists()):
-                raise RuntimeError(f'incompatible patch was not refused cleanly in {case}')
+        if mode == 'two-planes-in-one-patch':
+            # two planes in one patch: not a symmetryPlane, so written with the general type
+            boundary = (case / 'constant/polyMesh/boundary').read_text() if not result.returncode else ''
+            kind = boundary.split('first', 1)[-1].split('type', 1)[-1].split(';')[0].strip()
+            if kind != 'symmetry' or 'lies in more than one plane' not in (case / 'log.cartesianMesh').read_text():
+                raise RuntimeError(f'the patch of two planes did not come out as symmetry in {case}')
         else:
             if result.returncode:
                 raise RuntimeError(f'{case}: {(case / "STATUS").read_text().strip()}')

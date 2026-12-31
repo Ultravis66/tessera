@@ -24,6 +24,11 @@ TOKEN = re.compile(r'''
 ''', re.S | re.X)
 
 
+# Entries that OpenFOAM also takes as a list of named dictionaries, ( name { ... } name { ... } ); read as the
+# dictionary of the same meaning
+NAMED_LISTS = ('newPatchNames', 'objectRefinements')
+
+
 def tokens(text):
     for m in TOKEN.finditer(text):
         kind = m.lastgroup
@@ -75,7 +80,7 @@ class Parser:
                 return out
             out.append(self.value_token(kind, tok))
 
-    def dict_body(self, top=False):
+    def dict_body(self, top=False, end='}'):
         d = {}
         while True:
             kind, tok = self.take()
@@ -83,7 +88,7 @@ class Parser:
                 if top:
                     return d
                 raise ValueError('unterminated dictionary')
-            if tok == '}':
+            if tok == end:
                 return d
             if tok == ';':
                 continue
@@ -92,7 +97,16 @@ class Parser:
             k2, t2 = self.peek()
             if t2 == '{':
                 self.take()
-                d[key] = self.dict_body()
+                body = self.dict_body()
+                # (a dictionary given twice is one: OpenFOAM merges them, and a value given twice is the last)
+                if isinstance(d.get(key), dict):
+                    merge(d[key], body)
+                else:
+                    d[key] = body
+                continue
+            if key in NAMED_LISTS and t2 == '(' and self.toks[self.i + 2:self.i + 3] == [('punct', '{')]:
+                self.take()
+                d[key] = self.dict_body(end=')')
                 continue
             values = []
             while True:
@@ -107,6 +121,14 @@ class Parser:
                 values.append(self.value_token(k3, t3))
             d[key] = values[0] if len(values) == 1 else values
         return d
+
+
+def merge(into, more):
+    for key, value in more.items():
+        if isinstance(value, dict) and isinstance(into.get(key), dict):
+            merge(into[key], value)
+        else:
+            into[key] = value
 
 
 def loads(text):
@@ -166,12 +188,12 @@ def _spans(text):
             if m.lastgroup not in ('ws', 'comment')]
     i = 0
 
-    def body():
+    def body(end='}'):
         nonlocal i
         entries = {}
         while i < len(toks):
             tok, s, e = toks[i]
-            if tok == '}':
+            if tok == end:
                 i += 1
                 return entries, s
             if tok == ';':
@@ -184,6 +206,17 @@ def _spans(text):
                 i += 1
                 sub, close = body()
                 entries[key] = {'kind': 'dict', 'start': ks, 'end': close + 1, 'open': op,
+                                'close': close, 'children': sub}
+                continue
+            if key in NAMED_LISTS and i + 2 < len(toks) and toks[i][0] == '(' and toks[i + 2][0] == '{':
+                op = toks[i][1]                         # ( name { ... } ... ); a new name goes before the ')'
+                i += 1
+                sub, close = body(')')
+                stop = close + 1
+                if i < len(toks) and toks[i][0] == ';':
+                    stop = toks[i][2]
+                    i += 1
+                entries[key] = {'kind': 'dict', 'start': ks, 'end': stop, 'open': op,
                                 'close': close, 'children': sub}
                 continue
             if key.startswith('#'):                     # directive: one argument, no ;

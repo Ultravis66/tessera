@@ -58,6 +58,7 @@ SourceFiles
 #include "boolList.H"
 
 #include <unordered_set>
+#include <vector>
 #include <unordered_map>
 
 namespace Foam
@@ -69,6 +70,7 @@ class skewnessSmoother
 
     //- Points on the mesh boundary (never moved)
     boolList boundaryPoint_;
+    label quadBacktracks_=0;
 
     //- Points moved so far, with their position before the first move
     std::unordered_set<label> movedPoints_;
@@ -76,7 +78,6 @@ class skewnessSmoother
 
     // Local geometry with OpenFOAM's formulas
 
-        void faceCentreAndArea(const label faceI, point& c, vector& a) const;
 
 
         //- Local measures over a set of cells and the faces bounding them
@@ -93,7 +94,8 @@ class skewnessSmoother
         (
             const labelList& cells,
             const labelList& faces,
-            const scalar target
+            const scalar target,
+            std::vector<label>* failedQuads=nullptr
         ) const;
 
     //- Unit normal of a boundary point if all its boundary faces are
@@ -109,20 +111,34 @@ class skewnessSmoother
     (
         const labelList& group,
         const vector& n,
-        const scalar target
+        const scalar target,
+        const bool protectQuads
     );
 
 public:
 
     explicit skewnessSmoother(polyMeshGen&);
 
+    //- For cellCentreAndVolume only (smooth() needs the full one): without
+    //- the scan of the boundary, which costs a list over every point of the
+    //- mesh for each local measurement
+    struct geometryOnly {};
+    skewnessSmoother(polyMeshGen&, geometryOnly);
+
     //- Cell centre and volume as OpenFOAM computes them (volume < 0 if the
     //- cell is inverted)
     void cellCentreAndVolume(const label cellI, point& c, scalar& v) const;
 
+    //- Centre and area vector of a face, as OpenFOAM computes them
+    void faceCentreAndArea(const label faceI, point& c, vector& a) const;
+
     //- Run up to maxSweeps sweeps over the points around faces whose
     //- skewness exceeds target. Returns the number of points moved.
-    label smooth(const scalar target, const label maxSweeps = 20);
+    label smooth
+    (
+        const scalar target, const label maxSweeps = 20,
+        const bool protectQuads = false
+    );
 
     //- Points moved by smooth()
     const std::unordered_set<label>& movedPoints() const

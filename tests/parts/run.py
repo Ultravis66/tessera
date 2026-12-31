@@ -12,8 +12,8 @@ Checked: each part is meshed by itself and passes; the joined case has one fluid
 cell zone per fluid part, the solid as a region, a couple at the cylinder and a couple between
 the block and the fluid; all regions pass the mesh check; after one part is re-meshed with other
 settings the other parts are untouched, the changed part is the only one that had to be meshed,
-and the case can be joined again; a part that is not meshed or is out of date stops the joining
-with the reason."""
+and the case can be joined again, with every point where it was in its part; a part that is not
+meshed or is out of date stops the joining with the reason."""
 import argparse
 import json
 import os
@@ -25,11 +25,12 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
-for d in ('tools/parts', 'tools/preprocess', 'tools/solver'):
+for d in ('tools/parts', 'tools/preprocess', 'tools/solver', 'tools/summary'):
     sys.path.insert(0, str(REPO / d))
 import surface as G  # noqa: E402
 import parts as P  # noqa: E402
 import setup as S  # noqa: E402
+from layer_report import Mesh  # noqa: E402
 
 FAILED = []
 H = 0.06
@@ -85,10 +86,10 @@ def main():
         P.define(proj, 'constant/geometry.fms', {'outer': {'kind': 'fluid', 'patches': ['inlet', 'outlet', 'sides', 'ring']},
                                                  'block': {'kind': 'solid', 'patches': ['blockWall']},
                                                  'plate': {'kind': 'solid', 'patches': ['blockWall', 'paddle']}})
-        check(False, 'two solid parts that share a patch are refused when the parts are defined')
+        got = [i for i in P.interfaces(P.load(proj)) if i['patch'] == 'blockWall']
+        check(len(got) == 1 and got[0]['type'] == 'solids' and sorted(got[0]['parts']) == ['block', 'plate'], 'two solid parts may share a patch: %s' % got)
     except P.PartsError as e:
-        check('share the patch blockWall' in str(e) and 'fluid part between them' in str(e),
-              'two solid parts that share a patch are refused when the parts are defined, before anything is meshed (%s)' % str(e)[:90])
+        check(False, 'two solid parts may share a patch (%s)' % str(e)[:90])
     P.define(proj, 'constant/geometry.fms', d['parts'])
     st = P.status(proj)
     check(all(p['state'] == 'not prepared' for p in st['parts']) and not st['ready'], 'nothing is prepared yet')
@@ -118,6 +119,11 @@ def main():
     check(r['meshOK'] and r['regions']['fluid']['cells'] == cells['outer'] + cells['rotor'] and r['regions']['block']['cells'] == cells['block'],
           'one fluid mesh of %d cells (outer %d + rotor %d) and the solid region block of %d, all passing the mesh check'
           % (r['regions']['fluid']['cells'] or 0, cells['outer'], cells['rotor'], r['regions']['block']['cells'] or 0))
+    import mesh_verdict as V
+    check(V.launch_warning(case) is None and not r.get('warnings'), 'no warning before a run: every part passed its checks and they meet closely (%s)' % V.launch_warning(case))
+    log = 'patch %s in region x with 4 faces\nmax openness/error/depth/angle = 1e-15/%s/2/3\nCell min/average/max projected volume fraction = 0/0.1/%s\n'
+    said = [P.poorly_met(log % ('block_blockWall', e, v), P.interfaces(P.load(proj))) for e, v in ((600, 1900), (0.01, 1900), (600, 0.4))]
+    check([len(q) for q in said] == [1, 0, 0] and 'outer and block' in said[0][0] and 'blockWall' in said[0][0], 'two meshes that do not meet closely are named (%s)' % said[0])
     check(sorted(r['zones']) == ['outer', 'rotor'], 'a cell zone for each fluid part (%s)' % ', '.join(r['zones']))
     fluid = {p['name']: p for p in S.read_patches(case)}
     solid = {p['name']: p for p in S.read_patches(case, 'block')}
@@ -179,16 +185,23 @@ def main():
     st = {p['part']: p['state'] for p in P.status(proj)['parts']}
     check(st == {'outer': 'meshed', 'rotor': 'stale', 'block': 'meshed'}, 'after its settings change only that part is out of date (%s)' % st)
     try:
-        P.assemble(proj, bashrc=bashrc)
-        check(False, 'joining with a part out of date is refused')
+        old = P.assemble(proj, bashrc=bashrc)
+        check(any('rotor is older' in w for w in old.get('warnings', [])) and old['regions']['fluid']['cells'] == cells['outer'] + cells['rotor'],
+              'joining with a part out of date goes through on its mesh and says so (%s)' % old.get('warnings'))
     except P.PartsError as e:
-        check('rotor is stale' in str(e), 'joining with a part out of date is refused (%s)' % str(e)[:50])
+        check(False, 'joining with a part out of date goes through (%s)' % str(e)[:80])
     s = P.mesh(proj, 'rotor', a.build, a.threads, 20, 10)
     check(s['state'] == 'meshed' and s.get('ok') and s['cells'] != cells['rotor'], 'the rotor is meshed again by itself: %d cells (was %d)' % (s['cells'] or 0, cells['rotor']))
     check(all((P.part_case(proj, n) / 'constant' / 'polyMesh' / 'owner').stat().st_mtime_ns == t for n, t in stamps.items()),
           'the other parts\' meshes were not touched')
+    # (in a case that asks for few digits: with them, two points of a thin layer far from the origin would be one)
+    cd = P.part_case(proj, 'outer') / 'system' / 'controlDict'
+    cd.write_text(cd.read_text().replace('writeFormat binary;', 'writeFormat ascii; writePrecision 6;'))
     r2 = P.assemble(proj, bashrc=bashrc)
     check(r2['meshOK'] and r2['regions']['fluid']['cells'] == cells['outer'] + s['cells'], 'and the case is joined again: %d fluid cells' % (r2['regions']['fluid']['cells'] or 0))
+    whole, part = ({x.tobytes() for x in np.ascontiguousarray(Mesh(str(c)).P)} for c in (r2['case'], P.part_case(proj, 'outer')))
+    check(part <= whole and (Path(r2['case']) / 'system' / 'controlDict').read_text() == cd.read_text(),
+          'with every point of a part where it was, to the last digit, though its controlDict asks for 6 digits')
     print(json.dumps({'case': r2['case'], 'couples': r2['couples']}, default=str)[:300])
 
 

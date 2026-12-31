@@ -9,6 +9,7 @@ fi
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 build=$(realpath "$1")
 source "$(cat "$build/openfoam_bashrc")" >/dev/null 2>&1 || true
+export LD_LIBRARY_PATH="$build/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 test_dir=$(mktemp -d)
 trap 'rm -f -- "$test_dir/cone_repair"; rmdir -- "$test_dir"' EXIT
@@ -19,7 +20,8 @@ trap 'rm -f -- "$test_dir/cone_repair"; rmdir -- "$test_dir"' EXIT
     "-I$repo/source/meshLibrary/utilities/cutCell" "-I$build/src/meshLibrary/lnInclude" \
     "-I$WM_PROJECT_DIR/src/OpenFOAM/lnInclude" "-I$WM_PROJECT_DIR/src/OSspecific/POSIX/lnInclude" \
     "-I$WM_PROJECT_DIR/src/meshTools/lnInclude" "-I$WM_PROJECT_DIR/src/triSurface/lnInclude" \
-    "$repo/tests/regression/cone_repair.C" -L"$FOAM_LIBBIN" -lOpenFOAM -o "$test_dir/cone_repair"
+    "$repo/tests/regression/cone_repair.C" -L"$build/lib" -Wl,-rpath,"$build/lib" -lmeshLibrary \
+    -L"$FOAM_LIBBIN" -Wl,-rpath,"$FOAM_LIBBIN" -ltriSurface -lOpenFOAM -o "$test_dir/cone_repair"
 
 if ! log=$(env -u CFMESH_REPAIR_WHOLE "$test_dir/cone_repair" 2>&1); then
     printf '%s\n' "$log" >&2

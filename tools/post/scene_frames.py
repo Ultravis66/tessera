@@ -5,7 +5,7 @@ for the assistant.
 
     tools/post/scene_frames.py <case> <scene> [--out DIR] [--size 1280x800] [--format png|jpg] [--every K]
                                [--title TEXT] [--label top-left|top-right|bottom-left|bottom-right] [--video [--fps N]]
-                               [--2d]
+                               [--2d] [--mesh-lines]
 
 Each recorded time becomes images/<scene>_frames_<date>/frame_0001.png, frame_0002.png, ... in the case folder (or
 --out): the layers with the colours, ranges and camera the view was saved with in the Results tab, the colour
@@ -18,8 +18,12 @@ OSMesa build): with no display (DISPLAY unset, as on most cluster nodes) it cann
 says so and stops (exit 2), after trying it in a separate process. --2d then draws with matplotlib instead, which
 needs no display, but only where a flat picture is the honest one: every layer shown a plane cut, all in one plane,
 seen face-on. An iso-surface or a wall is a 3D picture and is not drawn that way.
+
+The mesh lines of a plane cut are drawn where the view asks for them (view.layers[i].meshLines, the box "Mesh lines"
+of the layer in the Results tab); --mesh-lines draws them on every plane cut. They are those of the mesh at each time.
 """
 import argparse
+import math
 import os
 import subprocess
 import sys
@@ -53,6 +57,40 @@ STOPS = {
 
 class FramesError(Exception):
     pass
+
+
+# where the layers come from: the recorded surface files (scenes.layer_surface), or, for a video made from the saved
+# results, a function that cuts them out of the full fields (saved_surface)
+_SURFACE = None
+
+
+def _layer(case, model, name, i, t):
+    return (_SURFACE or SC.layer_surface)(case, model, name, i, t)
+
+
+LINE_COLOUR, LINE_OPACITY = (0.13, 0.15, 0.17), 0.5          # the mesh lines: dark grey, the colours show through
+
+
+def _mesh_lines(case, model, name, i, t, pd):
+    """The mesh lines of plane cut i at a time (fields.mesh_edges): a recorded surface pd has a polygon for each cell
+    already, a saved result is cut once more."""
+    return F.mesh_edges(pd if _SURFACE is None else _SURFACE(case, model, name, i, t, polygons=True))
+
+
+def _with_lines(L, shown, i):
+    """Is layer i (from 0) a plane cut drawn with its mesh lines?"""
+    return L.get('kind') == 'slice' and i < len(shown) and isinstance(shown[i], dict) and bool(shown[i].get('meshLines'))
+
+
+def with_mesh_lines(s):
+    """The view with the mesh lines on for all its plane cuts (--mesh-lines)."""
+    layers, view = s.get('layers') or [], dict(s.get('view') or {})
+    shown = [dict(x) if isinstance(x, dict) else {} for x in view.get('layers') or []]
+    shown += [{} for _ in layers[len(shown):]]
+    for L, x in zip(layers, shown):
+        if L.get('kind') == 'slice':
+            x['meshLines'] = True
+    return dict(s, view=dict(view, layers=shown))
 
 
 def colour(t, cmap='turbo', levels=0, reverse=False):
@@ -93,18 +131,40 @@ def time_digits(times):
     return min(d, 6)
 
 
-def time_text(t, times, iterating):
-    return ('iteration %d' % round(float(t))) if iterating else ('t = %.*f s' % (time_digits(times), float(t)))
+def time_text(t, times, iterating, rpm=0.0):
+    """The frame caption: the iteration of a steady run; the time of a transient one, and for a rotor that turns (rpm
+    > 0: sliding mesh, a turning body) first how far it has turned since t = 0, in degrees and revolutions."""
+    if iterating:
+        return 'iteration %d' % round(float(t))
+    text = 't = %.*f s' % (time_digits(times), float(t))
+    if rpm and rpm > 0:
+        deg = 6.0 * float(rpm) * float(t)
+        text = 'rotated %.0f° (%.2f rev), %s' % (deg, deg / 360.0, text)
+    return text
 
 
-def title_of(fid):
-    name, _, comp = str(fid).partition(':')
-    label, unit = F.LABELS.get(name, (name, ''))
-    if name.startswith('alpha.') and name != 'alphat':
+def _turn_rpm(case, model):
+    """The speed (rpm) the rotor of a transient case turns with, 0 when nothing turns or the run is steady."""
+    try:
+        import setup
+        ctx = setup.Ctx(case, model)
+        return 0.0 if ctx.iterating else float(setup.scene_turn_rpm(ctx))
+    except Exception:
+        return 0.0
+
+
+def title_of(fid, phys=None):
+    if str(fid).startswith('pt:'):
+        import parcels
+        return parcels.title_of(fid)
+    name, comp = F.name_parts(fid)
+    own = getattr(phys, 'labels', None) or {}
+    label, unit = own.get(name) or F.LABELS.get(name, (name, ''))
+    if name.startswith('alpha.') and name not in own:
         label, unit = 'Phase fraction of %s' % name[6:], '-'
     if comp:
         label += ' ' + comp
-    elif name in ('U', 'vorticity', 'wallShearStress'):
+    elif name in ('U', 'vorticity', 'wallShearStress') or name.startswith('U.'):
         label += ' magnitude'
     return label + (' [%s]' % unit if unit and unit != '-' else '')
 
@@ -124,9 +184,13 @@ def ranges_of(case, model, name, s, times, phys):
             continue
         vals = []
         for t in pick:
-            pd = SC.layer_surface(case, model, name, i, t)
+            pd = _layer(case, model, name, i, t)
             if pd is not None and pd.GetNumberOfPoints():
                 try:
+                    if L.get('kind') == 'particles':
+                        import parcels
+                        vals.append(parcels.value(parcels.arrays(pd), fid))
+                        continue
                     vals.append(np.asarray(F.values(pd.GetPointData(), fid, phys), float))
                 except F.PostError:
                     pass
@@ -177,6 +241,15 @@ def probe_offscreen():
 
 
 # ------------------------------------------------------------------- 3D --
+def label_format(lo, hi):
+    """The numbers under the colour scale: plain, with as many decimals as the range needs; powers of ten only for
+    very large and very small values. Short enough for three of them side by side."""
+    big, span = max(abs(lo), abs(hi)), abs(hi - lo)
+    if not (big > 0 and span > 0) or big >= 1e6 or big < 1e-3:
+        return '%.3g'
+    return '%%.%df' % min(6, max(0, 2 - math.floor(math.log10(span))))
+
+
 def render_3d(case, model, name, s, times, out, size, fmt, label_pos, title, phys, say):
     import vtk
     from vtk.util.numpy_support import numpy_to_vtk
@@ -209,31 +282,49 @@ def render_3d(case, model, name, s, times, out, size, fmt, label_pos, title, phy
         a.SetMapper(m)
         opacity = shown[i].get('opacity', 1) if i < len(shown) and isinstance(shown[i], dict) else 1
         a.GetProperty().SetOpacity(float(opacity))
-        if L.get('kind') in ('slice', 'vectors'):
+        if L.get('kind') in ('slice', 'vectors', 'particles'):
             a.GetProperty().LightingOff()
+        if L.get('kind') == 'particles':
+            a.GetProperty().SetPointSize(float(L.get('size') or 5))
+            a.GetProperty().RenderPointsAsSpheresOn()
         if i < len(shown) and isinstance(shown[i], dict) and shown[i].get('visible') is False:
             a.VisibilityOff()
         ren.AddActor(a)
-        actors.append((a, m))
+        lm = None
+        if _with_lines(L, shown, i):
+            # the mesh lines lie in the surface: the surface is pushed back a little, so that they are not hidden in it
+            m.SetResolveCoincidentTopologyToPolygonOffset()
+            m.SetRelativeCoincidentTopologyPolygonOffsetParameters(1, 1)
+            lm, la = vtk.vtkPolyDataMapper(), vtk.vtkActor()
+            lm.ScalarVisibilityOff()
+            la.SetMapper(lm)
+            la.GetProperty().SetColor(*LINE_COLOUR)
+            la.GetProperty().SetOpacity(LINE_OPACITY * float(opacity))
+            la.GetProperty().SetLineWidth(max(1.0, size[1] / 960.0))
+            la.GetProperty().LightingOff()
+            la.SetVisibility(a.GetVisibility())
+            ren.AddActor(la)
+        actors.append((a, m, lm))
     # the colour scale of the first shown layer, with its quantity and unit
     hidden = [i < len(shown) and isinstance(shown[i], dict) and shown[i].get('visible') is False for i in range(len(layers))]
     first = next((L for i, L in enumerate(layers) if L.get('field') in luts and not hidden[i]), None)
     if first is not None:
         bar = vtk.vtkScalarBarActor()
         bar.SetLookupTable(luts[first['field']])
-        bar.SetTitle(title_of(first['field']))
+        bar.SetTitle(title_of(first['field'], phys))
         bar.SetOrientationToHorizontal()
-        bar.SetNumberOfLabels(5)
+        bar.SetNumberOfLabels(3)
         bar.SetPosition(0.62, 0.03)
         bar.SetWidth(0.35)
-        bar.SetHeight(0.12)
+        # (its letters grow with its height: in an upright picture 12 % of the height is so much that the numbers run together)
+        bar.SetHeight(min(0.12, 0.09 * size[0] / size[1]))
         for tp in (bar.GetTitleTextProperty(), bar.GetLabelTextProperty()):
             tp.SetColor(0.1, 0.1, 0.1)
             tp.ShadowOff()
             tp.ItalicOff()
         bar.GetLabelTextProperty().SetFontSize(14)
         bar.GetTitleTextProperty().SetFontSize(16)
-        bar.SetLabelFormat('%-#6.4g')
+        bar.SetLabelFormat(label_format(*luts[first['field']].GetRange()))
         ren.AddActor2D(bar)
     label = vtk.vtkTextActor()
     tp = label.GetTextProperty()
@@ -251,17 +342,23 @@ def render_3d(case, model, name, s, times, out, size, fmt, label_pos, title, phy
     label.SetPosition(0.02 if left else 0.98, 0.97 if top else (0.2 if not left else 0.03))
     ren.AddActor2D(label)
     iterating = model and _iterating(case, model)
+    rpm = _turn_rpm(case, model) if model else 0.0
     cam = view.get('camera') or {}
     placed = False
     written = []
     for k, t in enumerate(times, 1):
-        for i, (a, m) in enumerate(actors):
+        for i, (a, m, lm) in enumerate(actors):
             L = layers[i]
-            pd = SC.layer_surface(case, model, name, i + 1, t)
-            if pd is None or not pd.GetNumberOfCells():
+            pd = _layer(case, model, name, i + 1, t)
+            if lm is not None:
+                lm.SetInputData(_segments(*_mesh_lines(case, model, name, i + 1, t, pd)))
+            if pd is None or not (pd.GetNumberOfPoints() if L.get('kind') == 'particles' else pd.GetNumberOfCells()):
                 m.SetInputData(vtk.vtkPolyData())
                 continue
-            if L.get('kind') == 'vectors':
+            if L.get('kind') == 'particles':
+                import parcels
+                pd = parcels.dots(pd, L.get('field', 'pt:speed'))
+            elif L.get('kind') == 'vectors':
                 p = F.arrows(pd, L.get('field', 'U'), L.get('normal', [0, 0, 1]), L.get('count', 1500), L.get('scale', 1.0), phys)
                 pd = _lines(p)
                 vals = pd.GetPointData().GetArray('s')
@@ -291,9 +388,12 @@ def render_3d(case, model, name, s, times, out, size, fmt, label_pos, title, phy
                 m.SetLookupTable(lut)
                 m.UseLookupTableScalarRangeOn()
             m.ScalarVisibilityOn()
-        label.SetInput(((title + '\n') if title else '') + time_text(t, times, iterating))
+        label.SetInput(((title + '\n') if title else '') + time_text(t, times, iterating, rpm))
         if not placed:
-            if cam.get('position') and cam.get('target'):
+            if cam.get('preset') and not cam.get('position'):
+                # a direction to look from, fitted round what is drawn (a snapshot set up in the Simulation tab)
+                place_preset(ren, cam)
+            elif cam.get('position') and cam.get('target'):
                 c = ren.GetActiveCamera()
                 c.SetPosition(*cam['position'])
                 c.SetFocalPoint(*cam['target'])
@@ -321,6 +421,91 @@ def render_3d(case, model, name, s, times, out, size, fmt, label_pos, title, phy
         if k % 25 == 0 or k == len(times):
             say('  %d of %d frames' % (k, len(times)))
     return written
+
+
+def preset_direction(cam):
+    """(direction from the target to the eye, up) of a camera preset: 'axis' looks along the rotation axis from
+    upstream (from its tail), 'side' from across it, 'iso' from between."""
+    a = np.asarray(cam.get('axis') or [0, 0, 1], float)
+    a = a / (np.linalg.norm(a) or 1.0)
+    ref = np.array([0.0, 0.0, 1.0]) if abs(a[2]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    side = np.cross(ref, a)
+    side /= np.linalg.norm(side)
+    n = np.asarray(cam.get('normal') or [0, 0, 0], float)
+    n = n - np.dot(n, a) * a
+    if np.linalg.norm(n) > 1e-6:
+        # a plane cut through the axis: seen from across it, face on (not edge on)
+        side = n / np.linalg.norm(n)
+    up = np.cross(a, side)
+    preset = cam.get('preset', 'iso')
+    if preset == 'axis':
+        d = -a
+    elif preset == 'side':
+        d = side
+        if np.dot(np.cross(-d, up), a) < 0:
+            up = -up          # the axis to the right on the screen (the stream from left to right)
+    else:
+        d = -0.55 * a + 0.65 * side + 0.5 * up
+    d /= np.linalg.norm(d)
+    if abs(float(np.dot(d, up))) > 0.95:
+        up = side
+    return d, up
+
+
+def place_preset(ren, cam):
+    """Fit the camera round what the renderer holds, looking from the preset's direction."""
+    d, up = preset_direction(cam)
+    c = ren.GetActiveCamera()
+    c.SetFocalPoint(0, 0, 0)
+    c.SetPosition(*d)
+    c.SetViewUp(*up)
+    c.SetViewAngle(float(cam.get('fov', 30)))
+    ren.ResetCamera()
+    c.Zoom(float(cam.get('zoom', 1.15)))
+    ren.ResetCameraClippingRange()
+
+
+def saved_surface(case, model, layers, phys):
+    """A function like scenes.layer_surface that makes a layer from a saved result instead of the recorded files:
+    the walls of the patches, a plane cut or an iso-surface of the full fields of that time (tools/post/fields.py)."""
+    import vtk
+
+    def surface(case_, model_, name_, i, time, polygons=False):
+        L = layers[i - 1]
+        d = F._data(case_, time)
+        kind = L.get('kind')
+        if kind == 'patches':
+            app = vtk.vtkAppendPolyData()
+            for n in L.get('patches') or []:
+                pd = d.patches.get(n)
+                if pd is not None and pd.GetNumberOfCells():
+                    geo = vtk.vtkGeometryFilter()
+                    geo.SetInputData(pd)
+                    geo.Update()
+                    app.AddInputData(geo.GetOutput())
+            if not app.GetNumberOfInputConnections(0):
+                return None
+            app.Update()
+            return app.GetOutput()
+        if kind in ('slice', 'vectors'):
+            return F.cut_plane(d, L.get('origin', [0, 0, 0]), L.get('normal', [0, 0, 1]), polygons)
+        if kind == 'iso':
+            return F.iso_surface(d, L.get('of', 'p'), float(L.get('value', 0.0)), phys)[0]
+        return None
+    return surface
+
+
+def _segments(pts, pairs):
+    """Line segments (points, pairs of point numbers) as vtkPolyData."""
+    import vtk
+    from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+    out, vp, cells = vtk.vtkPolyData(), vtk.vtkPoints(), vtk.vtkCellArray()
+    if len(pairs):
+        vp.SetData(numpy_to_vtk(np.ascontiguousarray(pts, dtype=np.float64), deep=True))
+        cells.SetData(2, numpy_to_vtkIdTypeArray(np.ascontiguousarray(pairs, dtype=np.int64).ravel(), deep=True))
+    out.SetPoints(vp)
+    out.SetLines(cells)
+    return out
 
 
 def _lines(p):
@@ -357,6 +542,7 @@ def render_2d(case, model, name, s, times, out, size, fmt, label_pos, title, phy
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection
     from matplotlib.colors import ListedColormap, Normalize
     from matplotlib.tri import Triangulation
     import vtk
@@ -386,6 +572,7 @@ def render_2d(case, model, name, s, times, out, size, fmt, label_pos, title, phy
     ranges = ranges_of(case, model, name, s, times, phys)
     cmap = ListedColormap(table(view))
     iterating = _iterating(case, model)
+    rpm = _turn_rpm(case, model)
     written = []
     dpi = 100
     for k, t in enumerate(times, 1):
@@ -395,7 +582,7 @@ def render_2d(case, model, name, s, times, out, size, fmt, label_pos, title, phy
         ax.axis('off')
         mappable = None
         for i, L in layers:
-            pd = SC.layer_surface(case, model, name, i, t)
+            pd = _layer(case, model, name, i, t)
             if pd is None or not pd.GetNumberOfCells():
                 continue
             tri = vtk.vtkTriangleFilter()
@@ -408,11 +595,16 @@ def render_2d(case, model, name, s, times, out, size, fmt, label_pos, title, phy
             lo, hi = ranges.get(L.get('field'), (float(np.nanmin(v)), float(np.nanmax(v))))
             mappable = ax.tripcolor(Triangulation(pts @ ex, pts @ ey, conn), v, shading='gouraud', cmap=cmap, norm=Normalize(lo, hi))
             last = L
+            if _with_lines(L, shown, i - 1):
+                p, pairs = _mesh_lines(case, model, name, i, t, pd)
+                flat = np.stack([p @ ex, p @ ey], 1)
+                ax.add_collection(LineCollection(flat[pairs], colors=[LINE_COLOUR], alpha=LINE_OPACITY, zorder=mappable.get_zorder(),
+                                                 linewidths=max(1.0, size[1] / 960.0) * 72 / dpi, snap=True), autolim=False)
         if mappable is not None:
             cax = fig.add_axes([0.55, 0.10, 0.40, 0.03])
             cb = fig.colorbar(mappable, cax=cax, orientation='horizontal')
-            cb.set_label(title_of(last.get('field')))
-        text = ((title + '\n') if title else '') + time_text(t, times, iterating)
+            cb.set_label(title_of(last.get('field'), phys))
+        text = ((title + '\n') if title else '') + time_text(t, times, iterating, rpm)
         left, top = label_pos.endswith('left'), label_pos.startswith('top')
         fig.text(0.02 if left else 0.98, 0.98 if top else 0.02, text, ha='left' if left else 'right', va='top' if top else 'bottom',
                  family='monospace', weight='bold', fontsize=max(12, size[1] // 45), bbox=dict(facecolor='white', alpha=0.85, edgecolor='#cccccc'))
@@ -425,15 +617,50 @@ def render_2d(case, model, name, s, times, out, size, fmt, label_pos, title, phy
     return written
 
 
-def frames(case, name, out=None, size=None, fmt='png', every=1, title=None, label=None, two_d=False, say=print):
+def result_times(case):
+    """The saved (joined) times of the full fields, 0 left out when there are later ones."""
+    times, split = F.all_times(case)
+    joined = [t for t in times if t not in split]
+    later = [t for t in joined if float(t) > 0]
+    return later or joined
+
+
+def frames(case, name, out=None, size=None, fmt='png', every=1, title=None, label=None, two_d=False, say=print,
+           results=False, bashrc=None, clear=False, mesh_lines=False):
+    """Draw the frames of a recorded view. results=True: from the saved results (every saved time) instead of the
+    recorded surface files, with the view's layers cut out of the full fields (the quantities OpenFOAM computes on
+    demand, such as Q, are computed first with bashrc). clear=True empties the frame folder first. mesh_lines=True
+    draws the mesh lines on every plane cut, whatever the view says."""
+    global _SURFACE
     import run
     import setup
     case = Path(case).resolve()
     model = setup.load(case)
     s = SC.scene_of(model, name)
-    times = SC.scene_times(case, model, name, settled=run.running(case))[::max(1, int(every))]
+    if mesh_lines:
+        s = with_mesh_lines(s)
+    if results:
+        times = result_times(case)[::max(1, int(every))]
+        if not times:
+            raise FramesError('the case has no saved results (joined) to draw')
+        need = sorted({F.name_parts(f)[0] for L in s.get('layers') or [] for f in (L.get('field'), L.get('of')) if f})
+        if bashrc:
+            solver = {'compressible': 'fluid', 'supersonic': 'shockFluid', 'vof': 'incompressibleVoF'}.get(model['physics']['flow'], 'incompressibleFluid')
+            if setup.px.flow_of(model):
+                solver = setup.Ctx(case, model).solver
+            for t in times:
+                F.ensure(case, t, need, bashrc, solver)
+        _SURFACE = saved_surface(case, model, s.get('layers') or [], F.Physics(model, case))
+    else:
+        _SURFACE = None
+        times = SC.scene_times(case, model, name, settled=run.running(case))[::max(1, int(every))]
     if not times:
         raise FramesError('%s has no recorded times yet (it is recorded while the solver runs)' % name)
+    if clear and out and Path(out).is_dir():
+        import stitch
+        for f in Path(out).iterdir():
+            if stitch.FRAME.match(f.name):
+                f.unlink()
     view = s.get('view') or {}
     cam = view.get('camera') or {}
     if size is None:
@@ -468,20 +695,27 @@ def main():
     ap.add_argument('--video', action='store_true', help='stitch the frames afterwards (tools/post/stitch.py)')
     ap.add_argument('--fps', type=float, default=10.0)
     ap.add_argument('--2d', dest='two_d', action='store_true', help='plane cuts in one plane, face-on, with matplotlib (no display needed)')
+    ap.add_argument('--from-results', dest='results', action='store_true',
+                    help='draw the view on every saved result (the full fields) instead of the recorded surface files')
+    ap.add_argument('--bashrc', default=None, help='OpenFOAM bashrc, to compute Q and the like for --from-results')
+    ap.add_argument('--formats', default='gif,webp,mp4', help='for --video: gif, webp, apng, mp4, avi, video (mp4 with ffmpeg, else avi)')
+    ap.add_argument('--clear', action='store_true', help='remove the frames already in the output folder first')
+    ap.add_argument('--mesh-lines', action='store_true', help='draw the mesh lines on every plane cut, whatever the view says')
     a = ap.parse_args()
     size = None
     if a.size:
         w, h = a.size.lower().split('x')
         size = (int(w), int(h))
     try:
-        out, written = frames(a.case, a.scene, a.out, size, a.format, a.every, a.title, a.label, a.two_d)
+        out, written = frames(a.case, a.scene, a.out, size, a.format, a.every, a.title, a.label, a.two_d,
+                              results=a.results, bashrc=a.bashrc, clear=a.clear, mesh_lines=a.mesh_lines)
     except (FramesError, SC.SceneError, F.PostError) as e:
         print('scene_frames: %s' % e)
         sys.exit(2)
     print('%d frames in %s' % (len(written), out))
     if a.video:
         import stitch
-        r = stitch.stitch(out, a.fps, say=print)
+        r = stitch.stitch(out, a.fps, formats=[x.strip() for x in a.formats.split(',') if x.strip()], say=print)
         for k, v in r['written'].items():
             print('  %-5s %s' % (k, v))
 

@@ -275,6 +275,22 @@ inline void Foam::VRWGraph::setRowSize(const label rowI, const label newSize)
     }
 }
 
+inline void Foam::VRWGraph::reserveTables
+(
+    const label nRows,
+    const label nElements
+)
+{
+    rows_.reserveTable
+    (
+        label(std::min((long long)(rows_.size()) + nRows, 2147483647LL))
+    );
+    data_.reserveTable
+    (
+        label(std::min((long long)(data_.size()) + nElements, 2147483647LL))
+    );
+}
+
 inline void Foam::VRWGraph::clear()
 {
     data_.setSize(0);

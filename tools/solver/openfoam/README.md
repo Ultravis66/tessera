@@ -312,3 +312,111 @@ of the side walls inside the band are held by their `pointDisplacement` conditio
 while the band moves past them: with the flap 0.3 m across, near a side wall, the last mesh has
 inverted faces at 13.4 degrees and 0.081 m (replay: held 319 inverted faces at 0.5 s; the same
 points left free or sliding along the walls, none). OpenFOAM 14 moves those points with the band.
+
+## libtransitionModels: transition models for rotating frames, with the incoming turbulence held
+
+Two turbulence models that let a boundary layer start laminar and turn turbulent by itself. Both are OpenFOAM's
+own, with what the runs here needed put in; with neither addition switched on they give OpenFOAM's numbers to
+the last digit.
+
+| Model | From | Added |
+|---|---|---|
+| `transitionSST` | `kOmegaSSTLM` (Langtry and Menter, gamma-Re-theta) | right in a rotating frame; incoming turbulence held |
+| `transitionKKL` | `kkLOmega` (Walters and Cokljat, k-kL-omega) | incoming turbulence held |
+
+**Rotating frame.** The onset of gamma-Re-theta is found from the speed at the edge of the boundary layer. In a
+rotating frame OpenFOAM solves for the speed over ground, and its model takes that one: on a blade it sees the
+advance speed, not the speed the blade meets. `transitionSST` takes the speed relative to the frame
+(`MRFProperties`). In a flat-plate test seen from a moving frame its friction is that of the standing case (difference
+1.6e-5), while OpenFOAM's model moves the onset from 0.30 to 0.21 m. k-kL-omega works with local quantities and
+the wall distance: 0.24 m either way.
+
+**Incoming turbulence held** (`kFreeStream`, `omegaFreeStream` in the model's dictionary; for `transitionKKL`
+omega is the dissipation over k, 0.09 times the omega of the SST model). Without mean shear every such model lets the turbulence die away between
+the inlet and the body, and both models read their onset from it. Sources that balance the free-stream decay keep
+it at the given level (Spalart and Rumsey, AIAA Journal 45(10), 2007); in a boundary layer they are negligible.
+Leave the two entries out for OpenFOAM's behaviour.
+
+**OpenFOAM 13.** Its `kOmegaSSTLM` divides by zero where the vorticity is zero, as at a uniform start. The model
+here has the formula of OpenFOAM 14, so it is used under 13 in any case.
+
+Which model is written: the setup writes OpenFOAM's own where nothing of the above is needed (no frame, turbulence not
+held, OpenFOAM 14), these otherwise.
+
+### Tests
+
+`tests/solver/transition/run.py` (OpenFOAM 13 and 14): the ERCOFTAC flat plate T3A (5.4 m/s, 3.3 % turbulence;
+measured onset, the lowest friction, at 0.40 m), at rest and seen from a moving frame, both models against
+OpenFOAM's own; a saved SST result taken over by each model; a case copied with its result.
+
+Onset on that plate, by the first cell's y+ (cell centre) and the growth of the layers:
+
+| Mesh at the wall | gamma-Re-theta | k-kL-omega |
+|---|---|---|
+| y+ 0.4 | 0.30 m | 0.27 m |
+| y+ 1, growth 1.24 | 0.30 m | 0.24 m |
+| y+ 3, growth 1.10 | 0.30 m | 0.24 m |
+| y+ 3, growth 1.24 | 0.30 m | 0.15 m |
+| y+ 5 | 0.21 to 0.24 m | 0.15 m |
+| y+ 8 | 0.18 m | turbulent from the start |
+| y+ 15 | turbulent from the start | not run |
+
+So gamma-Re-theta wants the first cell at y+ 4 or below. k-kL-omega wants thin layers as well: growth 1.1 at y+ 3.
+Neither works with wall functions. The wall must not use the blended omega (`omegaWallFunction` with `blended
+true`): it spoils the laminar part at y+ 3, and the setup never writes it with these models.
+
+## libporousConduction: a porous block whose solid conducts heat
+
+`thermophysicalTransport` models `porousFourier` (laminar) and `porousEddyDiffusivity` (RAS, LES), OpenFOAM 13 and 14. OpenFOAM's
+porous zones slow the fluid down; its energy equation knows nothing of the solid in them. These models are OpenFOAM's own `Fourier`
+and `eddyDiffusivity` with the conductivity of the solid added in cell zones:
+
+```
+laminar { model porousFourier; }
+solidMatrix { fins { cellZone fins; kappa (5 0 0 20 0 0); } }   // xx xy xz yy yz zz, W/(m K)
+```
+
+One temperature for solid and fluid. In a cell the two conduct side by side, and two cells stand in series, so the solid ends at
+the edge of its zone; at a wall or a coupled region it adds to `kappaEff`, which is what the wall conditions and couples ask for. Only the part along
+the line between two cell centres is implicit. The heat stored in the solid is left out.
+
+Tests: `tests/solver/physics/heat.py --run conducting_block`; with a solid region under the block, the case "Cold plate with fins as
+a porous block" of the physics validation.
+
+## libparticleRecord: the particles as points, for the recorded views
+
+Function object `particleRecord` (OpenFOAM 13 and 14). It writes the particles of the case's parcel clouds as points of one
+binary VTK file per time, `postProcessing/<name>/<time>/<file>.vtk`, with `U`, `d`, `age`, `nParticle`, `rho`, `active`
+(0: stuck) and, for clouds with heat, `T`; one file also in a parallel run. OpenFOAM saves particles only with the whole
+solution, so a film of a spray would need the whole solution at every frame. The setup writes it for a recorded view with
+a Particles layer.
+
+## liblevelRefiner: adaptive refinement of a mesh that has cells of several sizes from the start
+
+`topoChanger` `levelRefiner` (OpenFOAM 14). OpenFOAM's `refiner` splits a hexahedron into eight and keeps neighbours within one
+level of each other. It knows the level of a cell from `constant/polyMesh/cellLevel` and `pointLevel`; without these files all
+cells count as level 0. The meshes of Tessera have small cells along walls and in refinement regions, so
+
+- small cells were halved on past their neighbours (a dam break past a cylinder on a snapped mesh stopped at 0.24 s, with cells 8.5
+  times the size of the one beside them), and
+- a coarse cell beside finer ones was never refined.
+
+The flow setup writes the two files when adaptive refinement is on (`physics/_levels.py`: from the way the cells touch, not from
+their size). OpenFOAM 14 also accepts a cell of level 1 or more only if its corners lie in one lattice from wall to wall, which
+ends at every wall. `levelRefiner` is OpenFOAM's own source with that one function replaced (`protected.C`): a cell can be split
+if it has eight corners and each of its six sides is whole or in the four quarters of a finer neighbour. `prepare.sh` makes the
+source from the installed OpenFOAM when the add-ons are built, so that corrections there come along; it stops if the function is
+not found. Without the add-on, and with OpenFOAM 13, the setup uses `refiner` as before and warns.
+
+Test: `tests/solver/physics/refine_levels.py --run` (the levels against those `snappyHexMesh` writes, cell by cell).
+
+## libjointWalls: omega and epsilon at the walls of a fluid joined to a solid
+
+`jointOmegaWallFunction` and `jointEpsilonWallFunction` are OpenFOAM's `omegaWallFunction` and `epsilonWallFunction` with one line more: the
+share of a cell's wall area that is wall is not more than 1. OpenFOAM 13 and 14 work it out as (wall area after the non-conformal
+couples are made)/(area of the cell's wall faces) and limit it from below only. Where a fine and a coarse mesh meet in a thin wedge,
+a tiny cell can get several times its own area. Both places that use the share, `(1 - f)*omega + f*omegaWall` in the cell and
+`f/(1 - f)` in the matrix, then act the wrong way round, and omega grows from step to step until a floating point exception.
+
+The set-up gives them to all walls of the fluid in a case joined from parts (`joined_walls` in `tools/solver/setup.py`), and only there.
+While a mesh moves OpenFOAM works out the shares anew after this correction, so there the two are OpenFOAM's own.

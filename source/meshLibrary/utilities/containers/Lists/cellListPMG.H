@@ -81,6 +81,18 @@ public:
         //- set the number of used elements
         inline void setSize(const label nElmts);
 
+        //- take that list, with this many elements in use, and give this one for it
+        inline void exchange(cellList& other, label& nUsed)
+        {
+            cellList mine;
+            mine.transfer(static_cast<cellList&>(*this));
+            cellList::transfer(other);
+            other.transfer(mine);
+            const label n = nElmts_;
+            nElmts_ = nUsed;
+            nUsed = n;
+        }
+
         //- set the size to zero
         inline void clear();
 

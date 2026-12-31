@@ -1,0 +1,29 @@
+{
+  "reference_sha256": "a187da6ab30b7ce8e0274fdf811e41c3e29c6f0c832e9252f1d4f4cb3a1b5a22",
+  "walls": [
+    "plate"
+  ],
+  "mesh_walls": [
+    "plate"
+  ],
+  "turn": 0.0,
+  "origin": [
+    0,
+    0,
+    0
+  ],
+  "sheet": true,
+  "airfoil": false,
+  "sections": 200,
+  "rays": 600,
+  "triangulation": "vtk",
+  "frames": [
+    [
+      "xyz",
+      120000,
+      0,
+      120000,
+      120000
+    ]
+  ]
+}

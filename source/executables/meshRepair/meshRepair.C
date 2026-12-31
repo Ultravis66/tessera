@@ -37,8 +37,10 @@ Description
 #include "IOdictionary.H"
 #include "polyMeshGen.H"
 #include "cutCellMesher.H"
+#include "flatFaces.H"
+#include "sourceSymmetryPlanes.H"
+#include "triSurf.H"
 
-#include <limits>
 
 using namespace Foam;
 
@@ -60,11 +62,30 @@ int main(int argc, char *argv[])
     polyMeshGen pmg(runTime);
     pmg.read();
     Info<< "Read " << pmg.cells().size() << " cells" << endl;
+    // (its symmetry planes as they were read: OpenFOAM refuses one with a point off it by a hair)
+    sourceSymmetryPlanes planes;
+    bool single = true;
+    {
+        wordList names(pmg.boundaries().size());
+        LongList<labelledTri> triangles;
+        forAll(names, p)
+        {
+            const auto& patch = pmg.boundaries()[p];
+            if( patch.patchType() != "symmetryPlane" ) continue;
+            names[p] = patch.patchName();
+            for( label f = patch.patchStart(); f < patch.patchStart() + patch.patchSize(); ++f )
+            {
+                const face& g = pmg.faces()[f];
+                for( label i = 1; i < g.size() - 1; ++i ) triangles.append(labelledTri(g[0], g[i], g[i + 1], p));
+            }
+        }
+        planes.fit(triSurf(triangles, geometricSurfacePatchList(names.size()), edgeLongList(), pmg.points()), names);
+        forAll(names, p) if( names[p].size() && pmg.boundaries()[p].patchSize() && !planes.single(names[p]) ) single = false;
+    }
     cutCellMesher::finalRepair(pmg, settings);
-    const unsigned int prec = IOstream::defaultPrecision();
-    IOstream::defaultPrecision(std::numeric_limits<scalar>::max_digits10);
+    flatFaces::fold(pmg, "the final repair");
+    if( single ) planes.apply(pmg, true);
     pmg.write();
-    IOstream::defaultPrecision(prec);
     Info<< "Wrote " << pmg.cells().size() << " cells\nEnd" << endl;
     return 0;
 }

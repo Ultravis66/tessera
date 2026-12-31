@@ -41,33 +41,70 @@ void clipMeshByPlane
     const label nP0 = P.size();
     const label nF = nf.size();
     onPlanes.resize(nP0, 0u);
+    const int nThr = listThreads(nF);
     const unsigned bit = 1u << planeI;
 
+    sectionTimer sub_;
+    sub_.next("  plane: lengths, snap");
     // longest edge at each point; side of each point
-    std::vector<scalar> hV(nP0, 0);
-    std::vector<char> usedPt(nP0, 0);
-    for( label f = 0; f < nF; ++f )
+    // (the faces in parallel: the longest edge is a maximum, the same in
+    // any order; kept as the bits of the length, which for a length, never
+    // negative, order as the lengths do, so a compare-and-swap keeps it)
+    static_assert(sizeof(scalar) == sizeof(unsigned long long), "scalar: 8 bytes");
+    rawList<scalar> hV(nP0);
+    rawList<char> usedPt;
+    fillList(usedPt, nP0, char(0));
     {
-        const poly& pf = nf[f];
-        for( size_t i = 0; i < pf.size(); ++i )
+        rawList<unsigned long long> hBits;
+        fillList(hBits, nP0, 0ULL);                          // (the bits of 0.0)
+        auto raise = [&](const label v, const scalar l)
         {
-            const label a = pf[i], b = pf[(i + 1) % pf.size()];
-            const scalar l = mag(P[a] - P[b]);
-            hV[a] = max(hV[a], l);
-            hV[b] = max(hV[b], l);
-            usedPt[a] = 1;
+            unsigned long long nb;
+            std::memcpy(&nb, &l, sizeof(nb));
+            unsigned long long cur = __atomic_load_n(&hBits[v], __ATOMIC_RELAXED);
+            while( nb > cur && !__atomic_compare_exchange_n(&hBits[v], &cur, nb, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED) ) {}
+        };
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nThr) schedule(dynamic, 4096)
+        # endif
+        for( label f = 0; f < nF; ++f )
+        {
+            const poly& pf = nf[f];
+            for( size_t i = 0; i < pf.size(); ++i )
+            {
+                const label a = pf[i], b = pf[(i + 1) % pf.size()];
+                const scalar l = mag(P[a] - P[b]);
+                raise(a, l);
+                raise(b, l);
+                __atomic_store_n(&usedPt[a], char(1), __ATOMIC_RELAXED);
+            }
         }
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nThr) schedule(static)
+        # endif
+        for( label v = 0; v < nP0; ++v ) std::memcpy(&hV[v], &hBits[v], sizeof(scalar));
     }
-    std::vector<scalar> s(nP0, 0), s0(nP0, 0);
-    std::vector<char> snapped(nP0, 0);
-    std::vector<point> before;
-    std::vector<label> beforeOf(nP0, -1);
-    for( label v = 0; v < nP0; ++v )
+    rawList<scalar> s;
+    fillList(s, nP0, scalar(0));
+    rawList<char> snapped;
+    fillList(snapped, nP0, char(0));
+    // the points put onto the plane, by label: where each was, and its distance from the plane
+    struct movedPoint { point x; scalar s; };
+    std::unordered_map<label, movedPoint> before;
+    // (the side of every point in parallel; the few near the plane are then
+    // put onto it in their order, as before)
+    std::vector<label> nearPlane;
+    gatherInOrder<label>(nP0, nearPlane, [&](const label v, std::vector<label>& mine)
     {
-        if( !usedPt[v] ) continue;
+        if( !usedPt[v] ) return;
         s[v] = n & (P[v] - p0);
-        if( s[v] == 0 ) { onPlanes[v] |= bit; continue; }
-        if( mag(s[v]) > snapTol*hV[v] ) continue;
+        if( s[v] == 0 ) { onPlanes[v] |= bit; return; }
+        if( mag(s[v]) > snapTol*hV[v] ) return;
+        mine.push_back(v);
+    });
+    label nSnapped = 0;
+    for( const label v : nearPlane )
+    {
         // onto the plane, staying in the planes the point already lies on
         vector d = n;
         label nOn = 0;
@@ -75,31 +112,42 @@ void clipMeshByPlane
             if( label(j) != planeI && (onPlanes[v] & (1u << j)) ) { d -= (d & planeNormals[j])*planeNormals[j]; ++nOn; }
         const scalar dn = d & n;
         if( nOn > 1 || dn < 0.1 ) continue;        // held by a corner, or the planes nearly coincide
-        beforeOf[v] = before.size();
-        before.push_back(P[v]);
-        s0[v] = s[v];
+        before[v] = movedPoint{P[v], s[v]};
         P[v] -= (s[v]/dn)*d;
         s[v] = 0;
         snapped[v] = 1;
+        ++nSnapped;
     }
     // an edge whose two ends were put on the plane and has no length left:
     // the end that was farther from the plane goes back
-    for( label f = 0; f < nF; ++f )
+    // (nothing to look for where no point was put onto the plane; the faces with such an edge are
+    // found in parallel: a point that goes back is off the plane again, which only takes edges away)
+    auto noLength = [&](const label a, const label b)
+    {
+        return (snapped[a] || snapped[b]) && s[a] == 0 && s[b] == 0 && !(mag(P[a] - P[b]) > 1e-3*max(hV[a], hV[b]));
+    };
+    std::vector<label> shortEdged;
+    if( nSnapped )
+        gatherInOrder<label>(nF, shortEdged, [&](const label f, std::vector<label>& mine)
+        {
+            const poly& pf = nf[f];
+            for( size_t i = 0; i < pf.size(); ++i )
+                if( noLength(pf[i], pf[(i + 1) % pf.size()]) ) { mine.push_back(f); return; }
+        });
+    for( const label f : shortEdged )
     {
         const poly& pf = nf[f];
         for( size_t i = 0; i < pf.size(); ++i )
         {
             const label a = pf[i], b = pf[(i + 1) % pf.size()];
-            if( !(snapped[a] || snapped[b]) || s[a] != 0 || s[b] != 0 ) continue;
-            if( mag(P[a] - P[b]) > 1e-3*max(hV[a], hV[b]) ) continue;
-            const label v = (snapped[a] && (!snapped[b] || mag(s0[a]) >= mag(s0[b]))) ? a : b;
-            if( !snapped[v] ) continue;
-            P[v] = before[beforeOf[v]];
-            s[v] = s0[v];
+            if( !noLength(a, b) ) continue;
+            const label v = (snapped[a] && (!snapped[b] || mag(before.at(a).s) >= mag(before.at(b).s))) ? a : b;
+            P[v] = before.at(v).x;
+            s[v] = before.at(v).s;
             snapped[v] = 0;
         }
     }
-    for( label v = 0; v < nP0; ++v )
+    for( const label v : nearPlane )
         if( snapped[v] ) { onPlanes[v] |= bit; ++st.snapped; }
 
     // the point where the plane crosses an edge (shared by all its faces)
@@ -117,23 +165,31 @@ void clipMeshByPlane
         return id;
     };
 
+    sub_.next("  plane: faces");
     // every face: 0 untouched, 1 clipped, 2 gone, 3 lies in the plane
-    std::vector<char> state(nF, 0);
-    std::vector<char> alive(nCells, 0), touched(nCells, 0);
-    for( label f = 0; f < nF; ++f )
+    rawList<char> state(nF), alive, touched;
+    fillList(alive, nCells, char(0));
+    fillList(touched, nCells, char(0));
+    // (which sides of the plane each face reaches: in parallel; those that the plane crosses are
+    // then divided in their order, which makes the new points)
+    auto mark = [](char& c) { if( !__atomic_load_n(&c, __ATOMIC_RELAXED) ) __atomic_store_n(&c, char(1), __ATOMIC_RELAXED); };
+    std::vector<label> crossed;
+    gatherInOrder<label>(nF, crossed, [&](const label f, std::vector<label>& mine)
+    {
+        bool pos = false, neg = false;
+        for( const label v : nf[f] ) { if( s[v] > 0 ) pos = true; else if( s[v] < 0 ) neg = true; }
+        for( const label c : {nfOwn[f], nfBoundary[f] ? label(-1) : nfNei[f]} )
+        {
+            if( c < 0 ) continue;
+            if( pos ) mark(alive[c]);
+            if( neg ) mark(touched[c]);
+        }
+        state[f] = neg ? 2 : pos ? 0 : 3;
+        if( pos && neg ) mine.push_back(f);
+    });
+    for( const label f : crossed )
     {
         const poly& pf = nf[f];
-        bool pos = false, neg = false;
-        for( const label v : pf ) { if( s[v] > 0 ) pos = true; else if( s[v] < 0 ) neg = true; }
-        if( pos )
-        {
-            alive[nfOwn[f]] = 1;
-            if( !nfBoundary[f] ) alive[nfNei[f]] = 1;
-        }
-        if( !neg ) { state[f] = pos ? 0 : 3; continue; }
-        touched[nfOwn[f]] = 1;
-        if( !nfBoundary[f] ) touched[nfNei[f]] = 1;
-        if( !pos ) { state[f] = 2; continue; }
         poly out;
         scalar hMax = 0;
         for( size_t i = 0; i < pf.size(); ++i )
@@ -155,23 +211,42 @@ void clipMeshByPlane
         ++st.cutFaces;
     }
 
+    sub_.next("  plane: caps");
     // close the cut cells: the open edges of a cell lie in the plane and
     // bound its cap(s)
-    std::vector<std::vector<std::pair<label, bool>>> cf(nCells);
-    for( label f = 0; f < nF; ++f )
-    {
-        if( state[f] == 2 ) continue;
-        if( touched[nfOwn[f]] && alive[nfOwn[f]] ) cf[nfOwn[f]].push_back({f, false});
-        if( !nfBoundary[f] && touched[nfNei[f]] && alive[nfNei[f]] ) cf[nfNei[f]].push_back({f, true});
-    }
-    std::vector<poly> capFaces;
-    std::vector<label> capOwn;
+    std::vector<label> cutCells;
+    gatherInOrder<label>(nCells, cutCells, [&](const label c, std::vector<label>& mine) { if( touched[c] && alive[c] ) mine.push_back(c); });
+    const label nCutCells = cutCells.size();
+    rawList<label> cutCellAt;                               // per cell: its place in cutCells
+    fillList(cutCellAt, nCells, label(-1));
+    for( label k = 0; k < nCutCells; ++k ) cutCellAt[cutCells[k]] = k;
+    typedef std::pair<label, bool> cellFaceSide;
+    flatLists<cellFaceSide> cf;                             // the faces of each of them (and whether it is the neighbour)
+    cf.make
+    (
+        nCutCells, nF,
+        [&](const label f, const auto& put)
+        {
+            if( state[f] == 2 ) return;
+            const label k = cutCellAt[nfOwn[f]], k2 = nfBoundary[f] ? label(-1) : cutCellAt[nfNei[f]];
+            if( k >= 0 ) put(k, cellFaceSide(f, false));
+            if( k2 >= 0 ) put(k2, cellFaceSide(f, true));
+        },
+        [](const cellFaceSide& x, const cellFaceSide& y) { return x.first < y.first; }
+    );
     const vector m = -n;                    // caps face out of the kept side
-    for( label c = 0; c < nCells; ++c )
+    // (each cell by itself, in parallel, its caps kept apart until all are done)
+    std::vector<std::vector<poly>> capsOf(nCutCells);
+    label nUnclosed = 0, nHoles = 0;
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(nCutCells < 1000 ? 1 : nThr) schedule(dynamic, 64) reduction(+ : nUnclosed, nHoles)
+    # endif
+    for( label k = 0; k < nCutCells; ++k )
     {
-        if( !touched[c] || !alive[c] ) continue;
+        const label c = cutCells[k];
+        const auto facesOfCell = cf[k];
         std::map<std::pair<label, label>, label> dir;
-        for( const auto& x : cf[c] )
+        for( const auto& x : facesOfCell )
         {
             const poly& pf = nf[x.first];
             for( size_t i = 0; i < pf.size(); ++i )
@@ -230,7 +305,7 @@ void clipMeshByPlane
             // cannot be closed: the cell goes (counted; its faces to the
             // cells next to it become boundary)
             alive[c] = 0;
-            ++st.unclosed;
+            ++nUnclosed;
             continue;
         }
         // a loop that passes a point twice (two caps touching at a point)
@@ -258,7 +333,7 @@ void clipMeshByPlane
         // whose cap has a hole (or folds) cannot be closed with flat faces
         bool good = true;
         scalar hC = 0;
-        for( const auto& x : cf[c] ) for( const label v : nf[x.first] ) if( v < nP0 ) hC = max(hC, hV[v]);
+        for( const auto& x : facesOfCell ) for( const label v : nf[x.first] ) if( v < nP0 ) hC = max(hC, hV[v]);
         std::vector<poly> caps;
         for( const poly& loop : simple )
         {
@@ -266,57 +341,36 @@ void clipMeshByPlane
             vector a; point ctr;
             polyGeometry(loop, P, a, ctr);
             if( mag(a) < 1e-10*sqr(hC) ) continue;          // a line: the cell closes along it
-            if( (a & m) < 0 ) { good = false; ++st.holes; break; }
+            if( (a & m) < 0 ) { good = false; ++nHoles; break; }
             caps.push_back(loop);
         }
         if( !good )
         {
             alive[c] = 0;
-            ++st.unclosed;
+            ++nUnclosed;
             continue;
         }
-        for( const poly& loop : caps )
-        {
-            capFaces.push_back(loop);
-            capOwn.push_back(c);
-        }
+        capsOf[k].swap(caps);
     }
+    st.unclosed += nUnclosed;
+    st.holes += nHoles;
 
+    sub_.next("  plane: new mesh");
     // the new mesh
-    std::vector<label> remap(nCells, -1);
-    label nNew = 0;
-    for( label c = 0; c < nCells; ++c ) if( alive[c] ) remap[c] = nNew++;
+    rawList<label> remap;
+    const label nNew = numberInOrder(remap, nCells, [&](const label c) { return alive[c] != 0; });
     st.removedCells += nCells - nNew;
-    std::vector<poly> nf2; std::vector<label> o2, n2; std::vector<char> b2;
-    nf2.reserve(nF); o2.reserve(nF); n2.reserve(nF); b2.reserve(nF);
-    for( label f = 0; f < nF; ++f )
+    facesToCells(nf, nfOwn, nfNei, nfBoundary, remap, [&](const label f) { return state[f] == 2; });
+    for( label k = 0; k < nCutCells; ++k )
     {
-        if( state[f] == 2 ) continue;
-        const label a = remap[nfOwn[f]];
-        const label b = nfBoundary[f] ? label(-1) : remap[nfNei[f]];
-        if( a < 0 && b < 0 ) continue;
-        if( a >= 0 && b >= 0 ) { nf2.push_back(nf[f]); o2.push_back(a); n2.push_back(b); b2.push_back(0); }
-        else if( a >= 0 ) { nf2.push_back(nf[f]); o2.push_back(a); n2.push_back(-1); b2.push_back(1); }
-        else
+        const label c = remap[cutCells[k]];
+        if( c < 0 ) continue;
+        for( poly& loop : capsOf[k] )
         {
-            poly pf = nf[f];
-            std::reverse(pf.begin(), pf.end());
-            nf2.push_back(pf); o2.push_back(b); n2.push_back(-1); b2.push_back(1);
+            nf.push_back(std::move(loop)); nfOwn.push_back(c); nfNei.push_back(-1); nfBoundary.push_back(1);
+            ++st.caps;
         }
     }
-    for( size_t i = 0; i < capFaces.size(); ++i )
-    {
-        const label c = remap[capOwn[i]];
-        if( c < 0 ) continue;
-        nf2.push_back(capFaces[i]); o2.push_back(c); n2.push_back(-1); b2.push_back(1);
-        ++st.caps;
-    }
-    nf.swap(nf2); nfOwn.swap(o2); nfNei.swap(n2); nfBoundary.swap(b2);
-    {
-        std::vector<scalar> r2(nNew, 0);
-        for( label c = 0; c < nCells; ++c )
-            if( remap[c] >= 0 && c < label(cellRef.size()) ) r2[remap[c]] = cellRef[c];
-        cellRef.swap(r2);
-    }
+    keepNumbered(cellRef, remap, nNew, scalar(0));
     nCells = nNew;
 }

@@ -26,14 +26,20 @@ Description
 \*---------------------------------------------------------------------------*/
 
 #include "meshOctreeCreator.H"
+#include "scopeTimer.H"
 #include "meshOctreeModifier.H"
 #include "IOdictionary.H"
 #include "boundBox.H"
 #include "triSurf.H"
 #include "meshOctreeAutomaticRefinement.H"
 #include "gapFill.H"
+#include "narrowGaps.H"
+#include "patchKinds.H"
+#include "runSummary.H"
+#include "threadBudget.H"
 #include "cutCellMesher.H"
 #include "helperFunctions.H"
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -223,6 +229,33 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
                 std::make_pair(boundaryRefLevel_, thickness);
     }
 
+    //- the triangles of each patch in order, made on first use: a loop over
+    //- all triangles for every patch named was 558 loops over 8.5 million
+    //- triangles on a car
+    labelListList patchTriangles;
+    auto trianglesOfPatch = [&](const label patchI) -> const labelList&
+    {
+        if( patchTriangles.empty() )
+        {
+            patchTriangles.setSize(surface.patches().size());
+            labelList n(surface.patches().size(), 0);
+            forAll(surface, triI)
+            {
+                const label r = surface[triI].region();
+                if( r >= 0 && r < n.size() ) ++n[r];
+            }
+            forAll(n, r)
+                patchTriangles[r].setSize(n[r]);
+            n = 0;
+            forAll(surface, triI)
+            {
+                const label r = surface[triI].region();
+                if( r >= 0 && r < n.size() ) patchTriangles[r][n[r]++] = triI;
+            }
+        }
+        return patchTriangles[patchI];
+    };
+
     //- set patch-wise ref levels
     if( meshDictPtr_->found("patchCellSize") )
     {
@@ -297,11 +330,8 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
             const direction level = globalRefLevel_ + addLevel;
 
             std::pair<direction, scalar> pp(level, 0.0);
-            forAll(surface, triI)
-            {
-                if( surface[triI].region() == regionI )
-                    surfRefLevel_[triI].append(pp);
-            }
+            for( const label triI : trianglesOfPatch(regionI) )
+                surfRefLevel_[triI].append(pp);
         }
     }
 
@@ -460,13 +490,8 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
                     //- patch-based refinement
                     const label patchI = matchedPatches[matchI];
 
-                    forAll(surface, triI)
-                    {
-                        if( surface[triI].region() == patchI )
-                        {
-                            surfRefLevel_[triI].append(rp);
-                        }
-                    }
+                    for( const label triI : trianglesOfPatch(patchI) )
+                        surfRefLevel_[triI].append(rp);
                 }
                 if( setToIndex.find(pName) != setToIndex.end() )
                 {
@@ -486,9 +511,21 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
         }
     }
 
-    //- gapFill: refine across narrow gaps between two patches so the octree
-    //- puts gapFill::coreCells(cellsAcrossGap) cells there (the boundary
-    //- layers add the rest). Each triangle is refined by its own local gap.
+    //- (for shapeCheck, which counts in these)
+    {
+        std::vector<scalar>& asked = cutCellMesher::sizesAsked();
+        asked.assign(surface.patches().size(), scalar(0));
+        forAll(surface, triI)
+        {
+            const label r = surface[triI].region();
+            if( r < 0 || r >= label(asked.size()) ) continue;
+            direction level = globalRefLevel_;
+            forAll(surfRefLevel_[triI], i) level = Foam::max(level, surfRefLevel_[triI][i].first);
+            asked[r] = Foam::max(asked[r], maxSize/Foam::pow(2, label(level) - label(globalRefLevel_)));
+        }
+    }
+
+    //- Use the local gap on each triangle and account for available sheets.
     {
         const List<gapFill::entry> gaps = gapFill::read(*meshDictPtr_);
         for (const gapFill::entry& e : gaps)
@@ -498,7 +535,8 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
             if( maxGap <= 0 )
             {
                 Warning << "gapFill " << e.name << ": no gap between " << e.from
-                    << " and " << e.to << " narrower than " << maxSize
+                    << " and " << e.to << " narrower than "
+                    << (e.maxGap > 0 ? e.maxGap : maxSize)
                     << ", nothing to fill" << endl;
                 continue;
             }
@@ -516,8 +554,13 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
             const label nLayered = (layersFrom > 0) + (layersTo > 0);
             const scalar share = nLayered ? cutCellMesher::offsetLayerGapShare(*meshDictPtr_) : 0;
             const scalar freeShare = max(scalar(0.2), 1 - nLayered*share);
-            const label gridCells = max(label(2), e.cells - layersFrom - layersTo);
+            const label gridCells = cutFamily
+              ? max(label(2), e.cells - layersFrom - layersTo)
+              : gapFill::snappedGridCells(*meshDictPtr_, e);
 
+            label rimCells=gridCells, nRim=0;
+            const boolList rim = cutFamily ? boolList()
+              : gapFill::splitRim(*meshDictPtr_, e, surface, gridCells, rimCells);
             label nTri = 0, lMin = 255, lMax = 0;
             scalar gMin = GREAT, gMax = 0;
             forAll(g, triI)
@@ -525,10 +568,32 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
                 if( g[triI] >= maxGap )
                     continue;
 
-                const label nLevel = cutFamily
+                label nLevel = cutFamily
                   ? gapFill::gridLevels(g[triI], gridCells, freeShare, maxSize)
-                  : gapFill::refinementLevels(e, g[triI], maxSize);
+                  : gapFill::refinementLevels(e, g[triI], maxSize, gridCells);
 
+                if( !rim.empty() )
+                {
+                    const auto& tri=surface[triI];
+                    if( rim[tri[0]] || rim[tri[1]] || rim[tri[2]] )
+                    {
+                        const label levelAtRim=gapFill::refinementLevels
+                            (e, g[triI], maxSize, rimCells);
+                        if( levelAtRim>nLevel ) { ++nLevel; ++nRim; }
+                    }
+                }
+
+                // Octree neighbour lookups use 1 << level. Check before
+                // converting to direction, which can silently wrap.
+                if( label(globalRefLevel_) + nLevel >= std::numeric_limits<int>::digits )
+                {
+                    FatalErrorInFunction
+                        << "gapFill " << e.name << " at source triangle " << triI
+                        << " measured a gap of " << g[triI] << " between " << e.from
+                        << " and " << e.to << ". Octree level "
+                        << label(globalRefLevel_) + nLevel << " exceeds the coordinate range. "
+                        << "Check the source clearance and cellsAcrossGap." << exit(FatalError);
+                }
                 const direction level = globalRefLevel_ + nLevel;
                 surfRefLevel_[triI].append
                 (
@@ -540,6 +605,9 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
                 gMin = Foam::min(gMin, g[triI]);
                 gMax = Foam::max(gMax, g[triI]);
             }
+            if( nRim )
+                Info<< "gapFill " << e.name << " added one level on " << nRim
+                    << " triangles where layer splitting can stop at a neutral side" << endl;
             Info << "gapFill " << e.name << ": " << e.from << " <-> " << e.to
                 << ", gap " << gMin << " .. " << gMax << " (refined below "
                 << maxGap << "), " << nTri << " triangles, octree levels "
@@ -548,10 +616,8 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
                 << maxSize / Foam::pow(2, lMin - globalRefLevel_)
                 << "), ";
             if( !cutFamily )
-                Info<< (e.layersInGap
-                    ? "octree cells + one layer sheet split to make "
-                    : "no boundary layers in the gap, octree cells close to ")
-                    << e.cells << " across" << endl;
+                Info<< "snapped: target " << gridCells << " grid rows before extraction, "
+                    << e.cells << " cells across the finished gap" << endl;
             else if( !nLayered )
                 Info<< "cut cells: the grid puts " << gridCells << " cells across (at least "
                     << 0.84*gridCells << ", under " << 1.68*gridCells << ": its cells halve)" << endl;
@@ -581,24 +647,28 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
     //- its layers made the cells there far smaller than the layers are
     //- thick: 40 cells absorbed instead of 4 and the wing's area 2.5 % off.)
     // schema-path: cc = /cutCell
-    if( cutCellMesher::enabled(*meshDictPtr_) )
+    // (A snapped mesh only where the key asks for it: on the blades of a coarse compressor row it took three times the
+    // cells, 1.14 million for 0.41, and as many wall faces were off the surface.)
     {
         const dictionary cc = meshDictPtr_->subOrEmptyDict("cutCell");
-        const label maxLevels = cc.lookupOrDefault<label>("thinPartLevels", 2);
+        const label maxLevels = cc.lookupOrDefault<label>("thinPartLevels", cutCellMesher::enabled(*meshDictPtr_) ? 2 : 0);
         const scalar across = cc.lookupOrDefault<scalar>("thinPartCells", 1);
         if( maxLevels > 0 && across > 0 )
         {
+            scopeTimer thinTimer_("octree: thin parts");
+            sectionTimer sub_;
+            sub_.next("  thin: reach");
             const pointField& pts = surface.points();
             scalarField radius(surface.size(), 0);
             List<direction> level(surface.size(), globalRefLevel_);
-            //- which patches are walls: those the surface file says are, and
-            //- those that get offset layers. An STL carries no types, every
-            //- patch of it reads as "patch", and this step then never ran
-            //- (Rotor 37 from an STL, 2 mm cells on blades 0.7 to 1.5 mm
-            //- thick: six holes through the blades, with nothing refined).
-            scalarField layerThick(surface.patches().size(), 0);
-            forAll(layerThick, r)
-                layerThick[r] = cutCellMesher::offsetLayerThickness(*meshDictPtr_, surface, surface.patches()[r].name());
+            //- which patches are walls: those the surface file says are,
+            //- those that renameBoundary says are, and those that get offset
+            //- layers. An STL carries no types, every patch of it reads as
+            //- "patch", and this step then never ran (Rotor 37 from an STL,
+            //- 2 mm cells on blades 0.7 to 1.5 mm thick: six holes through
+            //- the blades, with nothing refined).
+            const std::vector<char> kind(patchKinds(surface, *meshDictPtr_));
+            scalarField layerThick(cutCellMesher::offsetLayerThicknesses(*meshDictPtr_, surface));
             forAll(surface, triI)
             {
                 forAll(surfRefLevel_[triI], i)
@@ -613,8 +683,9 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
                 //- plane through 2 mm cells; at 1.5 cells none, and the faces
                 //- of the periodic planes tilted at the blades from 0.14 and
                 //- 0.21 % of their area to 0.003 and 0.015 %).
-                if( r >= 0 && r < surface.patches().size()
-                 && (surface.patches()[r].geometricType() == "wall" || layerThick[r] > 0) )
+                //- (a wall that lies inside a part since a gap was sealed is none)
+                if( r >= 0 && r < surface.patches().size() && !narrowGaps::sealedIn(surface).buried(triI)
+                 && (surface.patches()[r].geometricType() == "wall" || kind[r] == 2 || layerThick[r] > 0) )
                     radius[triI] = (layerThick[r] > 0 ? 1.5 : 1.0)*across*maxSize
                         /Foam::pow(2, label(level[triI]) - label(globalRefLevel_));
             }
@@ -654,22 +725,48 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
                              | (static_cast<unsigned long long>(b & 0x1fffff) << 21)
                              |  static_cast<unsigned long long>(c & 0x1fffff);
                     };
+                    //- (by index in bare, with the bounds of each one's
+                    //- points, widened far above rounding: one whose bounds
+                    //- lie beyond the reach is not within it, and most are
+                    //- passed over without their nearest point; the tires
+                    //- of a car on a finely meshed road spent 100 CPU s there)
                     std::unordered_map<unsigned long long, std::vector<label>> grid;
                     std::vector<label> large;
+                    scalar tol = 0;
+                    forAll(pts, i) tol = Foam::max(tol, cmptMax(cmptMag(pts[i])));
+                    tol = 1e-9*tol + VSMALL;
+                    std::vector<std::pair<point, point>> bounds(bare.size());
                     forAll(bare, i)
                     {
                         const labelledTri& t = surface[bare[i]];
+                        bounds[i].first = Foam::min(pts[t[0]], Foam::min(pts[t[1]], pts[t[2]])) - vector(tol, tol, tol);
+                        bounds[i].second = Foam::max(pts[t[0]], Foam::max(pts[t[1]], pts[t[2]])) + vector(tol, tol, tol);
                         const vector lo = (Foam::min(pts[t[0]], Foam::min(pts[t[1]], pts[t[2]])) - origin)/g;
                         const vector hi = (Foam::max(pts[t[0]], Foam::max(pts[t[1]], pts[t[2]])) - origin)/g;
                         const label i0 = label(std::floor(lo.x())), i1 = label(std::floor(hi.x()));
                         const label j0 = label(std::floor(lo.y())), j1 = label(std::floor(hi.y()));
                         const label k0 = label(std::floor(lo.z())), k1 = label(std::floor(hi.z()));
-                        if( i1 - i0 > 8 || j1 - j0 > 8 || k1 - k0 > 8 ) { large.push_back(bare[i]); continue; }
+                        if( i1 - i0 > 8 || j1 - j0 > 8 || k1 - k0 > 8 ) { large.push_back(i); continue; }
                         for( label a = i0; a <= i1; ++a )
                             for( label b = j0; b <= j1; ++b )
                                 for( label c = k0; c <= k1; ++c )
-                                    grid[key(a, b, c)].push_back(bare[i]);
+                                    grid[key(a, b, c)].push_back(i);
                     }
+                    auto within = [&](const label i, const point& c, const scalar reach) -> bool
+                    {
+                        scalar s = 0;
+                        for( direction d = 0; d < 3; ++d )
+                        {
+                            const scalar gap = Foam::max
+                            (
+                                Foam::max(bounds[i].first[d] - c[d], c[d] - bounds[i].second[d]),
+                                scalar(0)
+                            );
+                            s += gap*gap;
+                        }
+                        return s <= reach*reach*(1 + 1e-9)
+                            && mag(help::nearestPointOnTheTriangle(bare[i], surface, c) - c) <= reach;
+                    };
                     # ifdef USE_OMP
                     # pragma omp parallel for schedule(dynamic, 64)
                     # endif
@@ -687,20 +784,123 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
                                 {
                                     const auto it = grid.find(key(a, b, cc));
                                     if( it == grid.end() ) continue;
-                                    for( const label tb : it->second )
-                                        if( mag(help::nearestPointOnTheTriangle(tb, surface, c) - c) <= reach ) { near = true; break; }
+                                    for( const label i : it->second )
+                                        if( within(i, c, reach) ) { near = true; break; }
                                 }
                         for( size_t i = 0; i < large.size() && !near; ++i )
-                            near = mag(help::nearestPointOnTheTriangle(large[i], surface, c) - c) <= reach;
+                            near = within(large[i], c, reach);
                         if( near ) radius[triI] = reach;
                     }
                 }
             }
-            scalarField thick = gapFill::triangleThickness(surface, radius);
+            std::vector<signed char> side;
+            sub_.next("  thin: thickness");
+            scalarField thick = gapFill::triangleThickness(surface, radius, &side);
+            sub_.next("  thin: levels");
+            // On a wall known only by the type its patch gets in the mesh, a part and not a gap: with fluid between, it is
+            // for the step below (narrow gaps), which makes the cells there as fine as the gap needs. (27 spheres 0.02
+            // apart with layers: refined for thin parts first, 14 wall faces were off the surface.)
+            const auto byKind = [&](const label triI)
             {
+                const label r = surface[triI].region();
+                return kind[r] == 2 && surface.patches()[r].geometricType() != "wall";
+            };
+            bool look = false;
+            forAll(surface, triI) if( side[triI] && thick[triI] < radius[triI] && byKind(triI) ) { look = true; break; }
+            if( look )
+            {
+                narrowGaps::sides toFluid;
+                narrowGaps::fluidSides(surface, toFluid);
                 forAll(surface, triI)
-                    if( radius[triI] > 0 && thick[triI] < GREAT )
-                        thick[triI] += 2*layerThick[surface[triI].region()];
+                    if( side[triI] && side[triI] == toFluid.fluid[triI] && byKind(triI) ) thick[triI] = GREAT;
+            }
+            // On a taper the cut sees the part plus the two capped stacks.
+            // Only change the existing thin-part test on the triangles
+            // touching the edge. Keep its level and distance bounds.
+            // schema-path: bl = /boundaryLayers
+            const dictionary bl = meshDictPtr_->subOrEmptyDict("boundaryLayers");
+            const scalar fraction = cutCellMesher::offsetLayers(*meshDictPtr_)
+                ? cutCellMesher::partFraction(bl) : 0;
+            boolList taper;
+            if( fraction > 0 && !cutCellMesher::layerRetreatSpots().empty()
+             && bl.lookupOrDefault<bool>("knifeEdgeFans", true)
+             && !bl.lookupOrDefault<bool>("knifeEdgeFansOblique", false) )
+            {
+                taper.setSize(surface.size(), false);
+                const scalar angle = bl.lookupOrDefault<scalar>("knifeEdgeAngle", 70);
+                const scalar opposed = Foam::min(scalar(-0.5), Foam::cos(angle*constant::mathematical::pi/180));
+                const auto& ef = surface.edgeFacets();
+                const auto& pf = surface.pointFacets();
+                const auto& normals = surface.facetNormals();
+                const auto& edges = surface.edges();
+                std::vector<cutCellMesher::taperSegment> candidates;
+                forAll(edges, e)
+                {
+                    if( ef.sizeOfRow(e) != 2 ) continue;
+                    const label a = ef(e, 0), b = ef(e, 1);
+                    if( (normals[a] & normals[b]) > opposed ) continue;
+                    const scalar ta = layerThick[surface[a].region()], tb = layerThick[surface[b].region()];
+                    if( ta <= 0 || tb <= 0 ) continue;
+                    const scalar h = maxSize/Foam::pow(2, label(Foam::max(level[a], level[b])) - label(globalRefLevel_));
+                    if( Foam::max(ta, tb) <= h ) continue;
+                    // Only the cut knows which way the normals face.
+                    // Test opposition here and convexity after orientation.
+                    candidates.push_back({edges[e][0], edges[e][1], h, Foam::max(ta, tb)});
+                }
+                cutCellMesher::failedLayerEdges(surface, candidates, bl.lookupOrDefault<scalar>("knifeEdgeSlope", 0.5));
+                for( const auto& e : candidates )
+                {
+                    if( !e.recover ) continue;
+                    if( !e.trimA ) forAllRow(pf, e.a, i) taper[pf(e.a, i)] = true;
+                    if( !e.trimB ) forAllRow(pf, e.b, i) taper[pf(e.b, i)] = true;
+                }
+            }
+            // Listed besides: the parts that are thinner than their cells once the layers are gone. With its whole
+            // layers added the duct of the JBC hull, 0.2 to 0.6 mm thick at its edge in cells of 1 mm, was hardly thin,
+            // and once they were gone the cells were too large for what was left of it. They are refined where a mesh
+            // left out wall (thinWithoutLayers::finerFor), not here wherever the layers got thinner: these grow back
+            // beside such a place, and on cells half the size they are far too thick. (A strut of 1.4 mm in cells of
+            // 1 mm through a duct: 76 damaged wall faces where there had been none after the same round.)
+            auto& bareThin = cutCellMesher::lastThinWithoutLayers();
+            bareThin = cutCellMesher::thinWithoutLayers();
+            bareThin.across = across;
+            bareThin.levels = maxLevels;
+            bareThin.partOf.assign(surface.size(), -1);
+            // the levels finer that a part gets here, none if it is not thin
+            const auto finerBy = [&](const label triI) -> label
+            {
+                if( thick[triI] >= radius[triI] ) return 0;
+                label nLevel = 1;
+                while( nLevel < maxLevels && thick[triI]*Foam::pow(2, nLevel) < radius[triI] ) ++nLevel;
+                return nLevel;
+            };
+            forAll(surface, triI)
+            {
+                if( radius[triI] <= 0 || thick[triI] >= GREAT ) continue;
+                const labelledTri& t = surface[triI];
+                const scalar T = layerThick[t.region()], both = 2*T, bare = thick[triI];
+                thick[triI] += taper.size() && taper[triI] ? Foam::min(both, fraction*bare) : both;
+                const scalar cell = maxSize/Foam::pow(2, label(level[triI]) - label(globalRefLevel_));
+                if( T <= 0 || bare >= across*cell/Foam::pow(2, finerBy(triI)) ) continue;
+                bareThin.partOf[triI] = label(bareThin.parts.size());
+                bareThin.parts.push_back({triI, pts[t[0]], pts[t[1]], pts[t[2]], bare, cell, T});
+            }
+            {
+                // the strips: those that share a point hang together
+                labelList stripOf(pts.size(), -1);
+                std::vector<label> up(bareThin.parts.size());
+                for( size_t i = 0; i < up.size(); ++i ) up[i] = label(i);
+                auto top = [&](label i) { while( up[i] != i ) i = up[i] = up[up[i]]; return i; };
+                for( size_t i = 0; i < up.size(); ++i )
+                    for( label k = 0; k < 3; ++k )
+                    {
+                        label& s = stripOf[surface[bareThin.parts[i].tri][k]];
+                        if( s < 0 ) { s = label(i); continue; }
+                        const label a = top(s), b = top(label(i));
+                        if( a != b ) up[Foam::max(a, b)] = Foam::min(a, b);
+                    }
+                for( size_t i = 0; i < up.size(); ++i )
+                    bareThin.parts[i].strip = top(label(i)) == label(i) ? bareThin.nStrips++ : bareThin.parts[top(label(i))].strip;
             }
             label nTri = 0, lMax = 0;
             scalar tMin = GREAT, areaThin = 0, areaWall = 0;
@@ -713,9 +913,8 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
                   ^ (pts[surface[triI][2]] - pts[surface[triI][0]])
                 );
                 areaWall += a;
-                if( thick[triI] >= radius[triI] ) continue;
-                label nLevel = 1;
-                while( nLevel < maxLevels && thick[triI]*Foam::pow(2, nLevel) < radius[triI] ) ++nLevel;
+                const label nLevel = finerBy(triI);
+                if( !nLevel ) continue;
                 surfRefLevel_[triI].append
                 (
                     std::pair<direction, scalar>(direction(level[triI] + nLevel), thick[triI])
@@ -725,11 +924,117 @@ void meshOctreeCreator::setRootCubeSizeAndRefParameters()
                 tMin = Foam::min(tMin, thick[triI]);
             }
             if( nTri )
-                Info<< "Cut cells: thin parts: " << nTri << " wall triangles (" << 100*areaThin/Foam::max(areaWall, VSMALL)
+                Info<< (cutCellMesher::enabled(*meshDictPtr_) ? "Cut cells" : "Snapped mesh") << ": thin parts: " << nTri << " wall triangles (" << 100*areaThin/Foam::max(areaWall, VSMALL)
                     << " % of the wall area) lie on a part or gap thinner than " << across
                     << " cells (a wall with offset layers: thinner than " << 1.5*across
                     << " cells with its layers, " << 2*across << " where its layers end; thinnest " << tMin << "); refined there by up to " << lMax
                     << " levels (cutCell/thinPartLevels " << maxLevels << ", 0 switches this off)" << endl;
+        }
+    }
+
+    //- gaps between walls, told from the parts by the side the fluid is on (narrowGaps.H). The cells there
+    //- are made finer until enough of them fit, and layers that would not are left out.
+    cutCellMesher::bareInGaps() = cutCellMesher::gapWalls();
+    if( !Pstream::parRun() )
+    {
+        const narrowGaps::settings gaps = narrowGaps::read(*meshDictPtr_, cutCellMesher::smallestRefinedCell());
+        if( gaps.seal || (gaps.below > 0 && gaps.levels > 0) )
+        {
+            scopeTimer timer_("octree: narrow gaps");
+            const scalarField layerThick(cutCellMesher::offsetLayerThicknesses(*meshDictPtr_, surface));
+            //- (a pair with a gapFill of its own gets the cells asked for there)
+            boolList taken(surface.patches().size(), false);
+            for( const gapFill::entry& e : gapFill::read(*meshDictPtr_) )
+                for( const word& name : {e.from, e.to} )
+                {
+                    const labelList ids = surface.findPatches(name);
+                    forAll(ids, i) taken[ids[i]] = true;
+                }
+            //- (a wall: by the type in the surface file, by its layers, or by the type the patch gets in the mesh. An STL
+            //- has no types)
+            boolList isWall(surface.patches().size(), false);
+            {
+                // schema-path: rename = /renameBoundary
+                const dictionary rename = meshDictPtr_->subOrEmptyDict("renameBoundary");
+                // schema-path: names = /renameBoundary/newPatchNames
+                const dictionary names = newPatchNamesAsked(*meshDictPtr_);
+                forAll(isWall, r)
+                {
+                    const word& name = surface.patches()[r].name();
+                    word type = rename.lookupOrDefault<word>("defaultType", surface.patches()[r].geometricType());
+                    if( names.isDict(name) ) type = names.subDict(name).lookupOrDefault<word>("type", type);
+                    isWall[r] = !taken[r] && (type == "wall" || layerThick[r] > 0);
+                }
+            }
+            const narrowGaps::sealing& sealed = narrowGaps::sealedIn(surface);
+            scalarField wall(surface.size(), 0), layers(surface.size(), 0), rows(surface.size(), 0);
+            const scalarList nLayers(cutCellMesher::offsetLayerRows(*meshDictPtr_, surface));
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static)
+            # endif
+            forAll(surface, triI)
+            {
+                const label r = surface[triI].region();
+                if( r < 0 || r >= surface.patches().size() || !isWall[r] || sealed.buried(triI) ) continue;
+                direction level = globalRefLevel_;
+                forAll(surfRefLevel_[triI], i) level = Foam::max(level, surfRefLevel_[triI][i].first);
+                wall[triI] = maxSize/Foam::pow(2, label(level) - label(globalRefLevel_));
+                layers[triI] = layerThick[r];
+                rows[triI] = nLayers[r];
+            }
+            boolList staysOpen(surface.patches().size(), false);
+            forAll(gaps.open, i)
+            {
+                const labelList ids = surface.findPatches(gaps.open[i]);
+                forAll(ids, k) staysOpen[ids[k]] = true;
+            }
+            const narrowGaps::plan& found = narrowGaps::make(surface, gaps, wall, layers, rows, staysOpen);
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static)
+            # endif
+            forAll(surface, triI)
+            {
+                if( !found.finer[triI] ) continue;
+                direction level = globalRefLevel_;
+                forAll(surfRefLevel_[triI], i) level = Foam::max(level, surfRefLevel_[triI][i].first);
+                // (no distance: that has the cells next to those of the wall divided as well, at each level. Every cell in a
+                // gap two of them wide lies at one of its walls)
+                surfRefLevel_[triI].append(std::pair<direction, scalar>(direction(level + found.finer[triI]), 0));
+            }
+            cutCellMesher::bareInGaps() = cutCellMesher::gapWalls{found.bare, found.stamp};
+            if( found.nGap )
+            {
+                const auto neat = [](const scalar x)
+                {
+                    char text[32];
+                    snprintf(text, sizeof(text), "%.4g", double(x));
+                    return word(text, false);
+                };
+                Info<< "Narrow gaps: " << found.nGap << " wall triangles face another wall across fewer than " << gaps.below
+                    << (gaps.below == 1 ? " cell" : " cells") << " of fluid (narrowest " << neat(found.narrowest) << " m). ";
+                if( found.nFiner )
+                    Info<< "The cells are finer at " << found.nFiner << " of them, by up to " << found.mostLevels
+                        << " levels, about " << label(Foam::min(found.cells, scalar(2e9))) << " cells more, so that "
+                        << gaps.cells << " fit (narrowGaps/narrowerThan 0 switches this off)";
+                else Info<< "None gets finer cells";
+                if( found.bare.size() && cutCellMesher::enabled(*meshDictPtr_) )
+                    Info<< "; no layers on " << label(found.bare.size()) << " of them, "
+                        << neat(100*found.areaBare/max(found.areaLayers, VSMALL)) << " % of the area of the walls with layers,"
+                        << " where the gap leaves under a quarter of the thickness asked for";
+                Info<< endl;
+                if( found.nHeld )
+                    Info<< "Narrow gaps: at " << found.nHeld << " more the cells stay as they are, to add no more than "
+                        << gaps.share << " of the cells along the walls (narrowGaps/maxAddedCells)" << endl;
+                if( found.nTooNarrow )
+                    Info<< "Narrow gaps: " << found.nTooNarrow << " triangles (" << neat(found.areaTooNarrow)
+                        << " m2) face a gap too narrow for the smallest cells made, " << neat(gaps.smallest) << " m" << endl;
+                if( found.nToSeal && !gaps.seal )
+                    Info<< "Narrow gaps: WARNING: " << found.nToSeal << " triangles face a gap narrower than the cells there,"
+                        << " and narrowGaps/seal is off. Expect wall missing from the mesh there, or pockets" << endl;
+            }
+            runSummary::set("narrowGapTriangles", double(found.nGap));
+            runSummary::set("narrowGapsRefined", double(found.nFiner));
+            runSummary::set("narrowGapsTooNarrow", double(found.nTooNarrow));
         }
     }
 
@@ -742,18 +1047,33 @@ void meshOctreeCreator::refineInsideAndUnknownBoxes()
     refineBoxes(globalRefLevel_, cType);
 }
 
-void meshOctreeCreator::createOctreeBoxes()
+void meshOctreeCreator::setSizes()
 {
+    if( sizesSet_ ) return;
+    sizesSet_ = true;
     //- set root cube size in order to achieve desired maxCellSize
     Info << "Setting root cube size and refinement parameters" << endl;
-    setRootCubeSizeAndRefParameters();
+    { scopeTimer timer_("octree: sizes and levels"); setRootCubeSizeAndRefParameters(); }
+}
+
+void meshOctreeCreator::refineFurther(const label globalLevel)
+{
+    globalRefLevel_ = direction(globalLevel);
+    further_ = true;
+    { scopeTimer timer_("octree: refining in objects"); refineBoxesContainedInObjects(); }
+    { scopeTimer timer_("octree: refining next to the boundary"); refineBoxesNearDataBoxes(1); }
+}
+
+void meshOctreeCreator::createOctreeBoxes()
+{
+    setSizes();
 
     //- refine to required boundary resolution
     Info << "Refining boundary" << endl;
-    refineBoundary();
+    { scopeTimer timer_("octree: refining the boundary"); refineBoundary(); }
 
     //- refine parts intersected by surface meshes acting as refinement sources
-    refineBoxesIntersectingSurfaces();
+    { scopeTimer timer_("octree: refining along surfaces"); refineBoxesIntersectingSurfaces(); }
 
     //- refine parts intersected by edge meshes acting as refinement sources
     refineBoxesIntersectingEdgeMeshes();
@@ -767,21 +1087,21 @@ void meshOctreeCreator::createOctreeBoxes()
         if( hexRefinement_ )
             autoRef.activateHexRefinement();
 
-        autoRef.automaticRefinement();
+        { scopeTimer timer_("octree: automatic refinement"); autoRef.automaticRefinement(); }
     }
 
     //- set up inside-outside information
-    createInsideOutsideInformation();
+    { scopeTimer timer_("octree: inside and outside"); createInsideOutsideInformation(); }
 
     //- refine INSIDE and UNKNOWN boxes to to the given cell size
-    refineInsideAndUnknownBoxes();
+    { scopeTimer timer_("octree: refining the inside"); refineInsideAndUnknownBoxes(); }
 
     //- refine boxes inside the geometry objects
-    refineBoxesContainedInObjects();
+    { scopeTimer timer_("octree: refining in objects"); refineBoxesContainedInObjects(); }
 
     //- make sure that INSIDE and UNKNOWN neighbours of DATA boxes
     //- have the same or higher refinement level
-    refineBoxesNearDataBoxes(1);
+    { scopeTimer timer_("octree: refining next to the boundary"); refineBoxesNearDataBoxes(1); }
 
     //- distribute octree such that each processor has the same number
     //- of leaf boxes which will be used as mesh cells
@@ -810,6 +1130,16 @@ void meshOctreeCreator::createOctreeWithRefinedBoundary
             octreeModifier.leavesAccess();
 
         label nMarked(0);
+
+        //- (see meshOctreeModifier::refineSelectedBoxes)
+        if( slots.size() > 1 )
+            meshOctreeSlot::reserveForRefinement
+            (
+                slots,
+                leaves,
+                [&](const label leafI)
+                { return leaves[leafI]->level() < maxLevel; }
+            );
 
         # ifdef USE_OMP
         # pragma omp parallel reduction(+ : nMarked)

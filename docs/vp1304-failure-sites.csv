@@ -1,0 +1,20 @@
+site,group,fixed_panels,wall_alone,faces
+boundary face,mixed,clearance,clearance,109
+boundary face,mixed,incompatible,clearance,7
+boundary face,mixed,incompatible,incompatible,34
+boundary face,mixed,uncertain,clearance,1
+boundary face,mixed,uncertain,uncertain,3
+boundary face,one kind,clearance,clearance,105
+boundary face,one kind,incompatible,clearance,51
+boundary face,one kind,incompatible,incompatible,114
+boundary face,one kind,uncertain,clearance,7
+boundary face,one kind,uncertain,uncertain,121
+internal away from boundary,mixed,incompatible,,14
+internal away from boundary,one kind,clearance,,1
+internal away from boundary,one kind,incompatible,,51
+internal touching boundary,mixed,clearance,,11
+internal touching boundary,mixed,incompatible,,169
+internal touching boundary,mixed,uncertain,,4
+internal touching boundary,one kind,clearance,,310
+internal touching boundary,one kind,incompatible,,982
+internal touching boundary,one kind,uncertain,,59

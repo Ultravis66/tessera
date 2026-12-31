@@ -25,6 +25,8 @@ Description
 
 \*---------------------------------------------------------------------------*/
 
+#include "parallelLists.H"
+#include <algorithm>
 #include "meshSurfaceCheckInvertedVertices.H"
 #include "meshSurfacePartitioner.H"
 #include "boolList.H"
@@ -183,14 +185,32 @@ void meshSurfaceCheckInvertedVertices::checkVertices()
 
     invertedVertices_.clear();
 
-    # ifdef USE_OMP
-    # pragma omp parallel for if( pointFaces.size() > 100 ) \
-    schedule(dynamic, 20)
-    # endif
-    forAll(pointFaces, bpI)
+    // the points asked for, often a few of a large surface, and their faces
+    std::vector<label> lookAt, lookAtFaces;
+    gatherInOrder<label>(pointFaces.size(), lookAt, [&](const label bpI, std::vector<label>& mine)
+        { if( !activePointsPtr_ || (*activePointsPtr_)[bpI] ) mine.push_back(bpI); });
+    if( label(lookAt.size()) < bFaces.size()/8 )
     {
-        if( activePointsPtr_ && !activePointsPtr_->operator[](bpI) )
-            continue;
+        for(const label bpI : lookAt)
+            forAllRow(pointFaces, bpI, pfI)
+                lookAtFaces.push_back(pointFaces(bpI, pfI));
+        std::sort(lookAtFaces.begin(), lookAtFaces.end());
+        lookAtFaces.erase(std::unique(lookAtFaces.begin(), lookAtFaces.end()), lookAtFaces.end());
+    }
+    else
+    {
+        lookAtFaces.resize(bFaces.size());
+        forAll(bFaces, bfI)
+            lookAtFaces[bfI] = bfI;
+    }
+
+    const label nLookAt = lookAt.size();
+    # ifdef USE_OMP
+    # pragma omp parallel for if( nLookAt > 500 ) schedule(dynamic, 20)
+    # endif
+    for(label i=0;i<nLookAt;++i)
+    {
+        const label bpI = lookAt[i];
 
         forAllRow(pointFaces, bpI, pfI)
         {
@@ -334,10 +354,11 @@ void meshSurfaceCheckInvertedVertices::checkVertices()
 
     //- check if there exist concave faces
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 50)
+    # pragma omp parallel for if( lookAtFaces.size() > 500 ) schedule(dynamic, 50)
     # endif
-    forAll(bFaces, bfI)
+    for(label i=0;i<label(lookAtFaces.size());++i)
     {
+        const label bfI = lookAtFaces[i];
         const face& bf = bFaces[bfI];
 
         DynList<bool> OkPoints;

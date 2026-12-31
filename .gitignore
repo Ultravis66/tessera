@@ -14,3 +14,5 @@ __pycache__/
 /work/
 build-of14/
 build_fb*/
+build_capfix14/
+/tests/cloud/tessera-runtime.tar.xz

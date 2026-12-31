@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Test full rotational periodic coupling, a near miss, and a deliberate residual wall."""
 import argparse
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -155,6 +157,85 @@ def main():
     assert 'target side coverage min/average/max 1/1/1' in res.stdout, res.stdout
     solve(partial, bashrc)
     print('incomplete pair rejected by default and solved with explicit residual wall opt-in')
+
+    measured(work / 'measured', bashrc)
+
+
+def measured(case, bashrc):
+    """The Solver tab's way (gui/solve.py periodic, setup role periodic): the pair suggested by its names, the angle
+    and the order measured on the mesh whichever way round the sides and the axis are given, the setup refusing to
+    be written while the sides are not joined (or left as a lone sliding interface), then joined and run."""
+    create_case(case, bashrc, True)
+    names = [p['name'] for p in setup.read_patches(case)]
+    pairs = setup.periodic_pairs_of(setup.read_patches(case))
+    assert len(pairs) == 1 and set(pairs[0]) == {A, B}, pairs
+    assert setup.periodic_pairs(['blade_1', 'blade_2', 'blade_3', 'periodic_1', 'periodic_2']) == [('periodic_1', 'periodic_2')]
+    assert setup.periodic_pairs(['wall_a', 'wall_b']) == [('wall_a', 'wall_b')] and \
+        setup.periodic_pairs_of([{'name': 'wall_a', 'type': 'wall'}, {'name': 'wall_b', 'type': 'wall'}]) == []
+    for a, b, axis in ((A, B, [0, 0, 1]), (B, A, [0, 0, 1]), (B, A, [0, 0, -2])):
+        m = sliding.measure_periodic(case, a, b, axis, [0, 0, 0])
+        assert m['patches'] == [A, B] and m['angle'] == ANGLE and m['sectors'] == 4 and m['axis'] == [0, 0, 1], m
+        assert abs(m['measuredAngle'] - ANGLE) < 0.5 and not m['mismatch'], m
+
+    model = setup.defaults(case)
+    for path, value in (('physics.turbulence', 'laminar'), ('run.cores', 1), ('run.iterations', 2), ('run.steadyStop', False),
+                        ('run.writeEvery', 1), ('initial.U', [0, 0, 0])):
+        model = setup.set_value(case, model, path, value)
+    errors = lambda m: [p for p in setup.problems(case, m) if p['level'] == 'error']   # noqa: E731
+    risks = lambda m: [p for p in setup.problems(case, m) if p.get('risk') and p['level'] == 'warning']   # noqa: E731
+    # a periodic side left as a sliding interface joined to nothing: said (it runs as a wall without friction)
+    lone = setup.set_value(case, model, 'boundaries.%s.role' % A, 'slidingInterface')
+    assert any('not coupled to another patch' in p['message'] and B in p['message'] for p in risks(lone)), risks(lone)
+    lone = setup.set_value(case, lone, 'boundaries.%s.role' % B, 'wall')
+    trial = case.parent / 'measured_not_joined'
+    shutil.rmtree(trial, ignore_errors=True)
+    shutil.copytree(case, trial)
+    setup.write(trial, lone)
+    assert re.search(r'\b%s\b\s*\{[^}]*\bslip;' % A, (trial / '0' / 'U').read_text()), 'the interface joined to nothing is a wall without friction'
+    sliding.foam(trial, bashrc, 'foamRun', 'log.foamRun')
+    assert 'End' in (trial / 'log.foamRun').read_text(), 'a run with an interface joined to nothing starts and ends'
+    # choosing "periodic side" for one pairs the other with it; refused until joined, as the solver has no condition for them
+    model = setup.set_value(case, model, 'boundaries.%s.role' % B, 'periodic')
+    assert model['boundaries'][A] == {'role': 'periodic', 'partner': B} and model['boundaries'][B] == {'role': 'periodic', 'partner': A}, model['boundaries']
+    assert any('not joined yet' in p['message'] for p in errors(model)), errors(model)
+    form = setup.form(case, model)
+    side = next(b for b in form['boundaries'] if b['patch'] == A)
+    assert side['action'] == 'periodic-join:' + A and not form['ready'], side
+    try:
+        setup.write(case, model)
+    except setup.SetupError:
+        pass
+    else:
+        raise AssertionError('the setup was written with the periodic sides not joined')
+    setup.save(case, model)
+    # a wrong angle is refused; the sides are joined given backwards with the axis reversed
+    try:
+        sliding.join_periodic(case, A, B, 45, [0, 0, -1], [0, 0, 0], bashrc)
+    except sliding.SlidingError as e:
+        assert 'differs from the angle between' in str(e), e
+    else:
+        raise AssertionError('a wrong angle was taken')
+    r = sliding.join_periodic(case, B, A, None, [0, 0, -1], [0, 0, 0], bashrc)
+    assert r['patches'] == ['periodic_on_' + A, 'periodic_on_' + B] and min(r['coverage']['source'] + r['coverage']['target']) > 1 - 1e-9, r
+    text = (case / 'system/createNonConformalCouplesDict').read_text()
+    assert 'patches         (%s %s);' % (A, B) in text and 'rotationAxis    (0 0 1);' in text and 'rotationAngle   90;' in text, text
+    model = setup.load(case)
+    assert model['boundaries'][A] == {'role': 'slidingInterface'} and model['boundaries'][B] == {'role': 'slidingInterface'}, model['boundaries']
+    assert not errors(model), errors(model)
+    assert sliding.couple_name(case) == 'periodic2'
+    setup.write(case, model)
+    sliding.foam(case, bashrc, 'foamRun', 'log.foamRun')
+    assert 'End' in (case / 'log.foamRun').read_text()
+    print('measured pair (either order, either axis sign) refused until joined, joined at 90 degrees and run')
+
+    # a rotating frame over the whole mesh switched on: walls whose motion was never chosen turn with it
+    m2 = setup.set_value(case, model, 'boundaries.walls.role', 'wall')
+    m2 = setup.set_value(case, m2, 'physics.rotation', True)
+    assert m2['boundaries']['walls'].get('motion') == 'frame', m2['boundaries']['walls']
+    m3 = setup.set_value(case, setup.set_value(case, model, 'boundaries.walls.motion', 'stationary'), 'physics.rotation', True)
+    assert m3['boundaries']['walls']['motion'] == 'stationary'
+    assert any('no wall rotates with it' in p['message'] for p in setup.problems(case, m3)), setup.problems(case, m3)
+    print('walls turn with a rotating frame switched on (unless chosen), with a warning when none does')
 
 
 if __name__ == '__main__':

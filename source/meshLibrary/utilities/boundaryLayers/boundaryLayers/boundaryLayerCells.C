@@ -36,6 +36,7 @@ Description
 #include "helperFunctionsPar.H"
 #include "demandDrivenData.H"
 #include "VRWGraphList.H"
+#include "parallelLists.H"
 
 #include "labelledPair.H"
 #include "HashSet.H"
@@ -56,6 +57,39 @@ namespace Foam
 {
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+namespace
+{
+
+//- whether every edge of a cell is in two of its faces; at(f, i): point i of face f, sizeOf(f): how many points it has
+template<class SizeOf, class At>
+bool closedCell(const label nFaces, const SizeOf& sizeOf, const At& at)
+{
+    static thread_local std::vector<std::pair<label, label>> edges;
+    edges.clear();
+    for( label f = 0; f < nFaces; ++f )
+    {
+        const label n = sizeOf(f);
+        if( n < 3 ) return false;
+        for( label i = 0; i < n; ++i )
+        {
+            const label a = at(f, i), b = at(f, i + 1 < n ? i + 1 : 0);
+            if( a == b ) return false;
+            edges.emplace_back(Foam::min(a, b), Foam::max(a, b));
+        }
+    }
+    std::sort(edges.begin(), edges.end());
+    for( size_t i = 0; i < edges.size(); )
+    {
+        size_t j = i;
+        while( j < edges.size() && edges[j] == edges[i] ) ++j;
+        if( j - i != 2 ) return false;
+        i = j;
+    }
+    return true;
+}
+
+} // End anonymous namespace
 
 void boundaryLayers::createLayerCells(const labelList& patchLabels)
 {
@@ -2405,7 +2439,23 @@ void boundaryLayers::createLayerCells(const labelList& patchLabels)
         label nBadEdgesTotal = 0;
         label nMalformedFacesTotal = 0;
 
-        for(label cellI=0; cellI<cellsToAdd.size(); ++cellI)
+        // (looked through on every thread; the few that are not closed are told about one by one)
+        std::vector<label> open;
+        gatherInOrder<label>(cellsToAdd.size(), open, [&](const label cellI, std::vector<label>& mine)
+        {
+            if
+            (
+               !closedCell
+                (
+                    cellsToAdd.sizeOfGraph(cellI),
+                    [&](const label f) { return cellsToAdd.sizeOfRow(cellI, f); },
+                    [&](const label f, const label i) { return cellsToAdd(cellI, f, i); }
+                )
+            )
+                mine.push_back(cellI);
+        });
+
+        for(const label cellI : open)
         {
             std::map<std::pair<label,label>, label> edgeUse;
 
@@ -2746,198 +2796,179 @@ void boundaryLayers::createLayerCells(const labelList& patchLabels)
 
             const label n = label(k.size());
 
-            FaceKey best;
-            bool haveBest = false;
-
-            // Test all cyclic rotations in both directions.
-            for(label reverse=0; reverse<2; ++reverse)
+            // The first of all cyclic rotations in both directions, compared
+            // in place.
+            auto at = [&](const label start, const bool back, const label i) -> label
             {
+                const label j = back ? start - i : start + i;
+                return k[j < 0 ? j + n : j >= n ? j - n : j];
+            };
+            label first = 0;
+            bool backwards = false;
+            for(label reverse=0; reverse<2; ++reverse)
                 for(label startI=0; startI<n; ++startI)
-                {
-                    FaceKey candidate;
-                    candidate.reserve(k.size());
-
-                    for(label offset=0; offset<n; ++offset)
+                    for(label i=0; i<n; ++i)
                     {
-                        label idx;
-
-                        if( !reverse )
+                        const label mine = at(startI, reverse, i), best = at(first, backwards, i);
+                        if( mine == best )
+                            continue;
+                        if( mine < best )
                         {
-                            idx = (startI + offset) % n;
+                            first = startI;
+                            backwards = reverse;
                         }
-                        else
-                        {
-                            idx = startI - offset;
-
-                            while( idx < 0 )
-                                idx += n;
-
-                            idx %= n;
-                        }
-
-                        candidate.push_back(k[idx]);
+                        break;
                     }
 
-                    if( !haveBest || candidate < best )
-                    {
-                        best = candidate;
-                        haveBest = true;
-                    }
-                }
-            }
-
+            FaceKey best(n);
+            for(label i=0; i<n; ++i)
+                best[i] = at(first, backwards, i);
             return best;
         };
 
-        std::unordered_map<FaceKey, label, FaceKeyHash> queuedUse;
-        std::unordered_map<FaceKey, label, FaceKeyHash> boundaryUse;
-        std::unordered_map<FaceKey, label, FaceKeyHash> existingUse;
-
-        forAll(cellsToAdd, cI)
-        {
-            for(label fI=0; fI<cellsToAdd.sizeOfGraph(cI); ++fI)
-            {
-                FaceKey k;
-                k.reserve(cellsToAdd.sizeOfRow(cI, fI));
-
-                for(label pI=0; pI<cellsToAdd.sizeOfRow(cI, fI); ++pI)
-                {
-                    k.push_back(cellsToAdd(cI, fI, pI));
-                }
-
-                k = canonicalFaceKey(k);
-                ++queuedUse[k];
-            }
-        }
-
-        for(label fI=0; fI<newBoundaryFaces.size(); ++fI)
-        {
-            FaceKey k;
-            k.reserve(newBoundaryFaces.sizeOfRow(fI));
-
-            for(label pI=0; pI<newBoundaryFaces.sizeOfRow(fI); ++pI)
-            {
-                k.push_back(newBoundaryFaces(fI, pI));
-            }
-
-            k = canonicalFaceKey(k);
-            ++boundaryUse[k];
-        }
-
-        // Only lookups of queued keys matter, and an existing face can match
-        // one only if every point of it occurs in a queued face: skip the
-        // others (the whole mesh) without building their keys.
+        // Every face that may meet another: those of the new cells, the new boundary's, and of the mesh those of whose
+        // points every one is in a new cell's face (the others cannot match one: no keys are made for them).
         const faceListPMG& oldFaces = mesh_.faces();
-        std::vector<char> inQueued(mesh_.points().size(), 0);
+        rawList<char> inQueued;
+        fillList(inQueued, mesh_.points().size(), char(0));
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(cellsToAdd.size())) schedule(static)
+        # endif
         forAll(cellsToAdd, cI)
             for(label fI=0; fI<cellsToAdd.sizeOfGraph(cI); ++fI)
                 for(label pI=0; pI<cellsToAdd.sizeOfRow(cI, fI); ++pI)
                 {
                     const label pt = cellsToAdd(cI, fI, pI);
                     if( pt >= 0 && pt < label(inQueued.size()) )
+                    {
+                        # ifdef USE_OMP
+                        # pragma omp atomic write
+                        # endif
                         inQueued[pt] = 1;
+                    }
                 }
-        forAll(oldFaces, fI)
+
+        enum : label { queued = 0, onBoundary = 1, existing = 2 };
+        struct heldFace { label kind, cell, face; };
+        std::vector<heldFace> held;
+        gatherInOrder<heldFace>(cellsToAdd.size(), held, [&](const label cI, std::vector<heldFace>& mine)
+        {
+            for(label fI=0; fI<cellsToAdd.sizeOfGraph(cI); ++fI)
+                mine.push_back(heldFace{queued, cI, fI});
+        });
+        gatherInOrder<heldFace>(newBoundaryFaces.size(), held, [&](const label fI, std::vector<heldFace>& mine)
+        {
+            mine.push_back(heldFace{onBoundary, -1, fI});
+        });
+        gatherInOrder<heldFace>(oldFaces.size(), held, [&](const label fI, std::vector<heldFace>& mine)
         {
             const face& f = oldFaces[fI];
-            bool candidate = true;
             forAll(f, pI)
                 if( f[pI] < 0 || f[pI] >= label(inQueued.size()) || !inQueued[f[pI]] )
-                {
-                    candidate = false;
-                    break;
-                }
-            if( !candidate )
-                continue;
+                    return;
+            mine.push_back(heldFace{existing, -1, fI});
+        });
+
+        const label nHeld = held.size(), nGroups = 256;
+        itemsOnThreads<FaceKey> keys(nHeld);
+        rawList<label> group(nHeld);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(nHeld)) schedule(static)
+        # endif
+        for(label i=0; i<nHeld; ++i)
+        {
+            const heldFace& h = held[i];
             FaceKey k;
-            k.reserve(f.size());
+            if( h.kind == queued )
+                for(label pI=0; pI<cellsToAdd.sizeOfRow(h.cell, h.face); ++pI)
+                    k.push_back(cellsToAdd(h.cell, h.face, pI));
+            else if( h.kind == onBoundary )
+                for(label pI=0; pI<newBoundaryFaces.sizeOfRow(h.face); ++pI)
+                    k.push_back(newBoundaryFaces(h.face, pI));
+            else
+                k.assign(oldFaces[h.face].begin(), oldFaces[h.face].end());
+            keys[i] = canonicalFaceKey(k);
+            group[i] = label((FaceKeyHash()(keys[i]) >> 17) % nGroups);
+        }
+        std::vector<std::vector<label>> inGroup;
+        listByGroup(nHeld, nGroups, inGroup, [&](const label i) { return group[i]; });
 
-            forAll(f, pI)
+        // Equal faces are in one group; each group is matched by itself.
+        struct uses { label of[3] = {0, 0, 0}; };
+        typedef std::pair<FaceKey, uses> orphan;
+        std::vector<std::vector<orphan>> orphans(nGroups);
+        label nAuditBad = 0, nAuditInternalOK = 0, nAuditBoundaryOK = 0, nAuditExistingOK = 0;
+        label nQueuedKeys = 0, nBoundaryKeys = 0, nExistingKeys = 0;
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(nHeld)) schedule(dynamic, 1) \
+            reduction(+ : nAuditBad, nAuditInternalOK, nAuditBoundaryOK, nAuditExistingOK, nQueuedKeys, nBoundaryKeys, nExistingKeys)
+        # endif
+        for(label g=0; g<nGroups; ++g)
+        {
+            std::unordered_map<FaceKey, uses, FaceKeyHash> use;
+            use.reserve(inGroup[g].size());
+            for(const label i : inGroup[g])
+                ++use[keys[i]].of[held[i].kind];
+            for(const auto& u : use)
             {
-                k.push_back(f[pI]);
+                const label q = u.second.of[queued], b = u.second.of[onBoundary], e = u.second.of[existing];
+                nQueuedKeys += q > 0;
+                nBoundaryKeys += b > 0;
+                nExistingKeys += e > 0;
+                if( q == 0 )
+                    continue;
+                if( q == 2 && b == 0 && e == 0 )
+                    ++nAuditInternalOK;
+                else if( q == 1 && b == 1 && e == 0 )
+                    ++nAuditBoundaryOK;
+                else if( q == 1 && b == 0 && e > 0 )
+                    ++nAuditExistingOK;
+                else
+                {
+                    ++nAuditBad;
+                    orphans[g].push_back(orphan(u.first, u.second));
+                }
             }
-
-            k = canonicalFaceKey(k);
-            ++existingUse[k];
         }
 
-        label nAuditBad = 0;
-
         std::vector<label> auditBadPoints;
-        label nAuditInternalOK = 0;
-        label nAuditBoundaryOK = 0;
-        label nAuditExistingOK = 0;
-
-        for
-        (
-            std::unordered_map<FaceKey, label, FaceKeyHash>::const_iterator
-                iter = queuedUse.begin();
-            iter != queuedUse.end();
-            ++iter
-        )
+        if( nAuditBad )
         {
-            const FaceKey& k = iter->first;
-            const label q = iter->second;
-
-            std::unordered_map<FaceKey, label, FaceKeyHash>::const_iterator
-                bIter = boundaryUse.find(k);
-
-            std::unordered_map<FaceKey, label, FaceKeyHash>::const_iterator
-                eIter = existingUse.find(k);
-
-            const label b =
-                (bIter == boundaryUse.end()) ? label(0) : bIter->second;
-
-            const label e =
-                (eIter == existingUse.end()) ? label(0) : eIter->second;
-
-            const bool okInternal = (q == 2 && b == 0 && e == 0);
-            const bool okBoundary = (q == 1 && b == 1 && e == 0);
-            const bool okExisting = (q == 1 && b == 0 && e > 0);
-
-            if( okInternal )
+            std::vector<orphan> all;
+            for(const std::vector<orphan>& o : orphans)
+                all.insert(all.end(), o.begin(), o.end());
+            std::sort(all.begin(), all.end(), [](const orphan& a, const orphan& b) { return a.first < b.first; });
+            label nTold = 0;
+            for(const orphan& o : all)
             {
-                ++nAuditInternalOK;
-            }
-            else if( okBoundary )
-            {
-                ++nAuditBoundaryOK;
-            }
-            else if( okExisting )
-            {
-                ++nAuditExistingOK;
-            }
-            else
-            {
-                ++nAuditBad;
+                const FaceKey& k = o.first;
+                const label q = o.second.of[queued], b = o.second.of[onBoundary], e = o.second.of[existing];
                 for(label i=0; i<label(k.size()) && auditBadPoints.size() < 400; ++i)
                     auditBadPoints.push_back(k[i]);
+                if( ++nTold > 100 )
+                    continue;
+                debugPrintFaceKey("audit_orphan_key", q, b, e, k);
+                Info << "INTERFACEAUDIT_ORPHAN"
+                     << " q=" << q
+                     << " b=" << b
+                     << " e=" << e
+                     << " size=" << label(k.size())
+                     << " labels=(";
 
-                if( nAuditBad <= 100 )
+                for(label i=0; i<label(k.size()); ++i)
                 {
-                    debugPrintFaceKey("audit_orphan_key", q, b, e, k);
-                    Info << "INTERFACEAUDIT_ORPHAN"
-                         << " q=" << q
-                         << " b=" << b
-                         << " e=" << e
-                         << " size=" << label(k.size())
-                         << " labels=(";
-
-                    for(label i=0; i<label(k.size()); ++i)
-                    {
-                        if( i ) Info << ',';
-                        Info << k[i];
-                    }
-
-                    Info << ')' << endl;
+                    if( i ) Info << ',';
+                    Info << k[i];
                 }
+
+                Info << ')' << endl;
             }
         }
 
         Info << "INTERFACEAUDIT summary"
-             << " queuedKeys=" << label(queuedUse.size())
-             << " boundaryKeys=" << label(boundaryUse.size())
-             << " existingKeys=" << label(existingUse.size())
+             << " queuedKeys=" << nQueuedKeys
+             << " boundaryKeys=" << nBoundaryKeys
+             << " existingKeys=" << nExistingKeys
              << " internalOK=" << nAuditInternalOK
              << " boundaryOK=" << nAuditBoundaryOK
              << " existingOK=" << nAuditExistingOK
@@ -2983,7 +3014,24 @@ void boundaryLayers::createLayerCells(const labelList& patchLabels)
         label nBadFaceRefs = 0;
         label nDegenerateFaces = 0;
 
-        forAll(auditCells, cellI)
+        std::vector<label> open;
+        gatherInOrder<label>(auditCells.size(), open, [&](const label cellI, std::vector<label>& mine)
+        {
+            const cell& c = auditCells[cellI];
+            const auto known = [&](const label f) { return c[f] >= 0 && c[f] < auditFaces.size(); };
+            if
+            (
+               !closedCell
+                (
+                    c.size(),
+                    [&](const label f) { return known(f) ? label(auditFaces[c[f]].size()) : label(0); },
+                    [&](const label f, const label i) { return auditFaces[c[f]][i]; }
+                )
+            )
+                mine.push_back(cellI);
+        });
+
+        for(const label cellI : open)
         {
             const cell& c = auditCells[cellI];
             std::vector<std::pair<label,label>> edgeList;

@@ -42,6 +42,7 @@ SourceFiles
 #include "boolList.H"
 
 #include <map>
+#include <vector>
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -61,6 +62,20 @@ class tetMeshOptimisation
     // Private data
         //- reference to the tet mesh
         partTetMesh& tetMesh_;
+
+    // Private member functions
+        //- the nodes of this type that may move
+        std::vector<label> nodesOfType(const direction type) const;
+
+        //- improve(node, moved) for each of these nodes, the points moved
+        //- after the last one
+        template<class Improve>
+        void moveNodes(const std::vector<label>& nodes, const Improve& improve);
+
+        //- the same for the nodes of tets that are turned inside out, until
+        //- there are none or no fewer than before
+        template<class Improve>
+        void moveNodesOfInvertedTets(const label nIterations, const Improve& improve);
 
     // Private member functions needed for parallel runs
         //- make sure that all processors have the same points

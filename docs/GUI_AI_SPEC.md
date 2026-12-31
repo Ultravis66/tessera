@@ -56,7 +56,7 @@ about 75 are documented in docs/MESHDICT.md).
     legacy:            {label: Legacy, help: Original cfMesh layer generation with snapped cells.}
     legacyEnhanced:    {label: Legacy enhanced, help: The original cfMesh generator, made robust (default).}
     constraintPlanner: {label: Constraint planner, help: Plans layer heights from geometric constraints before growing.}
-    offsetLayers:      {label: Offset layers, help: Clips the core at the layer front and builds columns back to the wall. Requires cut cells.}
+    offsetLayers:      {label: Offset layers, help: Clips the core at the layer front, or snaps it onto that front, and builds columns back to the wall.}
   default: legacyEnhanced
   tier: basic
   tab: Boundary layers
@@ -254,7 +254,7 @@ and the system prompt tells the assistant to propose first and act only after th
 | solver_status | read | running or not, steps, residuals, Courant number, last monitored values, steady stop |
 | solver_set | write | changes setup values in place through the setup tool (all or nothing), returns what changed, fields that appeared or went, problems |
 | solver_write | write | writes the OpenFOAM files; refused while there are errors or a run |
-| solver_start / solver_stop | write | starts the run (on the cores set in the setup; refused unless the files match the setup) or stops it |
+| solver_start / solver_stop | write | starts the run (on the cores set in the setup; refused unless the files match the setup) or stops it. A mesh that did not pass its checks is no refusal: it comes back under `warnings` |
 
 The pre-processing tools work on a surface of their own (gui/prep.py takes a session); the
 surface open in the Pre-processor tab is not touched. The solver tools go through
@@ -262,3 +262,32 @@ tools/solver/setup.py and run.py in the order the Solve tab's endpoints use them
 shows the assistant's changes; the chat reply tells the browser to reload the Solve tab
 (a "refresh" entry in the 3D-view action queue) and to refresh the case list after a new case.
 Tests: tests/gui/assistant_tools.py.
+
+## Working on its own (2026-12-30)
+
+The owner's decision: the assistant may do what a developer's agent does, except change Tessera's own code.
+
+| Tool | Access | What it does |
+|---|---|---|
+| solver_rows | write | the lists of a setup (porous regions, sources, fans, species, injectors, monitors, stages): list, add with values, remove; all or nothing |
+| look_at_picture | read | gives the model the picture itself: of a case, of the 3D view (viewer action `picture`, then this), of a script |
+| script_run, script_status | full | a Python script in a locked room (bubblewrap); writes only into `<work root>/.assistant/work` |
+| web_read | full | a public page as text (Claude with a key uses Anthropic's search and fetch instead; Claude Code and Codex their own search) |
+| github | full | publishes a folder of the assistant's, each time after a yes on the page |
+| notes | full | text files that stay; they stand in the instructions of the next conversation |
+| wait_for | full | waits for a mesh, a run or a script without a request to the model |
+
+**The conversation** (gui/conversation.py) lives in the server and is worked on in a thread; the page asks for news every second
+(`/api/chat/news`). Its instructions and tools are fixed when it starts and it only ever grows at the end: models bind their thinking to
+what stood before it, and the caches need it. The case selected on the page therefore stands in the messages. Another model or access level
+goes on from the plain text. Long conversations: Anthropic sums them up itself; for the others old tool results are left out.
+
+**The lock** does not rest on the instructions. (1) A script sees the disk read-only and has no network. (2) No tool writes outside the case
+folders. (3) The solver and the mesher are not locked in, so an assistant must not get code to run through them: its values are
+refused when they contain OpenFOAM code, its own folder holds no cases, and a case with code, commands or foreign libraries is
+not started for it (`no_code`, `no_code_in_case` in tools/mesher_mcp/server.py). (4) These rules hold for a model used with a
+key, whose tools run in the GUI's own process, as for a CLI (`as_ai`). (5) The tools of full access cannot be called through
+`/api/tool/`.
+
+Tests: tests/gui/test_assistant_engine.py (conversation, providers, rules; with stand-ins), tests/gui/test_assistant_abilities.py
+(the locked room, web, GitHub, notes, waiting).

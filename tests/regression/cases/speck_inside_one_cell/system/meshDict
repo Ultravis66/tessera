@@ -1,0 +1,11 @@
+FoamFile { version 2.0; format ascii; class dictionary; object meshDict; }
+
+surfaceFile "constant/geom.stl";
+maxCellSize 0.08;
+cutCell { enabled yes; }
+renameBoundary
+{
+    defaultName farfield;
+    defaultType patch;
+    newPatchNames { probe { newName probe; type wall; } }
+}

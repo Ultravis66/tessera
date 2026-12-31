@@ -153,7 +153,14 @@ bool meshOctreeAutomaticRefinement::refineBasedOnContainedCorners
 
         if( cornerInLeaf[cLabel] != -1 )
         {
-            // refine this box because it already contains some other corner
+            // refine this box because it already contains some other corner. (Not below the smallest cell asked for where the
+            // two are almost in one place: they were in one box at every size, and the refinement never ended)
+            if
+            (
+                leaves[cLabel]->level() >= leafMaxRefLevel(cLabel)
+             && mag(points[corners[cornerI]] - points[cornerInLeaf[cLabel]]) < leaves[cLabel]->size(rootBox)/16
+            )
+                continue;
             ++nMarked;
             refineBox[cLabel] = 1;
         }

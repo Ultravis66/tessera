@@ -1,3 +1,4 @@
+#include "patchKinds.H"
 #include "layerCellRows.H"
 #include "scopeTimer.H"
 #include "diagnosticLog.H"
@@ -53,9 +54,8 @@ void cartesianMeshGenerator::detectGapPoints
         return;
     const dictionary& bndL = meshDict_.subDict("boundaryLayers");
 
-    // gapFill pairs always take part: in their gap the second patch gives up
-    // its layers, the first keeps one layer sheet that refBoundaryLayers
-    // splits so the total across the gap is cellsAcrossGap.
+    // On a snapped gap both sheets are capped. With layersInGap the
+    // first patch may split its sheet toward the requested total.
     // With cut cells the grid supplies the cells across a gapFill gap (the cut-cell stage refines for
     // it), so the layers do not have to give the gap up: each wall's sheet takes at most half its
     // smallest wall edge there, as everywhere. Giving up meant sheets of zero height on both walls
@@ -88,16 +88,16 @@ void cartesianMeshGenerator::detectGapPoints
     }
 
     const triSurf& surf = octreePtr_->surface();
-    const wordList pNames = surf.patchNames();
-
-    // Build word->index map
-    Map<label> patchNameToIdx;
-    forAll(pNames, pi)
-        patchNameToIdx.insert(pi, pi);
-    // Rebuild as name->index
+    // The suppression and ring maps are indexed by the current mesh
+    // boundary, which can be ordered differently from the source patches.
+    const PtrList<boundaryPatch>& patches = mesh_.boundaries();
+    wordList pNames(patches.size());
     HashTable<label> nameToIdx;
-    forAll(pNames, pi)
+    forAll(patches, pi)
+    {
+        pNames[pi] = patches[pi].patchName();
         nameToIdx.insert(pNames[pi], pi);
+    }
 
     // Build set of pairs as index pairs
     List<Pair<label>> idxPairs;
@@ -105,6 +105,12 @@ void cartesianMeshGenerator::detectGapPoints
     {
         const word& nameA = pairList[pI].first();
         const word& nameB = pairList[pI].second();
+        if( nameA == nameB )
+        {
+            Warning << "Gap detection: use two distinct patches for layer control on "
+                    << nameA << ", skipping pair" << endl;
+            continue;
+        }
         if( !nameToIdx.found(nameA) )
         {
             Info << "Gap detection: patch " << nameA << " not found, skipping pair" << endl;
@@ -125,11 +131,17 @@ void cartesianMeshGenerator::detectGapPoints
     const scalar searchRadius = readScalar(meshDict_.lookup("maxCellSize"));
     for (const gapFill::entry& e : fills)
     {
+        if( e.from == e.to )
+        {
+            Warning << "gapFill " << e.name << ": octree refinement only. "
+                    << "Use distinct patch names for layer control." << endl;
+            continue;
+        }
         if( !nameToIdx.found(e.from) || !nameToIdx.found(e.to) )
         {
             Warning << "gapFill " << e.name << ": patch "
                 << (nameToIdx.found(e.from) ? e.to : e.from)
-                << " not in the surface, skipped" << endl;
+                << " not in the mesh boundary, skipped" << endl;
             continue;
         }
         scalarField g;
@@ -152,12 +164,6 @@ void cartesianMeshGenerator::detectGapPoints
         Info << "Gap detection: no valid patch pairs, skipping" << endl;
         return;
     }
-
-    meshSurfaceEngine mse(mesh_);
-    const labelList& bPoints = mse.boundaryPoints();
-    const pointFieldPMG& points = mesh_.points();
-    const meshSurfacePartitioner mPart(mse);
-    const VRWGraph& pPatches = mPart.pointPatches();
 
     // Gap conflict arbitration: determine loser side for each pair BEFORE scan:
     // the patch with the higher requested total BL thickness gives way. The
@@ -208,7 +214,7 @@ void cartesianMeshGenerator::detectGapPoints
     };
 
     labelHashSet loserPatches;
-    DynList<word> loserPatchNamesDyn;  // built at detection time from STL names
+    DynList<word> loserPatchNamesDyn;
     {
         // autoThickness: loser = higher requested BL thickness per pair.
         // Uses idxPairs (already validated) -> pNames, not pairList, to avoid
@@ -271,113 +277,95 @@ void cartesianMeshGenerator::detectGapPoints
         if( loserPatches.found(pI) )
             loserPatchNamesDyn.append(pNames[pI]);
 
-    labelHashSet gapPoints;
-    // One independent octree query per boundary point: run in parallel
-    // (octree queries are read-only), then collect in point order.
-    label nScanned = 0;
-    label nGapHits = 0;
-    std::vector<char> isGap(bPoints.size(), 0);
-    # ifdef USE_OMP
-    # pragma omp parallel for num_threads(threadBudget::requested()) \
-        schedule(dynamic, 256) reduction(+: nScanned, nGapHits)
-    # endif
-    forAll(bPoints, bpI)
+    labelHashSet gapPoints, loserGapPoints;
+    // Explicit layer conflict pairs protect contact too. If the base
+    // mesh already closes a gap there can be no walk through the fluid.
+    // Test these points against the original surface, using source region
+    // indices for the octree and mesh patch indices for layer actions.
+    if( firstFillPair && gapThreshold>0 )
     {
-        const point& pt = points[bPoints[bpI]];
-        bool isGapPoint = false;
-
-        forAll(idxPairs, pairI)
+        meshSurfaceEngine mse(mesh_);
+        const meshSurfacePartitioner mPart(mse);
+        const auto& pPatches=mPart.pointPatches();
+        const auto& bPoints=mse.boundaryPoints();
+        const auto& points=mesh_.points();
+        const auto regions=surfaceRegionsByPatch();
+        std::vector<char> contact(bPoints.size(),0);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic,256) if(bPoints.size()>1024)
+        # endif
+        forAll(bPoints, bpI)
         {
-            const label pIdxA = idxPairs[pairI].first();
-            const label pIdxB = idxPairs[pairI].second();
-
-            bool onA = false, onB = false;
-            forAllRow(pPatches, bpI, pI)
+            for( label pairI=0; pairI<firstFillPair && !contact[bpI]; ++pairI )
             {
-                if( pPatches(bpI, pI) == pIdxA ) onA = true;
-                if( pPatches(bpI, pI) == pIdxB ) onB = true;
-            }
-            if( !onA && !onB ) continue;
-
-            // Gap detection is symmetric: seed gap points on both sides of
-            // the narrow clearance. loserPatches_ is retained as side metadata
-            // for later loser-side layer capping/suppression, but it must not
-            // shrink the detected geometric danger zone.
-
-            ++nScanned;
-            const label searchPatch = onA ? pIdxB : pIdxA;
-
-            // only "closer than the threshold or not" matters: a bounded
-            // search (the unbounded nearest-point search widened its box
-            // five times for every point far from the other patch)
-            if
-            (
-                octreePtr_->regionWithinDistance
-                (
-                    pt, searchPatch, pairThreshold[pairI]
-                )
-            )
-            {
-                isGapPoint = true;
-                ++nGapHits;
-                break;
+                const label a=idxPairs[pairI].first(), b=idxPairs[pairI].second();
+                bool onA=false, onB=false;
+                forAllRow(pPatches,bpI,i)
+                {
+                    onA |= pPatches(bpI,i)==a;
+                    onB |= pPatches(bpI,i)==b;
+                }
+                if( !onA && !onB ) continue;
+                for( const label r:regions[onA ? b : a] )
+                    if( octreePtr_->regionWithinDistance(points[bPoints[bpI]],r,gapThreshold) )
+                    {
+                        contact[bpI]=1;
+                        break;
+                    }
             }
         }
-
-        isGap[bpI] = isGapPoint ? 1 : 0;
-    }
-    forAll(bPoints, bpI)
-        if( isGap[bpI] )
-            gapPoints.insert(bPoints[bpI]);
-
-    Info << "Gap detection: scanned " << nScanned
-         << " candidate points, found " << gapPoints.size()
-         << " gap points from " << nGapHits << " hits" << endl;
-
-    // Pass symmetric zone points for classification (both sides).
-    if( gapPoints.size() > 0 )
-        bl.setGapZonePoints(gapPoints);
-
-    // Pass loser-side action points for BL suppression.
-    // gapPoints_ in boundaryLayers means "action/suppression points" --
-    // not the full symmetric geometric zone.
-    if( gapPoints.size() > 0 && loserPatches.size() > 0 )
-    {
-        labelHashSet loserGapPoints;
-
-        // Reuse already-built reverse map: mesh point -> boundary point index.
-        labelList meshToBnd(mesh_.points().size(), -1);
-        forAll(bPoints, bpI)
-            meshToBnd[bPoints[bpI]] = bpI;
-
-        forAllConstIter(labelHashSet, gapPoints, it)
+        forAll(bPoints,bpI)
         {
-            const label meshPtI = it.key();
-            if( meshPtI < 0 || meshPtI >= label(meshToBnd.size()) ) continue;
-            const label bpI = meshToBnd[meshPtI];
-            if( bpI < 0 ) continue;
-            forAllRow(pPatches, bpI, pI)
-            {
-                if( loserPatches.found(pPatches(bpI, pI)) )
+            if( !contact[bpI] ) continue;
+            gapPoints.insert(bPoints[bpI]);
+            forAllRow(pPatches,bpI,i)
+                if( loserPatches.empty() || loserPatches.found(pPatches(bpI,i)) )
                 {
-                    loserGapPoints.insert(meshPtI);
+                    loserGapPoints.insert(bPoints[bpI]);
                     break;
                 }
+        }
+        Info << "Gap detection: " << gapPoints.size()
+             << " points in explicit layer conflict zones" << endl;
+    }
+
+    // gapFill instead requires an open passage. Walk the existing volume
+    // in both directions. A tangential seam or intervening part alone
+    // cannot trigger the cap. Only successful faces supply points.
+    label nScanned = 0, nGapHits = 0;
+    auto seed = [&](const label a, const label b, const scalar reach)
+    {
+        const labelList across =
+            gapFill::cellsAcross(mesh_, pNames[a], pNames[b], reach);
+        const label first = patches[a].patchStart();
+        const bool suppress = loserPatches.empty() || loserPatches.found(a);
+        nScanned += across.size();
+        forAll(across, i)
+        {
+            if( across[i] < 0 ) continue;
+            ++nGapHits;
+            const face& f = mesh_.faces()[first+i];
+            forAll(f, j)
+            {
+                gapPoints.insert(f[j]);
+                if( suppress ) loserGapPoints.insert(f[j]);
             }
         }
-
-        if( loserGapPoints.size() > 0 )
-            bl.setGapPoints(loserGapPoints);
-
-        Info << "Gap action points: " << loserGapPoints.size()
-             << " loser-side of " << gapPoints.size()
-             << " zone points" << endl;
-    }
-    else if( gapPoints.size() > 0 )
+    };
+    for( label pairI=firstFillPair; pairI<idxPairs.size(); ++pairI )
     {
-        // No arbitration data: fall back to legacy symmetric action.
-        bl.setGapPoints(gapPoints);
+        const label a = idxPairs[pairI].first(), b = idxPairs[pairI].second();
+        seed(a, b, pairThreshold[pairI]);
+        seed(b, a, pairThreshold[pairI]);
     }
+
+    if( nScanned )
+        Info << "Gap sizing: scanned " << nScanned << " candidate faces, found "
+             << nGapHits << " opposed crossings" << endl;
+    if( gapPoints.size() ) bl.setGapZonePoints(gapPoints);
+    if( loserGapPoints.size() ) bl.setGapPoints(loserGapPoints);
+    Info << "Gap action points: " << loserGapPoints.size()
+         << " loser-side of " << gapPoints.size() << " zone points" << endl;
 
     if( loserPatches.size() > 0 )
     {
@@ -867,13 +855,10 @@ void cartesianMeshGenerator::generateBoundaryLayers()
         const fileName surfaceFile(meshDict_.lookup("surfaceFile"));
         const bool typedSurface =
             surfaceFile.ext() == "fms" || surfaceFile.ext() == "ftr";
-        const dictionary* renamed =
-            (
-                meshDict_.isDict("renameBoundary")
-             && meshDict_.subDict("renameBoundary").isDict("newPatchNames")
-            )
-          ? &meshDict_.subDict("renameBoundary").subDict("newPatchNames")
-          : NULL;
+        // schema-path: renamed = /renameBoundary/newPatchNames
+        const dictionary renamed = newPatchNamesAsked(meshDict_);
+        // schema-path: renameDict = /renameBoundary
+        const dictionary renameDict = meshDict_.subOrEmptyDict("renameBoundary");
         const PtrList<boundaryPatch>& patches = mesh_.boundaries();
         const faceListPMG& faces = mesh_.faces();
         const pointFieldPMG& pts = mesh_.points();
@@ -901,9 +886,15 @@ void cartesianMeshGenerator::generateBoundaryLayers()
                 continue;
             word type(patches[patchI].patchType());
             bool known = typedSurface;
-            if( renamed && renamed->isDict(name) && renamed->subDict(name).found("type") )
+            // (as renameBoundaryPatches gives them out)
+            if( renamed.isDict(name) )
             {
-                type = word(renamed->subDict(name).lookup("type"));
+                type = renamed.subDict(name).lookupOrDefault<word>("type", "wall");
+                known = true;
+            }
+            else if( renameDict.found("defaultName") || (renameDict.found("defaultType") && type == "patch") )
+            {
+                type = renameDict.lookupOrDefault<word>("defaultType", "wall");
                 known = true;
             }
             if( !known || type == "wall" || patches[patchI].patchSize() == 0 )
@@ -1074,7 +1065,7 @@ void cartesianMeshGenerator::generateBoundaryLayers()
                 pts.insert(it.key());
         bl.setGapPoints(pts);
         Info<< "Boundary layers: switched off at " << blRetrySuppressPoints_.size()
-            << " points where an earlier attempt failed" << endl;
+            << " points where an earlier attempt failed, or a wall was not right with them" << endl;
     }
     detectTripleJunctions(bl);
     bl.reportBLTransitionSeeds();
@@ -1316,6 +1307,7 @@ void cartesianMeshGenerator::generateBoundaryLayers()
     // layerCellRows: how far the sheet was taken down at every wall point
     // (the ends of the layers, gaps, junctions), by the wall point's label
     blLayerScaleAtWallPoint_.clear();
+    blScaledForSharpEdge_.clear();
     forAll(blScaleMeshPointForBp, bpI)
     {
         const label topMeshPt = blScaleMeshPointForBp[bpI];
@@ -1325,6 +1317,8 @@ void cartesianMeshGenerator::generateBoundaryLayers()
         if( baseMeshPt < 0 || bpI >= label(blLayerScale_.size()) )
             continue;
         blLayerScaleAtWallPoint_.insert(baseMeshPt, blLayerScale_[bpI]);
+        if( bl.scaledForSharpEdge(bpI) )
+            blScaledForSharpEdge_.insert(baseMeshPt);
     }
 
     // Neutral-edge classification now exists. Convert reduced, simple

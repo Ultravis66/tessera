@@ -83,6 +83,9 @@ class quadricFitting
         //- calculate coefficients of the quadric surface fit
         void calculateQuadricCoeffs();
 
+        //- angle of the curvature vectors to the x-coordinate vector
+        inline scalar curvatureAngle() const;
+
         //- iterative procedure for updating normals
         //- until the best fit is achieved
         void calculateBestFit();

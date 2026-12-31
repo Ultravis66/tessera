@@ -37,9 +37,11 @@ Description
     not part of it.
 \*---------------------------------------------------------------------------*/
 
+#include "threadBudget.H"
 #include "argList.H"
 #include "Time.H"
 #include "cartesian2DMeshGenerator.H"
+#include <exception>
 
 using namespace Foam;
 
@@ -47,15 +49,25 @@ using namespace Foam;
 
 int main(int argc, char *argv[])
 {
+    threadBudget::waitAsleep(argv);
 #   include "setRootCase.H"
 #   include "createTime.H"
 
-    cartesian2DMeshGenerator cmg(runTime);
+    try
+    {
+        cartesian2DMeshGenerator cmg(runTime);
 
-    Info<< "ExecutionTime = " << runTime.elapsedCpuTime() << " s\n"
-        << "ClockTime = " << runTime.elapsedClockTime() << endl;
+        Info<< "ExecutionTime = " << runTime.elapsedCpuTime() << " s\n"
+            << "ClockTime = " << runTime.elapsedClockTime() << endl;
 
-    cmg.writeMesh();
+        cmg.writeMesh();
+    }
+    catch( const std::exception& error )
+    {
+        // (as in cartesianMesh: what there is of the mesh is not written)
+        Info<< "Mesh generation refused: " << error.what() << endl;
+        return 2;
+    }
 
     Info<< "End\n" << endl;
     return 0;

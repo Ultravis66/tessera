@@ -142,6 +142,7 @@ void meshSurfaceEngine::clearOut()
     deleteDemandDrivenData(pointNormalsPtr_);
     deleteDemandDrivenData(faceNormalsPtr_);
     deleteDemandDrivenData(faceCentresPtr_);
+    pointsInGroupsPtr_.reset();
     deleteDemandDrivenData(edgesPtr_);
     deleteDemandDrivenData(bpEdgesPtr_);
     deleteDemandDrivenData(edgeFacesPtr_);

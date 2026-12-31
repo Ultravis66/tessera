@@ -26,6 +26,8 @@ Description
 \*---------------------------------------------------------------------------*/
 
 #include "demandDrivenData.H"
+#include "parallelLists.H"
+#include "scopeTimer.H"
 #include "helperFunctions.H"
 #include "meshOptimizer.H"
 #include "polyMeshGenAddressing.H"
@@ -43,6 +45,32 @@ namespace Foam
 {
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+namespace
+{
+    //- the points inside the mesh, in their order
+    void pointsInside
+    (
+        const List<direction>& vertexLocation,
+        const direction isInside,
+        labelLongList& inside
+    )
+    {
+        std::vector<label> found;
+        gatherInOrder<label>(vertexLocation.size(), found, [&](const label pointI, std::vector<label>& mine)
+        {
+            if( vertexLocation[pointI] & isInside )
+                mine.push_back(pointI);
+        });
+
+        const label n = found.size();
+        inside.setSize(n);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(n)) schedule(static)
+        # endif
+        for( label i = 0; i < n; ++i ) inside[i] = found[i];
+    }
+}
 
 void meshOptimizer::laplaceSmoother::laplacian
 (
@@ -161,7 +189,7 @@ void meshOptimizer::laplaceSmoother::laplacianPC
         labelLongList procPoints;
 
         # ifdef USE_OMP
-        # pragma omp parallel for schedule(dynamic, 20)
+        # pragma omp parallel for schedule(static)
         # endif
         forAll(smoothPoints, i)
         {
@@ -282,7 +310,13 @@ void meshOptimizer::laplaceSmoother::updateMeshGeometry
 
     boolList chF(mesh_.faces().size(), false);
 
-    // Serial: multiple points share faces, parallel write to chF races
+    // Points share faces: a mark is only ever set, by any thread that gets
+    // there, and read after all are done. (It is looked at first: writing
+    // takes the memory from the other threads.)
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(smoothPoints.size())) \
+    schedule(static)
+    # endif
     forAll(smoothPoints, i)
     {
         const label pointI = smoothPoints[i];
@@ -295,7 +329,11 @@ void meshOptimizer::laplaceSmoother::updateMeshGeometry
             const cell& c = cells[pointCells(pointI, pcI)];
 
             forAll(c, fI)
-                chF[c[fI]] = true;
+            {
+                bool& marked = chF[c[fI]];
+                if( !__atomic_load_n(&marked, __ATOMIC_RELAXED) )
+                    __atomic_store_n(&marked, true, __ATOMIC_RELAXED);
+            }
         }
     }
 
@@ -411,12 +449,7 @@ meshOptimizer::laplaceSmoother::~laplaceSmoother()
 void meshOptimizer::laplaceSmoother::optimizeLaplacian(const label nIterations)
 {
     labelLongList smoothPoints;
-
-    forAll(vertexLocation_, pointI)
-    {
-        if( vertexLocation_[pointI] & INSIDE )
-            smoothPoints.append(pointI);
-    }
+    pointsInside(vertexLocation_, INSIDE, smoothPoints);
 
     laplacian(smoothPoints, nIterations);
 }
@@ -446,13 +479,10 @@ void meshOptimizer::laplaceSmoother::optimizeLaplacianPC
 {
 
 
-    labelLongList smoothPoints;
+    scopeTimer timer_("meshOptimizer::optimizeLaplacianPC");
 
-    forAll(vertexLocation_, pointI)
-    {
-        if( vertexLocation_[pointI] & INSIDE )
-            smoothPoints.append(pointI);
-    }
+    labelLongList smoothPoints;
+    pointsInside(vertexLocation_, INSIDE, smoothPoints);
 
     laplacianPC(smoothPoints, nIterations);
 
@@ -473,12 +503,7 @@ void meshOptimizer::laplaceSmoother::optimizeLaplacianWPC
 )
 {
     labelLongList smoothPoints;
-
-    forAll(vertexLocation_, pointI)
-    {
-        if( vertexLocation_[pointI] & INSIDE )
-            smoothPoints.append(pointI);
-    }
+    pointsInside(vertexLocation_, INSIDE, smoothPoints);
 
     laplacianWPC(smoothPoints, nIterations);
 }

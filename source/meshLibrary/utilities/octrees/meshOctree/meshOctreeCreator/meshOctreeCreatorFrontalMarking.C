@@ -27,6 +27,8 @@ Description
 
 #include "meshOctreeCreator.H"
 #include "meshOctreeInsideOutside.H"
+#include "cutCellMesher.H"
+#include "scopeTimer.H"
 
 //#define DEBUGSearch
 
@@ -41,7 +43,8 @@ void meshOctreeCreator::createInsideOutsideInformation()
 {
     Info << "Marking inside/outside." << endl;
 
-    meshOctreeInsideOutside insideOutside(octree_);
+    scopeTimer timer_("octree: inside and outside");
+    meshOctreeInsideOutside insideOutside(octree_, meshDictPtr_ && cutCellMesher::enabled(*meshDictPtr_), meshDictPtr_);
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

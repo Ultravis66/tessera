@@ -577,6 +577,12 @@ void meshOctreeAddressing::createNodeLeaves() const
     }
 }
 
+std::function<bool(const point&)>& meshOctreeAddressing::leafFilter()
+{
+    static std::function<bool(const point&)> filter;
+    return filter;
+}
+
 void meshOctreeAddressing::findUsedBoxes() const
 {
     boxTypePtr_ = new List<direction>(octree_.numberOfLeaves(), NONE);
@@ -772,6 +778,18 @@ void meshOctreeAddressing::findUsedBoxes() const
         }
     }
 
+    if( leafFilter() )
+    {
+        // (a mesh of a part of the domain: see cutCellMesher::remeshWindow)
+        const std::function<bool(const point&)>& filter = leafFilter();
+        # ifdef USE_OMP
+        # pragma omp parallel for schedule(static)
+        # endif
+        forAll(boxType, leafI)
+            if( (boxType[leafI] & MESHCELL) && !filter(octree_.returnLeaf(leafI).centre(octree_.rootBox())) )
+                boxType[leafI] = NONE;
+    }
+
     //- set BOUNDARY flag to boxes which do not have a MESHCELL flag
     //
     // CFMitch CodeAudit Safety15:
@@ -964,7 +982,7 @@ void meshOctreeAddressing::calculateNodeType() const
     List<direction>& nodeType = *nodeTypePtr_;
 
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(static, 1)
+    # pragma omp parallel for schedule(static)
     # endif
     forAll(nodeLeaves, nodeI)
     {

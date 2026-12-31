@@ -31,6 +31,13 @@ Description
 #include "OFstream.H"
 #include "gzstream.h"
 #include "triSurface.H"
+#include "IStringStream.H"
+#include "threadBudget.H"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
 
 #include "helperFunctions.H"
 
@@ -41,8 +48,193 @@ namespace Foam
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
+namespace
+{
+// A number of a text that ends with a zero, as strtod and strtol read it; false: none there.
+bool numberAt(const char*& s, label& x)
+{
+    const char* p = s;
+    const bool minus = *p == '-';
+    if( minus ) ++p;
+    if( *p < '0' || *p > '9' ) return false;
+    long v = 0;
+    for( ; *p >= '0' && *p <= '9'; ++p ) { v = 10*v + (*p - '0'); if( v > labelMax ) return false; }
+    x = minus ? -v : v;
+    s = p;
+    return true;
+}
+bool numberAt(const char*& s, scalar& x)
+{
+    // (up to 15 digits and a power of ten up to 22, both without an error of their own: one operation, rounded once)
+    static const double powers[] = {1e0,1e1,1e2,1e3,1e4,1e5,1e6,1e7,1e8,1e9,1e10,1e11,1e12,1e13,1e14,1e15,1e16,1e17,1e18,1e19,1e20,
+                                    1e21,1e22};
+    const char* p = s;
+    const bool minus = *p == '-';
+    if( minus ) ++p;
+    long v = 0;
+    int digits = 0, power = 0;
+    const char* const first = p;
+    for( ; *p >= '0' && *p <= '9'; ++p ) { if( digits < 18 ) v = 10*v + (*p - '0'); if( v ) ++digits; }
+    bool any = p != first;
+    if( *p == '.' )
+        for( ++p; *p >= '0' && *p <= '9'; ++p ) { if( digits < 18 ) v = 10*v + (*p - '0'); if( v ) ++digits; --power; any = true; }
+    if( any && digits <= 15 )
+    {
+        bool plain = true;
+        if( *p == 'e' || *p == 'E' )
+        {
+            const char* q = p + 1;
+            if( *q == '+' ) ++q;
+            label e = 0;
+            if( numberAt(q, e) && e > -1000 && e < 1000 ) { power += e; p = q; } else plain = false;
+        }
+        if( plain && power >= -22 && power <= 22 && (*p == ' ' || *p == ')' || *p == '\n' || *p == '\t' || *p == '\r') )
+        {
+            const double m = double(v);
+            const double y = power < 0 ? m/powers[-power] : m*powers[power];
+            x = minus ? -y : y;
+            s = p;
+            return true;
+        }
+    }
+    char* after = nullptr;
+    x = std::strtod(s, &after);
+    if( after == s ) return false;
+    s = after;
+    return true;
+}
+
+// The patches, points and triangles of a surface file read on all threads; rest: what follows them in the file.
+// A car of 8.5 million triangles, 420 MB: 4 s with the stream's reader. The lists are told by their opening brackets:
+// a point has one, a triangle two, so every piece of the file knows from the number of them before it where in which
+// list it begins. False, with nothing read, for a file that looks any other way: the stream reads it then.
+bool readLists(const fileName& fName, geometricSurfacePatchList& patches, pointField& points,
+               LongList<labelledTri>& triangles, std::string& rest)
+{
+    std::vector<char> text;
+    {
+        std::FILE* file = std::fopen(fName.c_str(), "rb");
+        if( !file ) return false;
+        std::fseek(file, 0, SEEK_END);
+        const long size = std::ftell(file);
+        std::fseek(file, 0, SEEK_SET);
+        // (small ones: nothing to gain)
+        if( size < 4000000 ) { std::fclose(file); return false; }
+        text.resize(size + 1);
+        const size_t got = std::fread(text.data(), 1, size, file);
+        std::fclose(file);
+        if( long(got) != size ) return false;
+        text[size] = 0;
+    }
+    const char* const begin = text.data();
+    const char* const end = begin + text.size() - 1;
+    const auto space = [](const char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; };
+    // the number of items of a list that begins at p, which goes to its opening bracket; -1: something else
+    const auto listAt = [&](const char*& p) -> label
+    {
+        while( p < end && space(*p) ) ++p;
+        label n = 0;
+        if( !numberAt(p, n) || n < 0 ) return -1;
+        while( p < end && space(*p) ) ++p;
+        return p < end && *p == '(' ? n : label(-1);
+    };
+    const char* p = begin;
+    if( listAt(p) < 0 ) return false;
+    while( p < end && *p != ')' ) ++p;                      // (no brackets within the list of patches)
+    if( p == end ) return false;
+    const std::string patchText(begin, ++p);
+    if( std::count(patchText.begin(), patchText.end(), '(') != 1 || patchText.find('/') != std::string::npos ) return false;
+    const label nPoints = listAt(p);
+    if( nPoints < 0 ) return false;
+    const char* const from = p + 1;
+
+    const label nPieces = 8*max(label(1), label(threadBudget::requested()));
+    const long length = end - from;
+    const auto pieceAt = [&](const label i) { return from + length*i/nPieces; };
+    std::vector<long> open(nPieces + 1, 0);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static)
+    # endif
+    for( label i = 0; i < nPieces; ++i ) open[i + 1] = std::count(pieceAt(i), pieceAt(i + 1), '(');
+    for( label i = 0; i < nPieces; ++i ) open[i + 1] += open[i];
+    // the place of the bracket with the number k after `from`
+    const auto bracket = [&](const long k) -> const char*
+    {
+        if( k >= open[nPieces] ) return nullptr;
+        const label i = label(std::upper_bound(open.begin(), open.end(), k) - open.begin()) - 1;
+        const char* q = pieceAt(i);
+        for( long at = open[i]; ; ++q ) if( *q == '(' && at++ == k ) return q;
+    };
+    const char* triList = bracket(nPoints);
+    if( !triList ) return false;
+    // (back to the number before it)
+    const char* q = triList;
+    while( q > from && *q != ')' ) --q;
+    ++q;
+    const char* const pointsEnd = q;
+    const label nTri = listAt(q);
+    if( nTri < 0 || q != triList ) return false;
+    const long firstTri = long(nPoints) + 1;
+    const char* after = nTri ? bracket(firstTri + 2*long(nTri) - 1) : triList;
+    if( !after ) return false;
+    for( label k = nTri ? 3 : 1; k > 0; ++after )           // (the last triangle's two, and the list's)
+    {
+        if( after >= end ) return false;
+        if( *after == ')' ) --k;
+    }
+
+    points.setSize(nPoints);
+    triangles.setSize(nTri);
+    bool good = true;
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 1) reduction(&& : good)
+    # endif
+    for( label i = 0; i < nPieces; ++i )
+    {
+        const char* const last = pieceAt(i + 1);
+        long at = open[i];
+        const auto next = [&](const char*& s, auto& x)
+        {
+            while( s < end && (space(*s) || *s == ')') ) ++s;
+            return numberAt(s, x);
+        };
+        for( const char* s = pieceAt(i); s < last && good; ++s )
+        {
+            if( *s != '(' ) continue;
+            const long k = at++;
+            const char* r = s + 1;
+            if( k < nPoints )
+            {
+                scalar x[3];
+                for( label d = 0; d < 3; ++d ) if( !next(r, x[d]) ) good = false;
+                while( r < end && space(*r) ) ++r;
+                if( *r != ')' ) good = false;
+                if( good ) points[k] = point(x[0], x[1], x[2]);
+            }
+            else if( k >= firstTri && k < firstTri + 2*long(nTri) && (k - firstTri) % 2 )
+            {
+                label x[4];
+                for( label d = 0; d < 4; ++d ) if( !next(r, x[d]) ) good = false;
+                while( r < end && space(*r) ) ++r;
+                if( *r != ')' ) good = false;
+                if( good ) triangles[(k - firstTri)/2] = labelledTri(x[0], x[1], x[2], x[3]);
+            }
+        }
+    }
+    if( !good || pointsEnd == from ) { points.clear(); triangles.clear(); return false; }
+    IStringStream named(patchText);
+    named >> patches;
+    rest.assign(after, end);
+    return true;
+}
+}
+
 void triSurf::readFromFTR(const fileName& fName)
 {
+    std::string rest;
+    if( readLists(fName, triSurfFacets::patches_, triSurfPoints::points_, triSurfFacets::triangles_, rest) )
+        return;
+
     IFstream fStream(fName);
 
     fStream >> triSurfFacets::patches_;
@@ -69,16 +261,24 @@ void triSurf::writeToFTR(const fileName& fName) const
 
 void triSurf::readFromFMS(const fileName& fName)
 {
-    IFstream fStream(fName);
+    std::string rest;
+    autoPtr<Istream> streamPtr;
+    if( readLists(fName, triSurfFacets::patches_, triSurfPoints::points_, triSurfFacets::triangles_, rest) )
+        streamPtr.reset(new IStringStream(rest));
+    else
+    {
+        streamPtr.reset(new IFstream(fName));
 
-    //- read the list of patches defined on the surface mesh
-    fStream >> triSurfFacets::patches_;
+        //- read the list of patches defined on the surface mesh
+        streamPtr() >> triSurfFacets::patches_;
 
-    //- read points
-    fStream >> triSurfPoints::points_;
+        //- read points
+        streamPtr() >> triSurfPoints::points_;
 
-    //- read surface triangles
-    fStream >> triSurfFacets::triangles_;
+        //- read surface triangles
+        streamPtr() >> triSurfFacets::triangles_;
+    }
+    Istream& fStream = streamPtr();
 
     //- read feature edges
     fStream >> triSurfFeatureEdges::featureEdges_;

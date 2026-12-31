@@ -26,7 +26,7 @@ export async function run(ctx, app) {
     const temp = t.one('#monTemp').textContent, heat = t.one('#monHeat').textContent;
     t.check(!t.one('#monTemp').hidden && /Mean temperature/.test(temp) && /solid solid/.test(temp) && /wall region0_to_solid_interface/.test(temp),
       'the monitor draws the mean temperature of the solid and of the shared wall');
-    t.check(!t.one('#monHeat').hidden && /Heat through the shared walls/.test(heat), 'and the heat through the shared wall');
+    t.check(!t.one('#monHeat').hidden && /Heat transfer rate through the coupled walls/.test(heat), 'and the heat through the shared wall');
     t.check(/e \(solid\)/.test(t.one('#monRes').textContent), 'the residuals list the solid\'s energy beside the fluid\'s');
 
     const info = await api('results/info', { case: S.case });

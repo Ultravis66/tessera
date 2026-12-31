@@ -219,25 +219,52 @@ bool meshOctreeCubeCoordinates::intersectsTriangleExact
             return true;
     }
 
-    //- check if any cube edges intersects the triangle
-    FixedList<FixedList<point, 2>, 12> e;
-    this->edgeVertices(rootBox, e);
+    //- No corner of the triangle is in the cube and no side of it passes through:
+    //- they meet only where the triangle's plane cuts the cube inside the triangle.
+    //- Everything here is measured against the sizes of the two. A fixed smallest
+    //- determinant (1e-15 m3) took cubes under a tenth of a millimetre beside small
+    //- triangles for free of the surface, and the outside ran in through them.
+    const point& a = points[ltri[0]];
+    const vector ab = points[ltri[1]] - a, ac = points[ltri[2]] - a;
+    const vector n = ab ^ ac;
+    const scalar magN = mag(n);
 
-    point intersection;
-    forAll(e, eI)
-        if(
-            help::triLineIntersection
-            (
-                surface,
-                tI,
-                e[eI][0],
-                e[eI][1],
-                intersection
-            )
-        )
-            return true;
+    if( magN <= SMALL * mag(ab) * mag(ac) )
+        return false;                           // no area: its sides were all
 
-    return false;
+    const point c = 0.5 * (bb.min() + bb.max());
+    const vector h = 0.5 * (bb.max() - bb.min());
+    const scalar reach =
+        h.x() * mag(n.x()) + h.y() * mag(n.y()) + h.z() * mag(n.z());
+
+    if( mag((c - a) & n) > reach )
+        return false;
+
+    //- the axes across a side of the triangle and an edge of the cube
+    for(label eI=0;eI<3;++eI)
+    {
+        const point& s = points[ltri[eI]];
+        const vector side = points[ltri[(eI+1)%3]] - s;
+        const vector o = points[ltri[(eI+2)%3]] - s;
+
+        for(direction d=0;d<3;++d)
+        {
+            vector axis(vector::zero);
+            axis[d] = 1.0;
+            axis = axis ^ side;
+
+            const scalar r =
+                h.x() * mag(axis.x()) + h.y() * mag(axis.y())
+              + h.z() * mag(axis.z());
+            const scalar q = (c - s) & axis, third = o & axis;
+
+            if( q < Foam::min(third, scalar(0)) - r
+             || q > Foam::max(third, scalar(0)) + r )
+                return false;
+        }
+    }
+
+    return true;
 }
 
 bool meshOctreeCubeCoordinates::isVertexInside

@@ -44,6 +44,11 @@ export async function run(ctx, app) {
     await t.sleep(100);
     t.check(!t.one('#prepEncEndsRow').hidden && t.one('#prepEncEndNames').value === 'end1 end2', 'a patch for each face: their names can be typed');
     t.change(t.one('#prepEncEndNames'), 'side1 side2');
+    // "Fit ticked" frames the ticked patch, not the enclosure drawn round it (radius 20 here)
+    const away = () => ctx.camera.position.distanceTo(ctx.controls.target);
+    t.click(t.one('#viewToolbar [data-view="reset"]')); const wide = away();
+    untick(); tick('tip'); t.click('#fitTicked'); const near = away(); untick();
+    t.check(wide > 20 && near < 5, 'Fit shows the enclosure too, Fit ticked only the tip: ' + wide.toFixed(1) + ' and ' + near.toFixed(2) + ' away');
     t.change(t.one('#prepEncCut'), true);
     const n0 = history().length;
     t.click('#prepEncAdd');
@@ -72,7 +77,8 @@ export async function run(ctx, app) {
     t.check(S.case === project + '/prep_all_case', 'the new case is in the folder chosen and open: ' + S.case);
     const roots = (await (await fetch('/api/info')).json()).workRoots;
     t.check(roots.includes(project), 'that folder is now one of the folders cases are listed from');
-    await t.until(() => t.all('.setup .laypick input[data-patch]').length >= 5, 'its patches in Setup', 60000);
+    // (the patches of the new case, not those of the case that was open before)
+    await t.until(() => t.all('.setup .laypick input[data-patch]').some((r) => r.dataset.patch === 'mid'), 'its patches in Setup', 60000);
     const made = t.all('.setup .laypick input[data-patch]').map((r) => r.dataset.patch);
     t.check(made.length === 5 && ['freestream', 'lower', 'upper', 'mid'].every((n) => made.includes(n)), 'Setup lists its patches: ' + made.join(', '));
     // a new case asks for no layers yet: the method shown is the constraint planner, and the first tick writes it

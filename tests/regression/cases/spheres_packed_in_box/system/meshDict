@@ -1,0 +1,22 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+surfaceFile     "constant/geom.stl";
+maxCellSize     0.1;
+renameBoundary
+{
+    newPatchNames
+    {
+        spheres  { newName spheres; type wall; }
+        box      { newName box; type patch; }
+    }
+}
+cutCell
+{
+    enabled true;
+}

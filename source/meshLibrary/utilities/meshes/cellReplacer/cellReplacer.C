@@ -25,6 +25,7 @@ License
 \*---------------------------------------------------------------------------*/
 
 #include "cellReplacer.H"
+#include "threadBudget.H"
 #include "polyMeshGenModifier.H"
 #include "polyMeshGenAddressing.H"
 #include "VRWGraph.H"
@@ -90,7 +91,12 @@ label cellReplacer::replace
         const labelList& owner = mesh_.owner();
         const labelList& neighbour = mesh_.neighbour();
         const VRWGraph& pointFaces = mesh_.addressingData().pointFaces();
-        forAll(bFaces, bfI)
+        // (each face on its own, on several threads; a face not found
+        // stops the run below, the first one in order as before)
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static, 1024)
+        # endif
+        for(label bfI = 0; bfI < bFaces.size(); ++bfI)
         {
             face bf(bFaces.sizeOfRow(bfI));
             forAll(bf, i)
@@ -98,16 +104,29 @@ label cellReplacer::replace
             forAllRow(pointFaces, bf[0], pfI)
             {
                 const label faceI = pointFaces(bf[0], pfI);
-                if( neighbour[faceI] < 0 && faces[faceI] == bf )
-                {
+                if( neighbour[faceI] >= 0 )
+                    continue;
+                // Where a part has no thickness two wall faces have the same
+                // points, back to back: they are told apart by their
+                // direction (else one cell gets both, the other is open)
+                const int same = face::compare(faces[faceI], bf);
+                if( same > 0 || (same < 0 && bOwners[bfI] < 0) )
                     bOwners[bfI] = owner[faceI];
+                if( same > 0 )
                     break;
-                }
             }
+        }
+        forAll(bFaces, bfI)
+        {
             if( bOwners[bfI] < 0 )
+            {
+                face bf(bFaces.sizeOfRow(bfI));
+                forAll(bf, i)
+                    bf[i] = bFaces(bfI, i);
                 FatalErrorInFunction
                     << "Boundary face " << bf << " not found after replacing cells"
                     << exit(FatalError);
+            }
         }
     }
 

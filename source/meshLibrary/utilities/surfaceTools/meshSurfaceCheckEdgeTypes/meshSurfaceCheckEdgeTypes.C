@@ -84,7 +84,7 @@ void meshSurfaceCheckEdgeTypes::classifyEdges()
         // TODO: this is not valid for non-manifold meshes
         //- start checking feature edges
         # ifdef USE_OMP
-        # pragma omp for schedule(static, 1)
+        # pragma omp for schedule(static)
         # endif
         forAll(edgeFaces, edgeI)
         {

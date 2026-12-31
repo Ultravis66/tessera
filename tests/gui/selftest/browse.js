@@ -70,7 +70,8 @@ export async function run(ctx, app) {
     t.check(S.cases.filter((c) => c.case.startsWith(outside + '/')).length === 1, 'only that case joined the case list');
     t.check(t.one('#caseInput').value === path.split('/').pop(), 'the case box shows its short name');
 
-    // leave the server as it was
+    // leave the server as it was (the page still asks for the state of the mesh of the case it opened: let it have the answers)
+    await t.sleep(1500);
     await ctx.post('roots', { remove: path });
     await app.refreshCases();
     t.check(S.info.workRoots.length === rootsBefore, 'the test leaves the case folders as they were');

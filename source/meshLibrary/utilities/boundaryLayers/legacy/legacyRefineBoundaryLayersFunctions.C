@@ -342,19 +342,19 @@ void legacyRefineBoundaryLayers::generateNewVertices()
     labelLongList nLayersAtEdge(splitEdges_.size());
 
     //- count the number of vertices for each split edge
-    # ifdef USE_OMP
-    const label nThreads = 3 * omp_get_num_procs();
-    # else
-    const label nThreads = 1;
-    # endif
+    //- The new points are numbered in nSeries interleaved series (split
+    //- edge seI belongs to series seI % nSeries). The series were the
+    //- threads of a team of three times the machine's processors, so the
+    //- numbering differed from machine to machine; 96 is what the
+    //- reference meshes were made with.
+    const label nSeries = 96;
 
     # ifdef USE_OMP
-    # pragma omp parallel num_threads(nThreads)
+    # pragma omp parallel
     # endif
     {
-        //- start counting vertices at each thread
         # ifdef USE_OMP
-        # pragma omp for schedule(static, 1)
+        # pragma omp for schedule(static)
         # endif
         forAll(splitEdges_, seI)
         {
@@ -603,22 +603,11 @@ void legacyRefineBoundaryLayers::generateNewVertices()
     //- calculate the number of additional vertices which will be generated
     //- on edges of the mesh
     DynList<label> numPointsAtThread;
-    numPointsAtThread.setSize(nThreads);
+    numPointsAtThread.setSize(nSeries);
     numPointsAtThread = 0;
 
-    # ifdef USE_OMP
-    # pragma omp parallel for num_threads(nThreads) schedule(static, 1)
-    # endif
     forAll(nNodesAtEdge, seI)
-    {
-        # ifdef USE_OMP
-        const label threadI = omp_get_thread_num();
-        # else
-        const label threadI(0);
-        # endif
-
-        numPointsAtThread[threadI] += nNodesAtEdge[seI] - 2;
-    }
+        numPointsAtThread[seI % nSeries] += nNodesAtEdge[seI] - 2;
 
     //- allocate the space in a graph storing ids of points on a split edge
     newVerticesForSplitEdge_.setSizeAndRowSize(nNodesAtEdge);
@@ -635,28 +624,30 @@ void legacyRefineBoundaryLayers::generateNewVertices()
 
     points.setSize(numPoints);
 
+    //- the label of the first new point of each split edge
+    labelLongList firstPointAtEdge(splitEdges_.size());
+    forAll(splitEdges_, seI)
+    {
+        label& nPts = numPointsAtThread[seI % nSeries];
+        firstPointAtEdge[seI] = nPts;
+        nPts += nNodesAtEdge[seI] - 2;
+    }
+
     # ifdef DEBUGLayer
     Info << "Generating split vertices" << endl;
     # endif
 
     //- generate vertices on split edges
     # ifdef USE_OMP
-    # pragma omp parallel num_threads(nThreads)
+    # pragma omp parallel
     # endif
     {
         # ifdef USE_OMP
-        const label threadI = omp_get_thread_num();
-        # else
-        const label threadI(0);
-        # endif
-
-        label& nPoints = numPointsAtThread[threadI];
-
-        # ifdef USE_OMP
-        # pragma omp for schedule(static, 1)
+        # pragma omp for schedule(static)
         # endif
         forAll(splitEdges_, seI)
         {
+            label nPoints = firstPointAtEdge[seI];
             const edge& e = splitEdges_[seI];
 
             const vector v = e.vec(points);
@@ -675,7 +666,6 @@ void legacyRefineBoundaryLayers::generateNewVertices()
                     );
 
                 # ifdef DEBUGLayer
-                Pout << "Thread " << threadI << endl;
                 Pout << "Generating vertices at split edge "
                      << " start point " << points[e.start()]
                      << " end point " << points[e.end()] << endl;

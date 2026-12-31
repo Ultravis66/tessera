@@ -131,7 +131,8 @@ inline Ostream& operator<<(Ostream& os, const pointFieldPMG& pts)
 {
     SubList<point> p(pts, pts.nElmts_, 0);
 
-    os << p;
+    if( !writeAsciiListParallel(os, p) )
+        os << p;
     return os;
 }
 

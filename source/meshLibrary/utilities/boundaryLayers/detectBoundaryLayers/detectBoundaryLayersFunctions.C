@@ -35,6 +35,7 @@ Description
 
 #include "labelledPair.H"
 #include "labelledScalar.H"
+#include "parallelLists.H"
 
 # ifdef USE_OMP
 #include <omp.h>
@@ -407,23 +408,19 @@ void detectBoundaryLayers::analyseLayers
         }
         else
         {
+            // (each face by itself, on every thread; counted afterwards)
+            enum : char { none, hex, prism, faceMix, baseFaceMissing, structure };
+            rawList<char> reason;
+            fillList(reason, layerAtBndFace_.size(), char(none));
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(listThreads(layerAtBndFace_.size())) schedule(static)
+            # endif
             forAll(layerAtBndFace_, bfI)
             {
                 const label patchI = auditFacePatch[bfI];
 
                 if( patchI < 0 || patchI >= nPatches )
-                {
-                    Info << "BLSELECT_REASON_AUDIT INVALID_PATCH"
-                         << " bfI=" << bfI
-                         << " patchI=" << patchI << endl;
                     continue;
-                }
-
-                // Actual RAW classification returned by groupMarking.
-                if( layerAtBndFace_[bfI] < 0 )
-                    ++rawFail[patchI];
-                else
-                    ++rawPass[patchI];
 
                 // Replay the exact selector logic for a reason code.
                 const label ownerI = auditFaceOwner[bfI];
@@ -449,14 +446,14 @@ void detectBoundaryLayers::analyseLayers
                 // Exact first acceptance from production selector.
                 if( nQuads == 6 && c.size() == 6 )        // (as the selector)
                 {
-                    ++acceptHex[patchI];
+                    reason[bfI] = hex;
                     continue;
                 }
 
                 // R1: face-count/type mixture does not look prism-like.
                 if( (nQuads + 2) != c.size() )
                 {
-                    ++r1FaceMix[patchI];
+                    reason[bfI] = faceMix;
 
                     continue;
                 }
@@ -465,7 +462,7 @@ void detectBoundaryLayers::analyseLayers
                 // in its supposed owner cell.
                 if( nBndFaces != 1 )
                 {
-                    ++r2BaseFace[patchI];
+                    reason[bfI] = baseFaceMissing;
 
                     continue;
                 }
@@ -503,7 +500,7 @@ void detectBoundaryLayers::analyseLayers
 
                 if( r3Early )
                 {
-                    ++r3Structure[patchI];
+                    reason[bfI] = structure;
 
                     continue;
                 }
@@ -519,12 +516,40 @@ void detectBoundaryLayers::analyseLayers
                     )
                 )
                 {
-                    ++acceptPrism[patchI];
+                    reason[bfI] = prism;
                 }
                 else
                 {
-                    ++r3Structure[patchI];
+                    reason[bfI] = structure;
 
+                }
+            }
+
+            forAll(layerAtBndFace_, bfI)
+            {
+                const label patchI = auditFacePatch[bfI];
+
+                if( patchI < 0 || patchI >= nPatches )
+                {
+                    Info << "BLSELECT_REASON_AUDIT INVALID_PATCH"
+                         << " bfI=" << bfI
+                         << " patchI=" << patchI << endl;
+                    continue;
+                }
+
+                // Actual RAW classification returned by groupMarking.
+                if( layerAtBndFace_[bfI] < 0 )
+                    ++rawFail[patchI];
+                else
+                    ++rawPass[patchI];
+
+                switch( reason[bfI] )
+                {
+                    case hex: ++acceptHex[patchI]; break;
+                    case prism: ++acceptPrism[patchI]; break;
+                    case faceMix: ++r1FaceMix[patchI]; break;
+                    case baseFaceMissing: ++r2BaseFace[patchI]; break;
+                    default: ++r3Structure[patchI];
                 }
             }
 
@@ -826,14 +851,29 @@ void detectBoundaryLayers::generateHairEdges()
     const VRWGraph& pFaces = mse.pointFaces();
     const labelList& bp = mse.bp();
 
+    //- hair edges in the order of the boundary faces, as on one thread:
+    //- each thread takes one contiguous range of faces and the ranges are
+    //- joined in thread order (they were joined in the order in which the
+    //- threads reached a critical section, which varied from run to run)
     # ifdef USE_OMP
-    # pragma omp parallel if( bFaces.size() > 1000 )
+    const label nThreads = bFaces.size() > 1000 ? omp_get_max_threads() : 1;
+    # else
+    const label nThreads = 1;
+    # endif
+    List<edgeLongList> threadEdges(nThreads);
+
+    # ifdef USE_OMP
+    # pragma omp parallel num_threads(nThreads)
     # endif
     {
-        edgeLongList localEdges;
+        # ifdef USE_OMP
+        edgeLongList& localEdges = threadEdges[omp_get_thread_num()];
+        # else
+        edgeLongList& localEdges = threadEdges[0];
+        # endif
 
         # ifdef USE_OMP
-        # pragma omp for schedule(dynamic, 100)
+        # pragma omp for schedule(static)
         # endif
         forAll(bFaces, bfI)
         {
@@ -862,25 +902,18 @@ void detectBoundaryLayers::generateHairEdges()
             }
         }
 
-        # ifdef USE_OMP
-        //- find the starting element for this thread
-        label startEl;
-        # pragma omp critical
-        {
-            startEl = hairEdges_.size();
+    }
 
-            hairEdges_.setSize(startEl+localEdges.size());
-        }
-
-        # pragma omp barrier
-
-        //- copy the local data to splitEdges_
+    label nHairs(0);
+    forAll(threadEdges, threadI)
+        nHairs += threadEdges[threadI].size();
+    hairEdges_.setSize(nHairs);
+    nHairs = 0;
+    forAll(threadEdges, threadI)
+    {
+        const edgeLongList& localEdges = threadEdges[threadI];
         forAll(localEdges, i)
-            hairEdges_[startEl++] = localEdges[i];
-        # else
-        //- just transfer the data to splitEdges_
-        hairEdges_.transfer(localEdges);
-        # endif
+            hairEdges_[nHairs++] = localEdges[i];
     }
 
     //- filter out duplicate edges
@@ -890,12 +923,12 @@ void detectBoundaryLayers::generateHairEdges()
     boolList duplicateEdge(hairEdges_.size(), false);
 
     // CFMitch CodeAudit Safety38:
-    // Keep duplicate-edge discovery serial and deterministic.
-    //
     // Identical hair edges share their endpoint rows in pHairEdges, so
-    // the same heJ can be discovered from more than one pointI row.
-    // The old OMP loop could therefore have multiple threads writing
-    // duplicateEdge[heJ] concurrently.
+    // the same heJ can be discovered from more than one pointI row, by
+    // two threads: the mark is written atomically, and is the same one.
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(pHairEdges.size())) schedule(static)
+    # endif
     forAll(pHairEdges, pointI)
     {
         forAllRow(pHairEdges, pointI, pheI)
@@ -909,7 +942,12 @@ void detectBoundaryLayers::generateHairEdges()
                 const edge& nhe = hairEdges_[heJ];
 
                 if( he == nhe )
+                {
+                    # ifdef USE_OMP
+                    # pragma omp atomic write
+                    # endif
                     duplicateEdge[heJ] = true;
+                }
             }
         }
     }

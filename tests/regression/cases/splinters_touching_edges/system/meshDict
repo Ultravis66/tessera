@@ -1,0 +1,6 @@
+FoamFile{version 2.0;format ascii;class dictionary;object meshDict;}
+surfaceFile "constant/geom.stl";
+maxCellSize 1;
+renameBoundary{ defaultType wall; newPatchNames{ outer{ newName outer; type patch; } } }
+cutCell{ enabled yes; }
+boundaryLayers{ boundaryLayerArchitecture offsetLayers; patchBoundaryLayers{ b0{ nLayers 3; thicknessRatio 1.2; maxFirstLayerThickness 0.1; } b1{ nLayers 3; thicknessRatio 1.2; maxFirstLayerThickness 0.1; } } }

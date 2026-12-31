@@ -19,12 +19,13 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-CALL = re.compile(
-    r'(?P<var>[A-Za-z_][A-Za-z0-9_]*(?:\(\))?)\s*(?:\.|->)\s*'
+KEY_CALL = (
     r'(?P<method>found|lookup|lookupOrDefault|lookupOrAddDefault|subDict|'
     r'isDict|readIfPresent|optionalSubDict|subOrEmptyDict)'
     r'\s*(?:<\s*(?P<type>[^>]+?)\s*>)?\s*\(\s*"(?P<key>[A-Za-z_][A-Za-z0-9_]*)"'
 )
+CALL = re.compile(r'(?P<var>[A-Za-z_][A-Za-z0-9_]*(?:\(\))?)\s*(?:\.|->)\s*' + KEY_CALL)
+CHAINED_CALL = re.compile(r'\s*\)\s*(?:\.|->)\s*' + KEY_CALL)
 
 
 # readScalar(dict.lookup("k")), Switch(dict.lookup("k")), ...: the type
@@ -88,8 +89,10 @@ def default_arg(text, pos):
     return ' '.join(text[start:i].split())
 
 
+# (a reference, or a copy; with a test before it: x.isDict("a") ? x.subDict("a") : dictionary())
 ASSIGN = re.compile(
-    r'dictionary\s*&\s*(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?:=|\()\s*'
+    r'dictionary(?:\s*&\s*|\s+)(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?:=|\()\s*'
+    r'(?:[A-Za-z_][A-Za-z0-9_]*(?:\(\))?\s*(?:\.|->)\s*(?:isDict|found)\s*\(\s*"[A-Za-z0-9_]+"\s*\)\s*\?\s*)?'
     r'(?P<parent>[A-Za-z_][A-Za-z0-9_]*(?:\(\))?)\s*(?:\.|->)\s*'
     r'(?:subDict|optionalSubDict|subOrEmptyDict)\s*\(\s*'
     r'(?:"(?P<key>[A-Za-z_][A-Za-z0-9_]*)"|(?P<expr>[^)]+))'
@@ -124,6 +127,22 @@ def dict_path(text, var, pos, depth=0, hints=None):
     return parent + [best.group('key') or '<name>']
 
 
+def dictionary_calls(text, hints):
+    """Report both the subdictionary and any lookups directly chained to it."""
+    for m in CALL.finditer(text):
+        var = m.group('var')
+        path = dict_path(text, var, m.start(), hints=hints)
+        start = m.start()
+        yield m, var, path, start
+        while m.group('method') in ('subDict', 'optionalSubDict', 'subOrEmptyDict'):
+            if path is not None:
+                path = path + [m.group('key')]
+            m = CHAINED_CALL.match(text, m.end())
+            if not m:
+                break
+            yield m, var, path, start
+
+
 def scan(root):
     keys = defaultdict(list)
     for path in sorted(Path(root).rglob('*')):
@@ -132,19 +151,18 @@ def scan(root):
         raw = path.read_text(errors='replace')
         hints = dict(HINT.findall(raw))
         text = strip_comments(raw)
-        for m in CALL.finditer(text):
+        for m, var, dpath, start in dictionary_calls(text, hints):
             rec = {
                 'file': str(path),
-                'line': text.count('\n', 0, m.start()) + 1,
-                'dict': m.group('var'),
+                'line': text.count('\n', 0, m.start('method')) + 1,
+                'dict': var,
                 'call': m.group('method'),
             }
-            dpath = dict_path(text, m.group('var'), m.start(), hints=hints)
             rec['path'] = None if dpath is None else '/' + '/'.join(dpath)
             if m.group('type'):
                 rec['type'] = m.group('type')
             else:
-                wrapped = WRAPPER.search(text[max(0, m.start() - 80):m.start()])
+                wrapped = WRAPPER.search(text[max(0, start - 80):start])
                 if wrapped:
                     rec['type'] = WRAPPER_TYPES[wrapped.group(1)]
             if m.group('method') in ('lookupOrDefault', 'lookupOrAddDefault'):

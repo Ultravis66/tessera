@@ -1,5 +1,4 @@
 # Tessera
-## Next update will be released before the end of 2026. will include major bug fixes and increased functionality.
 
 Tessera is a cartesian mesher for OpenFOAM Foundation 13 and 14, based on cfMesh and extended
 for difficult CFD geometry: turbomachinery passages, propellers, very thin near-wall layers,
@@ -8,13 +7,22 @@ prepares the geometry, runs the mesher, sets up and runs the OpenFOAM simulation
 and shows the results. Everything builds and runs inside the repository folder: nothing is
 installed into OpenFOAM, and no root rights are needed.
 
-This is Tessera 2.1.0. 2.0.0 was the first release under this name (it continues cfMesh-OpenFOAM13 1.0.0).
+This is Tessera 3.0.0. 2.0.0 was the first release under this name (it continues cfMesh-OpenFOAM13 1.0.0).
 Changes are recorded in the [changelog](CHANGELOG.md). If you use it, please [cite it](#how-to-cite).
 Licence GPL-3.0 ([COPYING](COPYING)); origins and credits below and in [NOTICE](NOTICE).
 
 [![Rotor 37 relative Mach number at three blade spans, at 124 kPa back pressure](docs/images/rotor37-relative-mach.png)](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera)
 
 **NASA Rotor 37** · Three cuts through the computed passage shock at 124 kPa back pressure, on the 1.35-million-cell tip-layer mesh made in the Tessera GUI. The published 1.30-million-cell tip-layer mesh predicted choking flow within 0.04% of the NASA measurement. [Explore the Rotor 37 project](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera) · [Download the mesh and solved flow](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera/blob/main/tessera/README.md#open-the-mesh-and-solved-flow)
+
+**New in 3.0.0**
+
+* Sturdier meshes: squashed faces are repaired, gaps too narrow for the cells are closed and named, and a mesh that does not follow the geometry is reported.
+* Most of OpenFOAM's physics in the GUI: gases with heat, mixtures and flames, several fluids and phases, boiling, particles, films, solids with stress, porous blocks, radiation.
+* Several solids and fluids in one case, touching each other, with contact resistance.
+* Adaptive mesh refinement on snapped, cut-cell and 2D meshes (OpenFOAM 14).
+* Two turbulence models with laminar-turbulent transition.
+* Three validation projects: the [Potsdam propeller](https://github.com/Ultravis66/tessera-Potsdam-Propeller-Validation), a [CPU water block](https://github.com/Ultravis66/tessera-LGA1700-Water-Block-Validation) and [71 small physics problems with a known answer](https://github.com/Ultravis66/tessera-physics-validation).
 
 ## From geometry to flow
 
@@ -38,7 +46,7 @@ Meshes made with this build, as the GUI's Mesh tab shows them.
 | --- | --- |
 | [![Surface mesh of the Potsdam propeller, snapped](docs/images/gallery-potsdam-propeller-snapped.png)](docs/images/gallery-potsdam-propeller-snapped.png) | [![Surface mesh of the Potsdam propeller, cut cells](docs/images/gallery-potsdam-propeller-cut-cells.png)](docs/images/gallery-potsdam-propeller-cut-cells.png) |
 
-The surface mesh of the Potsdam propeller VP1304, made both ways with the next version of Tessera.
+The surface mesh of the [Potsdam propeller VP1304](https://github.com/Ultravis66/tessera-Potsdam-Propeller-Validation), made both ways.
 
 | | |
 | --- | --- |
@@ -73,6 +81,9 @@ cat cases/sphere_box_snapped/STATUS  # PASS: the mesher finished and checkMesh p
 gui/run_gui.sh                       # the GUI, then open http://localhost:8765 (cases/ is its case folder)
 ```
 
+Optional: `python3-pil` (pictures for the assistant), `bubblewrap` (the assistant's own scripts run only locked in by it),
+`ffmpeg` (MP4 videos), `gh` (publishing to your GitHub).
+
 `run_mesher.sh` runs `cartesianMesh` and `checkMesh` under a watchdog and writes a one-line
 `STATUS` (PASS, FAIL(n), PASS-NO-LAYERS, -LAYERS-UNSPLIT, CRASH, TIMEOUT, STALLED) and
 `run_summary.json` into the case. Use `build` instead of `build-of14` for the OpenFOAM 13
@@ -82,7 +93,8 @@ the GUI and the tools use the OpenFOAM 14 build when it exists, else the 13 one
 (`OMP_NUM_THREADS`, or the thread count given to `run_mesher.sh`); it does not run under MPI.
 
 The solver add-ons (compiled OpenFOAM libraries for rotating machinery, moving bodies and the
-density-based solver with upwind fluxes; the solver setup says when a case needs them):
+density-based solver with upwind fluxes, adaptive refinement, transition models, porous blocks that conduct heat; the solver
+setup says when a case needs them). Build them again after an update:
 
 ```bash
 OPENFOAM_VERSION=14 tools/solver/openfoam/build.sh   # into work/of_models/lib-of14
@@ -105,7 +117,7 @@ choose). Three ways to mesh a wall:
 
 | | Snapped (default) | Cut cells | Offset layers |
 |---|---|---|---|
-| How | grid points are moved onto the surface | cubes are sliced by the surface | cells are cut at the layer front and extruded back to the wall |
+| How | grid points are moved onto the surface | cubes are sliced by the surface | the cubes are sliced at the outer edge of the layers, and the layers are built from there back to the wall |
 | Use it for | pipes, ducts, bluff bodies, rotors: anything without knife-thin edges | geometry the snapped mesher cannot follow; compressible flow without layers | external flow where the first cell height matters (airfoils, plates) |
 
 Around them:
@@ -144,20 +156,26 @@ when its monitored values are steady. On top of that:
 * rotating frame (frozen rotor), with the energy term that OpenFOAM's rotating frame leaves out;
 * sliding mesh: a region that turns at a constant speed, rocks to and fro, or is turned by the
   flow;
-* conjugate heat transfer: a solid wall built face to face on the fluid's wall;
+* conjugate heat transfer: solids and fluids meshed part by part, touching each other, with contact resistance between them;
+  or a solid wall built face to face on the fluid's wall;
+* gases with heat and gravity, supersonic flow, mixtures of gases, flames, radiation;
+* several fluids with a free surface, compressible fluids, cavitation, gas and solid phases, boiling, particles and drops,
+  liquid films, stress in solids;
+* adaptive mesh refinement that follows a surface, a shock or a plume (OpenFOAM 14);
 * motion: a body with a prescribed motion (with meshes made anew along the way), or a rigid body
   moved by the flow with up to six degrees of freedom, springs and dampers;
-* **new and experimental in this release:** the **density-based solver add-on** `densityFluid`
-  (upwind face fluxes AUSM+-up, HLLC and Roe; implicit steps with an automatic Courant number),
-  and **two fluids with a free surface (VOF)** on OpenFOAM's incompressibleVoF. Both are checked
-  against the cases named in the guide, but they are new: expect changes.
+* **experimental:** the **density-based solver add-on** `densityFluid` (upwind face fluxes AUSM+-up, HLLC and Roe; implicit
+  steps with an automatic Courant number).
 
 **The assistant** (optional, in the GUI): a chat that works through the same tools as the GUI.
 With read access it explains cases, settings, geometry, solver setups and runs; with write access,
 and only after you agree in the conversation, it can make new cases, apply pre-processor
-operations, change and write solver setups and start or stop runs. It never overwrites a mesh.
-You bring the provider (Claude or OpenAI-compatible by API key, or the Claude Code / Codex
-command-line tools). Nothing about the assistant is saved, but its tools send facts about your
+operations, change and write solver setups and start or stop runs. With full access it carries out a whole
+plan you agreed to, for hours if need be: it writes and runs its own check scripts (locked in: no network, and they can
+write only into their own folder), looks at the pictures, reads the web, keeps notes and publishes to your GitHub, each time
+after your yes. It never overwrites a mesh and never changes Tessera itself.
+You bring the provider (Claude, Gemini, DeepSeek or any OpenAI-compatible endpoint by API key,
+or the Claude Code / Codex command-line tools). The conversation and the key are not saved (its notes, with full access, are), but its tools send facts about your
 case to the provider you choose: for controlled data use a provider cleared for it, or none.
 
 ## Validation
@@ -166,6 +184,9 @@ case to the provider you choose: for controlled data use a provider cleared for 
 
 | Case | What was checked |
 | --- | --- |
+| [Physics validation](https://github.com/Ultravis66/tessera-physics-validation) | 71 small flow and heat problems against experiments, published laws and exact solutions, on snapped and on cut cells (one 3D plume on snapped cells only). Most runs are inside their tolerance; the front page counts the ones that are not, and the page of each case says what is known about why. |
+| [Potsdam propeller VP1304](https://github.com/Ultravis66/tessera-Potsdam-Propeller-Validation) | Open-water thrust and torque at J = 1.2 against the towing tank, transition model k-kL-omega. Snapped: thrust 3.1% low, torque 1.2% high. Cut cells: thrust 5.5% low, torque 1.6% low. |
+| [CPU water block](https://github.com/Ultravis66/tessera-LGA1700-Water-Block-Validation) | Heat from a 250 W CPU through paste, copper and fins into water, against a 1D thermal model of the same block: mean CPU temperature within 0.6 °C at three operating points. |
 | [NASA Rotor 37 compressor](https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera/tree/main/tessera) | Choking flow 20.922 vs 20.93 kg/s. At 98% choke, total pressure ratio was 1.01% low and adiabatic efficiency 2.97 percentage points low. Five points settled on the design-speed line. |
 | [NACA 0012](https://github.com/Ultravis66/tessera-validation/tree/main/naca0012) | Section lift and drag against wind-tunnel data. The 8° rectangular case passed both quantities. The widely separated stall case remained unsettled. |
 | [Inviscid normal-shock nozzle](https://github.com/Ultravis66/tessera-validation/tree/main/nozzle_shock) | Mass flow, shock location and exit pressure against a quasi-one-dimensional reference. |
@@ -174,6 +195,9 @@ The [validation case library](https://github.com/Ultravis66/tessera-validation/t
 
 ## Documentation
 
+* [Repair and prevention inventory](docs/MESH_REPAIR_INVENTORY.md), [gap sizing](docs/GAP_PRESERVATION.md)
+  and [layer transitions](docs/LAYER_TRANSITIONS.md)
+* [Wall fidelity tests and remaining failures](docs/WALL_FIDELITY.md)
 * [Guide](docs/GUIDE.md): what the mesher does, how to choose, the solver setup, what has been
   validated and what not
 * [meshDict guide](docs/MESHDICT.md) and the [settings reference](docs/MESHDICT_REFERENCE.md)
@@ -188,16 +212,24 @@ The [validation case library](https://github.com/Ultravis66/tessera-validation/t
 
 From the guide, which has the measurements behind each.
 
-* **checkMesh is the gate, not proof of accuracy.** Regular `checkMesh` must pass; the extended
-  checks (`-allGeometry -allTopology`) are tracked but not gating. Layer coverage is reported by
-  wall area; point counts overstate it.
+* **Mesh acceptance and accuracy.** In a managed run, PASS requires regular
+  `checkMesh`, the configured hard limits, successful wall checks and zero
+  defective boundary edges or pinched boundary points on the **written** mesh.
+  Faces that fail the tetrahedron decomposition are counted and shown with
+  the PASS. The flow solvers do not use that decomposition; particle tracking
+  and sampling do. A mesh that did not pass can still be run: the
+  Run dialog says what is wrong with it first. See [the GUI guide](gui/README.md#mesh-acceptance). Inspect layer
+  coverage by wall area and verify convergence for your flow. The
+  [surface and layer repair study](docs/REGIONAL_REPAIR.md) covers both mesh paths,
+  62 regression cases and the VP1304 propeller.
 * **Requested and achieved layer heights can differ.** On a 3D mesh with at least two
   layers, Legacy Enhanced and Constraint Planner accept a total wall-normal height in
   metres. Cell size, curvature and available clearance limit the achieved stack.
   Inspect coverage and achieved height separately on each wall. See the
   [layer-height measurements](docs/BOUNDARY_LAYER_HEIGHT_STUDY.md).
-* **Snapped layers fail at a sharp trailing edge with many layers** (NACA 0012 at 8 degrees: three
-  layers mesh cleanly, eight leave inverted cells). Cut cells and offset layers mesh it.
+* **The original Legacy layers fail at a sharp trailing edge with many layers** (NACA 0012 at 8
+  degrees: three layers mesh cleanly, eight leave inverted cells). The three other methods mesh
+  it on a snapped mesh, tried with up to 20 layers.
 * **Cut cells** give 1.7 to 2.3 times the cells of the snapped mesh and irregular cells at the
   wall; their default layers are a quarter to a half of the wall cell thick.
 * **Offset layers** need cells no larger than about the layers' whole thickness on the body (the
@@ -213,18 +245,13 @@ From the guide, which has the measurements behind each.
   at a sonic point in an expansion (rarefaction) that HLLC and Roe do not. Steady runs below about
   Mach 0.3 with explicit steps converge slowly or not at all: use the implicit stepping or the
   pressure-based (compressible) flow type.
-* **VOF (experimental)**: transient only, two fluids of constant density. Not in this version:
-  compressible fluids, phase change and cavitation, more than two fluids, a rotating frame,
-  sliding or moving meshes or bodies moved by the flow together with two fluids, wave making,
-  heat, steady or pseudo-time runs, mass-flow and total-pressure inlets. With a turbulence model
-  the damping of turbulence at the free surface is not written.
-* **Conjugate heat transfer** covers a solid that is a wall of given thickness over part of the
-  fluid's boundary; a solid body of another shape is not made this way yet.
-* **Moving meshes:** OpenFOAM 13 and 14 have no overset (chimera) meshes, and this project does
-  not add them. A stretched mesh gives out at about 55 degrees of turning unless it is made anew
-  along the way. Bodies moved by the flow are transient and incompressible; the flow carries no
-  weight and gives no buoyancy.
-* **Validation limits.** The marine propeller missed the combined thrust and torque criteria. The Rotor 37 design-speed comparison covers choke and the near-choke operating region. Stall margin remains open. [Recorded results](https://github.com/Ultravis66/tessera-validation).
+* **Free surfaces and surface tension:** where surface tension decides the answer (a drop at rest, water in a narrow tube)
+  OpenFOAM's curvature is off by 8 to 15 % and finer cells do not cure it; see the
+  [physics validation](https://github.com/Ultravis66/tessera-physics-validation).
+* **Moving meshes:** there are no overset (chimera) meshes yet, neither in OpenFOAM 13 and 14 nor here. A stretched mesh gives out at about 55 degrees of turning unless it is made anew
+  along the way. Bodies moved by the flow need a run in time; one that floats on a
+  free surface is checked in the [physics validation](https://github.com/Ultravis66/tessera-physics-validation).
+* **Validation limits.** The Potsdam propeller was run at one operating point. An earlier marine propeller missed the combined thrust and torque criteria. The Rotor 37 design-speed comparison covers choke and the near-choke operating region. Stall margin remains open. [Recorded results](https://github.com/Ultravis66/tessera-validation).
 
 ## Origins and credits
 
@@ -238,7 +265,7 @@ From the guide, which has the measurements behind each.
   the constraint-planner and offset-layer methods; cut cells; gap fill; flat-boundary recovery;
   the 2D mesher in the GUI; mesh export; the GUI with pre-processor, solver setup and results; the
   solver add-ons (rotating-frame energy term, density-based solver, corrected rigid-body movers);
-  sliding meshes, conjugate heat transfer, motion, meshing part by part, VOF; the assistant; a
+  sliding meshes, conjugate heat transfer, motion, meshing part by part, several phases, adaptive refinement; the assistant; a
   regression suite with golden mesh hashes, an edge-case suite and validation cases. The
   [CHANGELOG](CHANGELOG.md) has the details.
 * Some solver add-ons in `tools/solver/openfoam` are modified copies of OpenFOAM modules and keep
@@ -258,7 +285,7 @@ repository" button (from [CITATION.cff](CITATION.cff)) gives the entry in other 
   author  = {Stolk, Mitchell},
   title   = {Tessera: a cartesian mesher, {GUI} and solver setup tools for {OpenFOAM}},
   year    = {2026},
-  version = {2.1.0},
+  version = {3.0.0},
   url     = {https://github.com/Ultravis66/tessera}
 }
 

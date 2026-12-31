@@ -10,6 +10,7 @@
 #include "polyMeshGen.H"
 #include "triSurf.H"
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 
@@ -50,7 +51,7 @@ void sourceSymmetryPlanes::fit(const triSurf& surf, const wordList& destinations
     }
 }
 
-bool sourceSymmetryPlanes::apply(polyMeshGen& mesh) const
+bool sourceSymmetryPlanes::apply(polyMeshGen& mesh, const bool exact) const
 {
     const auto& boundaries = mesh.boundaries();
     // Each shared vertex has to satisfy all incident planes. Orthogonalise
@@ -60,9 +61,8 @@ bool sourceSymmetryPlanes::apply(polyMeshGen& mesh) const
     {
         const auto& patch = boundaries[b];
         if( patch.patchType() != "symmetryPlane" || !patch.patchSize() ) continue;
-        auto it = planes_.find(patch.patchName());
-        if( it == planes_.end() || !it->second.largest ||
-            it->second.residual > 1e-6*it->second.span )
+        const auto it = planes_.find(patch.patchName());
+        if( !single(patch.patchName()) )
             throw std::runtime_error("No single input plane for symmetryPlane " + std::string(patch.patchName()));
         const sourcePlane& plane = it->second;
         for( label f = patch.patchStart(); f < patch.patchStart()+patch.patchSize(); ++f )
@@ -73,7 +73,9 @@ bool sourceSymmetryPlanes::apply(polyMeshGen& mesh) const
             }
     }
     auto& points = mesh.points();
-    label moved = 0;
+    label moved = 0, nudged = 0, nApart = 0;
+    point apart = vector::zero;
+    std::vector<const sourcePlane*> between;
     scalar maxMove = 0;
     for( const auto& entry : incident )
     {
@@ -94,22 +96,54 @@ bool sourceSymmetryPlanes::apply(polyMeshGen& mesh) const
             candidate -= direction*(((candidate-p->origin) & p->normal)/length);
             basis[rank++] = direction;
         }
+        bool meets = true;
         for( const auto p : entry.second )
-            if( mag((candidate-p->origin) & p->normal) > max(roundoff, 2*p->residual) )
-                throw std::runtime_error("Inconsistent intersecting symmetry planes");
+            if( mag((candidate-p->origin) & p->normal) > max(roundoff, 2*p->residual) ) meets = false;
+        if( !meets )
+        {
+            if( !nApart++ ) { apart = points[v]; between = entry.second; }
+            continue;
+        }
         const scalar distance = mag(candidate-points[v]);
-        if( distance <= roundoff ) continue;
+        if( distance == 0 || (distance <= roundoff && !exact) ) continue;
+        // Before writing (exact), a point off its plane by less than the
+        // round-off bound is put onto it as well, but not counted as moved
+        // (callers keep a mesh that only needed these). Left 1e-11 off, it
+        // tilted a tiny trailing-edge face of a turned NACA 0012 slab in a
+        // 500-chord disk by 4e-7, and OpenFOAM refuses a symmetryPlane whose
+        // face normals differ by more than 3e-8. Only before writing: done
+        // in every pass, it changed the repairs after it (max
+        // non-orthogonality 81 -> 88 degrees on that slab).
         points[v] = candidate;
+        if( distance <= roundoff )
+        {
+            ++nudged;
+            continue;
+        }
         ++moved;
         maxMove = max(maxMove, distance);
     }
-    if( moved )
+    if( nApart )
     {
+        // (two sides of a slab, parallel: the mesh is less than a cell wide there, and a face of one side runs to the
+        // other)
+        std::ostringstream os;
+        os << nApart << (nApart == 1 ? " mesh point lies" : " mesh points lie") << " on symmetry planes that do not meet there (";
+        for( size_t i = 0; i < between.size(); ++i )
+            for( const auto& p : planes_ )
+                if( &p.second == between[i] ) os << (i ? ", " : "") << std::string(p.first);
+        os << "), the first at (" << apart.x() << ' ' << apart.y() << ' ' << apart.z() << "): the mesh does not keep the"
+           << " planes apart. Use cells of a third of the distance between them or less there, or cut cells, or a wider slab";
+        throw std::runtime_error(os.str());
+    }
+    if( moved || nudged )
         mesh.clearAddressingData();
+    if( moved )
         Info<< "Symmetry planes: restored " << moved << " points to the input planes; maximum movement "
             << maxMove << endl;
-    }
-    return moved != 0;
+    if( nudged )
+        Info<< "Symmetry planes: put " << nudged << " points within round-off of an input plane exactly onto it" << endl;
+    return moved != 0 || nudged != 0;
 }
 
 }

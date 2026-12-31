@@ -1,0 +1,172 @@
+solid farfield
+ facet normal 0 0 0
+  outer loop
+   vertex -0.6 -0.6 -0.5
+   vertex -0.6 0.6 -0.5
+   vertex 0.6 0.6 -0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -0.6 -0.6 -0.5
+   vertex 0.6 0.6 -0.5
+   vertex 0.6 -0.6 -0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -0.6 -0.6 0.5
+   vertex 0.6 -0.6 0.5
+   vertex 0.6 0.6 0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -0.6 -0.6 0.5
+   vertex 0.6 0.6 0.5
+   vertex -0.6 0.6 0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -0.6 -0.6 -0.5
+   vertex 0.6 -0.6 -0.5
+   vertex 0.6 -0.6 0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -0.6 -0.6 -0.5
+   vertex 0.6 -0.6 0.5
+   vertex -0.6 -0.6 0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -0.6 0.6 -0.5
+   vertex -0.6 0.6 0.5
+   vertex 0.6 0.6 0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -0.6 0.6 -0.5
+   vertex 0.6 0.6 0.5
+   vertex 0.6 0.6 -0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -0.6 -0.6 -0.5
+   vertex -0.6 -0.6 0.5
+   vertex -0.6 0.6 0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -0.6 -0.6 -0.5
+   vertex -0.6 0.6 0.5
+   vertex -0.6 0.6 -0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.6 -0.6 -0.5
+   vertex 0.6 0.6 -0.5
+   vertex 0.6 0.6 0.5
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.6 -0.6 -0.5
+   vertex 0.6 0.6 0.5
+   vertex 0.6 -0.6 0.5
+  endloop
+ endfacet
+endsolid farfield
+solid probe
+ facet normal 0 0 0
+  outer loop
+   vertex 0.010771169 -0.0228736574 0.0291233753
+   vertex 0.010771169 -0.0188834012 0.0294024012
+   vertex 0.0147413536 -0.0188493965 0.0289161113
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.010771169 -0.0228736574 0.0291233753
+   vertex 0.0147413536 -0.0188493965 0.0289161113
+   vertex 0.0147413536 -0.0228396527 0.0286370854
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.0112586464 -0.0231506035 0.0330838887
+   vertex 0.015228831 -0.0231165988 0.0325975988
+   vertex 0.015228831 -0.0191263426 0.0328766247
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.0112586464 -0.0231506035 0.0330838887
+   vertex 0.015228831 -0.0191263426 0.0328766247
+   vertex 0.0112586464 -0.0191603473 0.0333629146
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.010771169 -0.0228736574 0.0291233753
+   vertex 0.0147413536 -0.0228396527 0.0286370854
+   vertex 0.015228831 -0.0231165988 0.0325975988
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.010771169 -0.0228736574 0.0291233753
+   vertex 0.015228831 -0.0231165988 0.0325975988
+   vertex 0.0112586464 -0.0231506035 0.0330838887
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.010771169 -0.0188834012 0.0294024012
+   vertex 0.0112586464 -0.0191603473 0.0333629146
+   vertex 0.015228831 -0.0191263426 0.0328766247
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.010771169 -0.0188834012 0.0294024012
+   vertex 0.015228831 -0.0191263426 0.0328766247
+   vertex 0.0147413536 -0.0188493965 0.0289161113
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.010771169 -0.0228736574 0.0291233753
+   vertex 0.0112586464 -0.0231506035 0.0330838887
+   vertex 0.0112586464 -0.0191603473 0.0333629146
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.010771169 -0.0228736574 0.0291233753
+   vertex 0.0112586464 -0.0191603473 0.0333629146
+   vertex 0.010771169 -0.0188834012 0.0294024012
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.0147413536 -0.0228396527 0.0286370854
+   vertex 0.0147413536 -0.0188493965 0.0289161113
+   vertex 0.015228831 -0.0191263426 0.0328766247
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0.0147413536 -0.0228396527 0.0286370854
+   vertex 0.015228831 -0.0191263426 0.0328766247
+   vertex 0.015228831 -0.0231165988 0.0325975988
+  endloop
+ endfacet
+endsolid probe

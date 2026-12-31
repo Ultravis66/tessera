@@ -27,6 +27,7 @@ Description
 
 #include "demandDrivenData.H"
 #include "meshOptimizer.H"
+#include "wallPoints.H"
 #include "meshSurfaceEngine.H"
 #include "meshSurfacePartitioner.H"
 #include "polyMeshGenAddressing.H"
@@ -177,11 +178,7 @@ meshOptimizer::meshOptimizer(polyMeshGen& mesh)
     enforceConstraints_(false),
     untangleStagnationLimit_(0),
     badPointsSubsetName_(),
-    surfaceOctreePtr_(NULL),
-    bndPointPatchesPtr_(NULL),
-    globalToBoundaryPointPtr_(NULL),
-    featureCornerPointsPtr_(NULL),
-    featureCurveTangentsPtr_(NULL)
+    nBadFacesLeft_(0)
 {
     calculatePointLocations();
 
@@ -204,20 +201,9 @@ void meshOptimizer::enforceConstraints(const word subsetName)
     badPointsSubsetName_ = subsetName;
 }
 
-void meshOptimizer::setSurfaceConstraint
-(
-    const meshOctree* octreePtr,
-    const VRWGraph* bndPointPatchesPtr,
-    const labelLongList* globalToBoundaryPointPtr,
-    const labelHashSet* featureCornerPointsPtr,
-    const vectorField* featureCurveTangentsPtr
-)
+void meshOptimizer::keepOnSurface(const meshOctree& octree)
 {
-    surfaceOctreePtr_ = octreePtr;
-    bndPointPatchesPtr_ = bndPointPatchesPtr;
-    globalToBoundaryPointPtr_ = globalToBoundaryPointPtr;
-    featureCornerPointsPtr_ = featureCornerPointsPtr;
-    featureCurveTangentsPtr_ = featureCurveTangentsPtr;
+    wall_ = std::make_shared<const wallPoints>(mesh_, octree);
 }
 
 void meshOptimizer::lockCellsInSubset(const word& subsetName)

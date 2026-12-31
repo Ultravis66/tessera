@@ -40,7 +40,12 @@ SourceFiles
 #include "polyMeshGen.H"
 #include "boolList.H"
 #include "VRWGraph.H"
+#include "VRWGraphSMPModifier.H"
 #include "demandDrivenData.H"
+
+# ifdef USE_OMP
+#include <omp.h>
+# endif
 
 namespace Foam
 {
@@ -68,6 +73,17 @@ class polyMeshGenModifier
             pointFacesPtr_ = new VRWGraph();
             VRWGraph& pointFaces = *pointFacesPtr_;
 
+            // (on the threads, as polyMeshGenAddressing makes it: the same
+            // rows, each in rising order of the faces; it was most of the
+            // time of addCells on a large mesh)
+            # ifdef USE_OMP
+            if( !omp_in_parallel() )
+            {
+                VRWGraphSMPModifier(pointFaces).reverseAddressing(faces);
+                pointFaces.setSize(mesh_.points().size());
+                return;
+            }
+            # endif
             pointFaces.reverseAddressing(mesh_.points().size(), faces);
         };
 

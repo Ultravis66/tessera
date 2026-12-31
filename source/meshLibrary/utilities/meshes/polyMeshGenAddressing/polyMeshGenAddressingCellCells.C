@@ -62,19 +62,16 @@ void polyMeshGenAddressing::calcCellCells() const
         labelList nNei(cells.size());
 
         # ifdef USE_OMP
-        const label nThreads = omp_get_max_threads();
+        // Match the cell blocks in the renumbering step. Rebuilding
+        // connectivity for small repairs otherwise wakes the entire team.
+        const label blocks = 1 + (cells.size()-1)/4096;
+        const label nThreads = Foam::min(label(omp_get_max_threads()),blocks);
         # endif
 
         # ifdef USE_OMP
         # pragma omp parallel num_threads(nThreads)
         # endif
         {
-            # ifdef USE_OMP
-            # pragma omp for schedule(static)
-            # endif
-            forAll(nNei, i)
-                nNei[i] = 0;
-
             # ifdef USE_OMP
             # pragma omp for schedule(static)
             # endif
@@ -98,11 +95,12 @@ void polyMeshGenAddressing::calcCellCells() const
             }
 
             # ifdef USE_OMP
-            # pragma omp barrier
-
             # pragma omp master
             # endif
-            VRWGraphSMPModifier(cellCellAddr).setSizeAndRowSize(nNei);
+            {
+                if( cells.size()<=4096 ) cellCellAddr.setSizeAndRowSize(nNei);
+                else VRWGraphSMPModifier(cellCellAddr).setSizeAndRowSize(nNei);
+            }
 
             # ifdef USE_OMP
             # pragma omp barrier

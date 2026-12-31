@@ -46,6 +46,38 @@ for pre,extra in (('inc',[]),('comp',comp)):
     V[pre+'_robust']=extra+[('numerics.accuracy','robust')]
     V[pre+'_accurate']=extra+[('numerics.accuracy','accurate')]
     V[pre+'_trans_backward_adj']=extra+tr+[('numerics.timeScheme','backward'),('run.adjustTimeStep',True),('numerics.outerCorrectors',2)]
+# laminar-turbulent transition: OpenFOAM's models, and those of libtransitionModels.so where the frame turns or the
+# incoming turbulence is held (the default)
+wr=[('boundaries.%s.wallTreatment'%w,t) for w,t in (('orificeRegion','resolved'),('fixedWalls','blended'))]
+mrf=[('physics.rotation',True),('physics.rotationRpm',60.0),('boundaries.orificeRegion.motion','frame')]
+ps1=[('boundaries.inlet.role','farField'),('boundaries.outlet.role','farField'),('boundaries.inlet.velocity',[3,0,0]),('boundaries.outlet.velocity',[3,0,0])]
+for t,short in (('kOmegaSSTLM','lm'),('kkLOmega','kkl')):
+    tm=[('physics.turbulence',t)]+wr
+    V['inc_steady_'+t]=tm; V['inc_trans_'+t]=tr+tm
+    V['inc_free_'+t]=tm+[('physics.holdTurbulence',False)]
+    V['inc_mrf_'+t]=tm+mrf; V['inc_mrf_free_'+t]=tm+mrf+[('physics.holdTurbulence',False)]
+    V['inc_farfield_'+t]=tm+ps1; V['inc_functions_'+t]=[('physics.turbulence',t)]
+    V['inc_massflow_'+t]=tm+[('boundaries.inlet.role','massFlowInlet'),('boundaries.inlet.massFlow',5.0)]
+    V['inc_inlet_viscosity_ratio_'+t]=tm+[('boundaries.inlet.turbulenceGiven','viscosityRatio'),('boundaries.inlet.viscosityRatio',10.0)]
+V['comp_steady_kOmegaSSTLM']=comp+[('physics.turbulence','kOmegaSSTLM')]+wr
+V['comp_trans_kOmegaSSTLM']=comp+tr+[('physics.turbulence','kOmegaSSTLM')]+wr
+V['comp_mrf_kOmegaSSTLM']=comp+[('physics.turbulence','kOmegaSSTLM')]+wr+mrf
+V['inc_simplec']=[('physics.turbulence','kOmegaSST')]+[('numerics.steadyCoupling','SIMPLEC'),('numerics.relaxU',0.9),('numerics.relaxTurbulence',0.9)]
+V['inc_simplec_mrf']=[('physics.rotation',True),('physics.rotationRpm',60.0),('boundaries.orificeRegion.motion','frame')]+[('numerics.steadyCoupling','SIMPLEC'),('numerics.relaxU',0.9),('numerics.relaxTurbulence',0.9)]
+V['inc_venkatakrishnan']=[('physics.turbulence','kOmegaSST'),('numerics.limiterType','venkatakrishnan')]
+V['inc_venkatakrishnan_lsq']=[('physics.turbulence','kOmegaSST'),('numerics.limiterType','venkatakrishnan'),('numerics.gradient','leastSquares')]
+V['inc_nonorth_uncorrected']=[('physics.turbulence','kOmegaSST'),('numerics.nonOrthCorrection','uncorrected')]
+V['inc_nonorth_limited033']=[('physics.turbulence','kOmegaSST'),('numerics.nonOrthCorrection','limited033')]
+V['comp_trans_nonorth_corrected']=comp+tr+[('numerics.nonOrthCorrection','corrected')]
+# the gentle start (numerics.gentleStart): low relaxation for the whole run; with a rotating frame the speed ramped
+# up over rotationRamp iterations (a table of omega in MRFProperties; incompressible only)
+gs=[('numerics.gentleStart','on')]
+V['inc_gentle_kOmegaSST']=[('physics.turbulence','kOmegaSST')]+gs
+V['inc_mrf_gentle_ramp']=[('physics.turbulence','kOmegaSST'),('physics.rotation',True),('physics.rotationRpm',60.0),('boundaries.orificeRegion.motion','frame')]+gs+[('numerics.rotationRamp',10)]
+V['comp_gentle_kOmegaSST']=comp+[('physics.turbulence','kOmegaSST')]+gs+[('numerics.gentleRelaxTurbulence',0.3)]
+V['comp_mrf_gentle']=comp+[('physics.rotation',True),('physics.rotationRpm',60.0),('boundaries.orificeRegion.motion','frame')]+gs
+V['inc_inlet_viscosity_ratio']=[('physics.turbulence','kOmegaSST'),('boundaries.inlet.turbulenceGiven','viscosityRatio'),('boundaries.inlet.viscosityRatio',10.0)]
+V['inc_trans_inlet_viscosity_ratio_kEpsilon']=tr+[('physics.turbulence','kEpsilon'),('boundaries.inlet.turbulenceGiven','viscosityRatio'),('boundaries.inlet.viscosityRatio',10.0),('numerics.limiterType','venkatakrishnan')]
 V['comp_sutherland_transonic_hotwall']=comp+[('physics.viscosityLaw','sutherland'),('physics.transonic',True),('boundaries.orificeRegion.thermal','temperature'),('boundaries.orificeRegion.T',350.0)]
 V['inc_water']=[('physics.fluid','water')]
 sup=[('physics.flow','supersonic'),('boundaries.inlet.role','supersonicInlet'),('boundaries.inlet.velocity',[0,0,500.0]),

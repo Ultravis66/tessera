@@ -46,12 +46,10 @@ Description
     counts the cells across the finished mesh (run summary, face set
     gapCellsOffTarget).
 
-    layersInGap false (default): no graded boundary layers in the gap: each
-    wall keeps one unsplit layer cell there and the octree supplies the rest,
-    at the level whose cells come closest to cellsAcrossGap - 2 (octree cells
-    halve, so the total lands near cellsAcrossGap rather than exactly on it).
-    layersInGap true: the first patch keeps one boundary-layer sheet in the
-    gap, split so that sheet + octree cells = cellsAcrossGap exactly.
+    Snapped extraction usually discards cells touched by the two walls.
+    The sizing target includes those rows and credits one sheet per wall
+    requesting layers. With layersInGap, the first sheet may split to fill
+    the remaining count. Grid sizes are discrete, so check the final count.
 
     This class holds the settings and the surface measurement.
 
@@ -65,6 +63,7 @@ SourceFiles
 
 #include "dictionary.H"
 #include "scalarField.H"
+#include "boolList.H"
 #include "labelList.H"
 #include "wordList.H"
 
@@ -95,9 +94,26 @@ public:
     //- about half, at least 2, and at most cells - 1
     static label coreCells(const label cells);
 
-    //- additional octree levels (beyond maxCellSize) for a triangle whose
-    //- local gap is gap
-    static label refinementLevels(const entry& e, const scalar gap, const scalar maxCellSize);
+    //- Grid rows before snapped extraction removes intersected wall cells.
+    static label snappedGridCells(const dictionary& meshDict, const entry& e);
+
+    //- Points where an unsplit sheet meets a side without layers.
+    //- Empty when allowing splits does not change the required grid size.
+    static boolList splitRim
+    (
+        const dictionary& meshDict, const entry& e, const triSurf& surf,
+        const label gridCells, label& rimCells
+    );
+
+    //- additional snapped octree levels (beyond maxCellSize) for a
+    //- triangle whose local gap is gap
+    static label refinementLevels
+    (
+        const entry& e,
+        const scalar gap,
+        const scalar maxCellSize,
+        const label gridCells
+    );
 
 
     //- additional octree levels for a triangle whose local gap is gap, when
@@ -112,9 +128,9 @@ public:
     );
 
     //- local gap of every surface triangle of patch 'a' to patch 'b' and of
-    //- 'b' to 'a' (distance from the triangle centre to the nearest triangle
-    //- of the other patch); GREAT for triangles farther than searchRadius
-    //- or on neither patch
+    //- 'b' to 'a': distance from the triangle centre to the closest
+    //- eligible facing triangle inside searchRadius, or GREAT. Excludes
+    //- tangent and touching pairs, even when a and b name the same patch.
     static scalarField triangleGaps
     (
         const triSurf& surf,
@@ -128,11 +144,13 @@ public:
     //- other way and lies across from it (within 45 degrees of its normal,
     //- on either side), looked for within radius[triangle]. GREAT where
     //- there is none, and for triangles with radius <= 0 (they are not
-    //- looked for from, nor found).
+    //- looked for from, nor found). side: 1 where it lies on the side the
+    //- triangle's normal points to, -1 on the other, 0 where there is none.
     static scalarField triangleThickness
     (
         const triSurf& surf,
-        const scalarField& radius
+        const scalarField& radius,
+        std::vector<signed char>* side = nullptr
     );
 
     //- the triangle gaps of an entry and the gap below which it is filled
@@ -148,7 +166,9 @@ public:
 
     //- cells crossed by a ray from the centre of every face of patch 'from'
     //- along its inward normal, until it leaves the mesh through patch 'to'
-    //- within maxLength; -1 where it does not (lengths: distance travelled)
+    //- within maxLength, excluding shared vertices and transverse exits.
+    //- Returns -1 on a miss, and an empty list for absent or identical
+    //- patches. Optional lengths give the distance travelled.
     static labelList cellsAcross
     (
         const polyMeshGen& mesh,

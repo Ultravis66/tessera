@@ -31,7 +31,9 @@ Description
 #include "VRWGraphList.H"
 #include "polyMeshGenAddressing.H"
 #include "helperFunctions.H"
+#include "parallelLists.H"
 #include "meshOctree.H"
+#include "wallPoints.H"
 
 #include <map>
 
@@ -47,6 +49,43 @@ namespace Foam
 {
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+namespace
+{
+
+//- number the cells round those with this number with the next
+void addCellsRound
+(
+    List<direction>& useCell,
+    const direction layerI,
+    const cellListPMG& cells,
+    const faceListPMG& faces,
+    const VRWGraph& pointCells
+)
+{
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(useCell.size())) schedule(dynamic, 1000)
+    # endif
+    forAll(useCell, cI)
+    {
+        if( __atomic_load_n(&useCell[cI], __ATOMIC_RELAXED) != layerI )
+            continue;
+        const cell& c = cells[cI];
+        forAll(c, fI)
+        {
+            const face& f = faces[c[fI]];
+            forAll(f, pI)
+                forAllRow(pointCells, f[pI], pcI)
+                {
+                    direction& use = useCell[pointCells(f[pI], pcI)];
+                    if( !__atomic_load_n(&use, __ATOMIC_RELAXED) )
+                        __atomic_store_n(&use, direction(layerI + 1), __ATOMIC_RELAXED);
+                }
+        }
+    }
+}
+
+}
 
 partTetMesh::partTetMesh(polyMeshGen& mesh, const labelLongList& lockedPoints)
 :
@@ -64,11 +103,7 @@ partTetMesh::partTetMesh(polyMeshGen& mesh, const labelLongList& lockedPoints)
     neiProcsPtr_(NULL),
     pAtParallelBoundariesPtr_(NULL),
     pAtBufferLayersPtr_(NULL),
-    surfaceOctreePtr_(NULL),
-    bndPointPatchesPtr_(NULL),
-    globalToBoundaryPointPtr_(NULL),
-    featureCornerPointsPtr_(NULL),
-    featureCurveTangentsPtr_(NULL)
+    wallPtr_(nullptr)
 {
     List<direction> useCell(mesh.cells().size(), direction(1));
 
@@ -100,11 +135,7 @@ partTetMesh::partTetMesh
     neiProcsPtr_(NULL),
     pAtParallelBoundariesPtr_(NULL),
     pAtBufferLayersPtr_(NULL),
-    surfaceOctreePtr_(NULL),
-    bndPointPatchesPtr_(NULL),
-    globalToBoundaryPointPtr_(NULL),
-    featureCornerPointsPtr_(NULL),
-    featureCurveTangentsPtr_(NULL)
+    wallPtr_(nullptr)
 {
     const faceListPMG& faces = mesh.faces();
     const cellListPMG& cells = mesh.cells();
@@ -129,26 +160,7 @@ partTetMesh::partTetMesh
     //- add additional layer of cells
     for(direction layerI=1;layerI<(nLayers+1);++layerI)
     {
-        forAll(useCell, cI)
-            if( useCell[cI] == layerI )
-            {
-                const cell& c = cells[cI];
-
-                forAll(c, fI)
-                {
-                    const face& f = faces[c[fI]];
-
-                    forAll(f, pI)
-                    {
-                        forAllRow(pointCells, f[pI], pcI)
-                        {
-                            const label cLabel = pointCells(f[pI], pcI);
-                            if( !useCell[cLabel] )
-                                useCell[cLabel] = layerI + 1;
-                        }
-                    }
-                }
-            }
+        addCellsRound(useCell, layerI, cells, faces, pointCells);
 
         if( Pstream::parRun() )
         {
@@ -234,11 +246,7 @@ partTetMesh::partTetMesh
     neiProcsPtr_(NULL),
     pAtParallelBoundariesPtr_(NULL),
     pAtBufferLayersPtr_(NULL),
-    surfaceOctreePtr_(NULL),
-    bndPointPatchesPtr_(NULL),
-    globalToBoundaryPointPtr_(NULL),
-    featureCornerPointsPtr_(NULL),
-    featureCurveTangentsPtr_(NULL)
+    wallPtr_(nullptr)
 {
     const faceListPMG& faces = mesh.faces();
     const cellListPMG& cells = mesh.cells();
@@ -247,41 +255,24 @@ partTetMesh::partTetMesh
     List<direction> useCell(cells.size(), direction(0));
 
     //- select cells containing at least one vertex of the bad faces
-    forAll(faces, faceI)
-        if( badFaces.found(faceI) )
-        {
-            const face& f = faces[faceI];
-
-            forAll(f, pI)
-            {
-                forAllRow(pointCells, f[pI], pcI)
-                    useCell[pointCells(f[pI], pcI)] = 1;
-            }
-        }
+    const labelList bad(badFaces.toc());
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(bad.size())) schedule(static)
+    # endif
+    forAll(bad, i)
+    {
+        if( bad[i] < 0 || bad[i] >= faces.size() )
+            continue;
+        const face& f = faces[bad[i]];
+        forAll(f, pI)
+            forAllRow(pointCells, f[pI], pcI)
+                __atomic_store_n(&useCell[pointCells(f[pI], pcI)], direction(1), __ATOMIC_RELAXED);
+    }
 
     //- add additional layer of cells
     for(direction layerI=1;layerI<(additionalLayers+1);++layerI)
     {
-        forAll(useCell, cI)
-            if( useCell[cI] == layerI )
-            {
-                const cell& c = cells[cI];
-
-                forAll(c, fI)
-                {
-                    const face& f = faces[c[fI]];
-
-                    forAll(f, pI)
-                    {
-                        forAllRow(pointCells, f[pI], pcI)
-                        {
-                            const label cLabel = pointCells(f[pI], pcI);
-                            if( !useCell[cLabel] )
-                                useCell[cLabel] = layerI + 1;
-                        }
-                    }
-                }
-            }
+        addCellsRound(useCell, layerI, cells, faces, pointCells);
 
         if( Pstream::parRun() )
         {
@@ -355,22 +346,6 @@ partTetMesh::~partTetMesh()
     deleteDemandDrivenData(neiProcsPtr_);
     deleteDemandDrivenData(pAtParallelBoundariesPtr_);
     deleteDemandDrivenData(pAtBufferLayersPtr_);
-}
-
-void partTetMesh::setSurfaceConstraint
-(
-    const meshOctree* octreePtr,
-    const VRWGraph* bndPointPatchesPtr,
-    const labelLongList* globalToBoundaryPointPtr,
-    const labelHashSet* featureCornerPointsPtr,
-    const vectorField* featureCurveTangentsPtr
-)
-{
-    surfaceOctreePtr_ = octreePtr;
-    bndPointPatchesPtr_ = bndPointPatchesPtr;
-    globalToBoundaryPointPtr_ = globalToBoundaryPointPtr;
-    featureCornerPointsPtr_ = featureCornerPointsPtr;
-    featureCurveTangentsPtr_ = featureCurveTangentsPtr;
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -487,106 +462,89 @@ void partTetMesh::updateVertex(const label pointI, const point& newP)
 
 void partTetMesh::updateVerticesSMP(const List<LongList<labelledPoint> >& np)
 {
-    List<direction> updateType(points_.size(), direction(0));
+    //- the positions, and the points in one list (each is in one list only)
+    std::vector<label> start(np.size() + 1, 0);
+    forAll(np, threadI)
+        start[threadI + 1] = start[threadI] + np[threadI].size();
+    std::vector<label> moved(start[np.size()]);
 
     # ifdef USE_OMP
-    # pragma omp parallel num_threads(np.size())
+    # pragma omp parallel for schedule(dynamic, 1) if( moved.size() > 2000 )
     # endif
+    forAll(np, threadI)
     {
-        # ifdef USE_OMP
-        const LongList<labelledPoint>& newPoints = np[omp_get_thread_num()];
-        # else
-        const LongList<labelledPoint>& newPoints = np[0];
-        # endif
-
-        // Point writes: each pointI is unique per thread list -- safe
+        const LongList<labelledPoint>& newPoints = np[threadI];
         forAll(newPoints, i)
+        {
             points_[newPoints[i].pointLabel()] = newPoints[i].coordinates();
-
-        // Serial: updateType |= races on shared tet centre nodes.
-        // One thread scans all thread lists to build updateType safely.
-        # ifdef USE_OMP
-        # pragma omp barrier
-        # pragma omp single
-        # endif
-        {
-            forAll(np, threadI)
-            {
-                const LongList<labelledPoint>& tpts = np[threadI];
-                forAll(tpts, i)
-                {
-                    const label pointI = tpts[i].pointLabel();
-                    forAllRow(pointTets_, pointI, ptI)
-                    {
-                        const partTet& pt = tets_[pointTets_(pointI, ptI)];
-                        if( smoothVertex_[pt[3]] & CELLCENTRE )
-                            updateType[pt[3]] |= CELLCENTRE;
-                        if( smoothVertex_[pt[2]] & FACECENTRE )
-                            updateType[pt[2]] |= FACECENTRE;
-                    }
-                }
-            }
-        }
-
-        # ifdef USE_OMP
-        # pragma omp barrier
-
-        # pragma omp flush(updateType)
-        # endif
-
-        //- update coordinates of FACECENTRE vertices first, then of the
-        //- CELLCENTRE vertices, whose position depends on the face centres
-        //- (as in updateVertex). One loop for both let cell centres read
-        //- face centres that other threads were still moving.
-        # ifdef USE_OMP
-        # pragma omp for schedule(dynamic, 20)
-        # endif
-        forAll(updateType, pI)
-        {
-            if( !(updateType[pI] & FACECENTRE) || (updateType[pI] & CELLCENTRE) )
-                continue;
-
-            point centre(vector::zero);
-            scalar faceArea(0.0);
-            forAllRow(pointTets_, pI, ptI)
-            {
-                const partTet& tet = tets_[pointTets_(pI, ptI)];
-                point c(vector::zero);
-                for(label i=0;i<3;++i)
-                    c += points_[tet[i]];
-                c /= 3;
-                const scalar area = Foam::mag(tet.Sd(points_)) + VSMALL;
-
-                centre += c * area;
-                faceArea += area;
-            }
-
-            points_[pI] = centre / faceArea;
-        }
-
-        # ifdef USE_OMP
-        # pragma omp for schedule(dynamic, 20)
-        # endif
-        forAll(updateType, pI)
-        {
-            if( !(updateType[pI] & CELLCENTRE) )
-                continue;
-
-            point centre(vector::zero);
-            scalar cellVol(0.0);
-            forAllRow(pointTets_, pI, ptI)
-            {
-                const partTet& tet = tets_[pointTets_(pI, ptI)];
-                const point c = tet.centroid(points_);
-                const scalar vol = Foam::mag(tet.mag(points_)) + VSMALL;
-
-                centre += c * vol;
-                cellVol += vol;
-            }
-
-            points_[pI] = centre / cellVol;
+            moved[start[threadI] + i] = newPoints[i].pointLabel();
         }
     }
+
+    //- the face centres and cell centres at the moved points, each once
+    std::vector<label> centres, faceCentres, cellCentres;
+    centresMet_
+    (
+        moved.size(),
+        points_.size(),
+        centres,
+        [&](const label i, const auto& met)
+        {
+            forAllRow(pointTets_, moved[i], ptI)
+            {
+                const partTet& pt = tets_[pointTets_(moved[i], ptI)];
+
+                if( smoothVertex_[pt[3]] & CELLCENTRE )
+                    met(pt[3]);
+                if( smoothVertex_[pt[2]] & FACECENTRE )
+                    met(pt[2]);
+            }
+        }
+    );
+    gatherInOrder<label>(centres.size(), cellCentres, [&](const label i, std::vector<label>& mine)
+        { if( smoothVertex_[centres[i]] & CELLCENTRE ) mine.push_back(centres[i]); });
+    gatherInOrder<label>(centres.size(), faceCentres, [&](const label i, std::vector<label>& mine)
+        { if( !(smoothVertex_[centres[i]] & CELLCENTRE) ) mine.push_back(centres[i]); });
+
+    //- the FACECENTRE vertices first, then the CELLCENTRE vertices, whose
+    //- position depends on the face centres (as in updateVertex)
+    eachItem(faceCentres, [&](const label pI)
+    {
+        point centre(vector::zero);
+        scalar faceArea(0.0);
+
+        forAllRow(pointTets_, pI, ptI)
+        {
+            const partTet& tet = tets_[pointTets_(pI, ptI)];
+            point c(vector::zero);
+            for(label i=0;i<3;++i)
+                c += points_[tet[i]];
+            c /= 3;
+            const scalar area = Foam::mag(tet.Sd(points_)) + VSMALL;
+
+            centre += c * area;
+            faceArea += area;
+        }
+
+        points_[pI] = centre / faceArea;
+    });
+    eachItem(cellCentres, [&](const label pI)
+    {
+        point centre(vector::zero);
+        scalar cellVol(0.0);
+
+        forAllRow(pointTets_, pI, ptI)
+        {
+            const partTet& tet = tets_[pointTets_(pI, ptI)];
+            const point c = tet.centroid(points_);
+            const scalar vol = Foam::mag(tet.mag(points_)) + VSMALL;
+
+            centre += c * vol;
+            cellVol += vol;
+        }
+
+        points_[pI] = centre / cellVol;
+    });
 }
 
 void partTetMesh::updateOrigMesh(boolList* changedFacePtr)
@@ -597,134 +555,17 @@ void partTetMesh::updateOrigMesh(boolList* changedFacePtr)
 
     boolList changedNode(pts.size(), false);
 
-    if( surfaceOctreePtr_ && bndPointPatchesPtr_ && globalToBoundaryPointPtr_ )
+    # ifdef USE_OMP
+    # pragma omp parallel for if( pts.size() > 1000 ) \
+    schedule(guided, 10)
+    # endif
+    forAll(nodeLabelInOrigMesh_, pI)
     {
-        // Two-phase constrained write-back:
-        // Phase 1 (serial): query octree for drifted boundary points,
-        //   compute limited target positions. Serial to avoid OMP races
-        //   on mutable octree caches.
-        // Phase 2 (parallel): apply precomputed targets and mark changed nodes.
-        const label nNodes = nodeLabelInOrigMesh_.size();
-        LongList<point> targetPoints(nNodes);
-        const scalar constraintTolSq = sqr(scalar(1e-5));
-        const scalar stepFraction = 0.01;
-
-        // Phase 1: serial octree queries
-        label nConstrained = 0;
-        label nLockedCorners = 0;
-        label nFeatureProjected = 0;
-        const pointFieldPMG& origPts = origMesh_.points();
-
-        forAll(nodeLabelInOrigMesh_, pI)
-        {
-            const label globalPointI = nodeLabelInOrigMesh_[pI];
-            point newP = points_[pI];
-
-            if( globalPointI != -1
-             && (smoothVertex_[pI] & BOUNDARY)
-             && globalPointI < globalToBoundaryPointPtr_->size() )
-            {
-                const label bpI = (*globalToBoundaryPointPtr_)[globalPointI];
-
-                if( bpI >= 0
-                 && bpI < label(bndPointPatchesPtr_->size()) )
-                {
-                    if( featureCornerPointsPtr_
-                     && featureCornerPointsPtr_->found(bpI) )
-                    {
-                        // 0D constraint: keep feature corners fixed.
-                        newP = origPts[globalPointI];
-                        ++nLockedCorners;
-                    }
-                    else
-                    {
-                        bool tangentFiltered = false;
-
-                        if( featureCurveTangentsPtr_
-                         && bpI < label(featureCurveTangentsPtr_->size()) )
-                        {
-                            const vector& t = (*featureCurveTangentsPtr_)[bpI];
-
-                            if( magSqr(t) > VSMALL )
-                            {
-                                // 1D constraint: preserve only optimizer motion
-                                // along the local feature-curve tangent.
-                                const point oldP = origPts[globalPointI];
-                                const vector disp = newP - oldP;
-                                newP = oldP + (disp & t) * t;
-                                tangentFiltered = true;
-                                ++nFeatureProjected;
-                            }
-                        }
-
-                        if( !tangentFiltered
-                         && bndPointPatchesPtr_->sizeOfRow(bpI) == 1 )
-                        {
-                            // 2D constraint: existing limited projection back
-                            // toward the owning patch surface.
-                            const label patchI = (*bndPointPatchesPtr_)(bpI, 0);
-                            point projectedP;
-                            scalar dSq;
-                            label nearestTri;
-                            surfaceOctreePtr_->findNearestSurfacePointInRegion
-                            (
-                                projectedP,
-                                dSq,
-                                nearestTri,
-                                patchI,
-                                newP
-                            );
-
-                            if( dSq > constraintTolSq )
-                            {
-                                newP = newP + stepFraction * (projectedP - newP);
-                                ++nConstrained;
-                            }
-                        }
-                    }
-                }
-            }
-
-            targetPoints[pI] = newP;
-        }
-
-        if( nLockedCorners > 0 )
-            Info << "Feature-curve locking: locked "
-                 << nLockedCorners << " corner points" << endl;
-
-        if( nFeatureProjected > 0 )
-            Info << "Feature-curve locking: tangent-filtered "
-                 << nFeatureProjected << " edge points" << endl;
-
-        if( nConstrained > 0 )
-            Info << "Surface-constrained updateOrigMesh: corrected "
-                 << nConstrained << " boundary points" << endl;
-
-        // Phase 2: parallel write-back using precomputed targets
-        # ifdef USE_OMP
-        # pragma omp parallel for if( nNodes > 1000 )         schedule(guided, 10)
-        # endif
-        forAll(nodeLabelInOrigMesh_, pI)
-        {
-            const label globalPointI = nodeLabelInOrigMesh_[pI];
-            if( globalPointI == -1 )
-                continue;
-            changedNode[globalPointI] = true;
-            pts[globalPointI] = targetPoints[pI];
-        }
-    }
-    else
-    {
-        # ifdef USE_OMP
-        # pragma omp parallel for if( pts.size() > 1000 ) \
-        schedule(guided, 10)
-        # endif
-        forAll(nodeLabelInOrigMesh_, pI)
-            if( nodeLabelInOrigMesh_[pI] != -1 )
-            {
-                changedNode[nodeLabelInOrigMesh_[pI]] = true;
-                pts[nodeLabelInOrigMesh_[pI]] = points_[pI];
-            }
+        const label p = nodeLabelInOrigMesh_[pI];
+        if( p == -1 ) continue;
+        changedNode[p] = true;
+        // (a point is in one node only: no other thread writes it)
+        pts[p] = wallPtr_ && (smoothVertex_[pI] & BOUNDARY) ? wallPtr_->held(p, pts[p], points_[pI]) : points_[pI];
     }
 
     if( changedFacePtr )
@@ -735,27 +576,20 @@ void partTetMesh::updateOrigMesh(boolList* changedFacePtr)
         const cellListPMG& cells = origMesh_.cells();
         const VRWGraph& pointCells = origMesh_.addressingData().pointCells();
 
-        // CFMitch CodeAudit Safety6:
-        // Serial flag construction is intentional.
-        //
-        // Different changed points may belong to the same cell, and
-        // neighbouring cells share faces.  Parallel point iterations can
-        // therefore write the same chF[faceI] concurrently.
-        //
-        // This is inexpensive bookkeeping relative to tet optimisation,
-        // so preserve deterministic behaviour rather than synchronising
-        // individual bool writes.
+        // (several threads may mark the same face: each write is one byte)
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(pointCells.size())) schedule(dynamic, 1000)
+        # endif
         forAll(pointCells, pointI)
         {
-            if( changedNode[pointI] )
+            if( !changedNode[pointI] )
+                continue;
+            forAllRow(pointCells, pointI, pcI)
             {
-                forAllRow(pointCells, pointI, pcI)
-                {
-                    const cell& c = cells[pointCells(pointI, pcI)];
+                const cell& c = cells[pointCells(pointI, pcI)];
 
-                    forAll(c, fI)
-                        chF[c[fI]] = true;
-                }
+                forAll(c, fI)
+                    __atomic_store_n(&chF[c[fI]], true, __ATOMIC_RELAXED);
             }
         }
 

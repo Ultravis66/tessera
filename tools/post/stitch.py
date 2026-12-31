@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Numbered frames (frame_0001.png, frame_0002.jpg, ...) stitched into a video, without a browser.
 
-    tools/post/stitch.py <frames folder> [--fps N] [--out FILE] [--formats gif,webp,apng,mp4] [--width W]
+    tools/post/stitch.py <frames folder> [--fps N] [--out FILE] [--formats gif,webp,apng,mp4,avi,video] [--width W]
 
 Written next to the frames (or as --out says, its extension replaced per format):
   - an animated GIF, always (the Python imaging library, which is installed with the project's tools). A GIF keeps
@@ -68,6 +68,62 @@ def _images(frames, width=None):
         yield im
 
 
+def write_avi(frames, fps, out, width=None, quality=90):
+    """A Motion-JPEG AVI of the frames, written directly (the imaging library makes each JPEG; the RIFF container is
+    written here): no other program needed, and it plays in VLC, mpv, ffplay, the Windows film player and most slide
+    programs. Width and height are made even. -> the file."""
+    import struct
+    out = Path(out)
+    chunks, size = [], None
+    for im in _images(frames, width):
+        if size is None:
+            size = (im.size[0] + im.size[0] % 2, im.size[1] + im.size[1] % 2)
+        if im.size != size:
+            from PIL import Image
+            pad = Image.new('RGB', size, (255, 255, 255))
+            pad.paste(im, (0, 0))
+            im = pad
+        import io
+        buf = io.BytesIO()
+        im.save(buf, format='JPEG', quality=int(quality))
+        chunks.append(buf.getvalue())
+    w, h = size
+    n = len(chunks)
+    scale, rate = 1000, max(1, int(round(float(fps) * 1000)))
+    biggest = max(len(c) for c in chunks)
+
+    def chunk(fourcc, data):
+        return fourcc + struct.pack('<I', len(data)) + data + (b'\0' if len(data) % 2 else b'')
+
+    def lst(kind, data):
+        return b'LIST' + struct.pack('<I', len(data) + 4) + kind + data
+
+    avih = struct.pack('<14I', int(round(1e6 / float(fps))), int(biggest * float(fps)), 0, 0x10, n, 0, 1, biggest, w, h, 0, 0, 0, 0)
+    strh = b'vids' + b'MJPG' + struct.pack('<IHHIIIIIIiI4h', 0, 0, 0, 0, scale, rate, 0, n, biggest, -1, 0, 0, 0, w, h)
+    strf = struct.pack('<IiiHH4sIiiII', 40, w, h, 1, 24, b'MJPG', w * h * 3, 0, 0, 0, 0)
+    hdrl = lst(b'hdrl', chunk(b'avih', avih) + lst(b'strl', chunk(b'strh', strh) + chunk(b'strf', strf)))
+    movi_data, index, offset = [], [], 4            # (index offsets count from the 'movi' word)
+    for c in chunks:
+        piece = chunk(b'00dc', c)
+        index.append(b'00dc' + struct.pack('<III', 0x10, offset, len(c)))
+        movi_data.append(piece)
+        offset += len(piece)
+    body = b'AVI ' + hdrl + lst(b'movi', b''.join(movi_data)) + chunk(b'idx1', b''.join(index))
+    out.write_bytes(b'RIFF' + struct.pack('<I', len(body)) + body)
+    return out
+
+
+# The video encoders, in the order they are tried for 'video' (the best one that works here): each is
+# (format, available(), description). ffmpeg makes an MP4 (H.264); without it a Motion-JPEG AVI is written directly.
+ENCODERS = (('mp4', lambda: bool(shutil.which('ffmpeg')), 'MP4 (H.264) with ffmpeg'),
+            ('avi', lambda: True, 'Motion-JPEG AVI, written directly (no ffmpeg here)'))
+
+
+def video_format():
+    """The video format this machine can write best: 'mp4' with ffmpeg, else 'avi'."""
+    return next(f for f, ok, _ in ENCODERS if ok())
+
+
 def ffmpeg_command(ffmpeg, frames, fps, out):
     """The ffmpeg call for an MP4 of the frames: H.264, yuv420p (what every player takes), the width and height padded
     to even numbers (which yuv420p needs), the index at the front of the file (plays while it loads)."""
@@ -93,6 +149,12 @@ def stitch(folder, fps=10.0, out=None, formats=('gif', 'webp', 'mp4'), width=Non
     frames = frames_of(folder)
     stem = Path(out).with_suffix('') if out else folder.parent / folder.name
     written, notes = {}, []
+    # 'video': the best video this machine can write (an MP4 with ffmpeg, else a Motion-JPEG AVI)
+    formats = [video_format() if f == 'video' else f for f in formats]
+    if 'avi' in formats:
+        f = write_avi(frames, fps, stem.with_suffix('.avi'), width)
+        written['avi'] = str(f)
+        notes.append('AVI (Motion-JPEG) written directly%s' % ('' if shutil.which('ffmpeg') else ': ffmpeg is not on the PATH, so no MP4'))
     ms = 1000.0 / fps
     gif_ms = max(20, int(round(ms / 10.0)) * 10)            # GIF frame times are whole hundredths of a second
     if 'gif' in formats:
@@ -133,7 +195,8 @@ def stitch(folder, fps=10.0, out=None, formats=('gif', 'webp', 'mp4'), width=Non
             else:
                 notes.append('ffmpeg failed: %s' % ((r.stderr or r.stdout).strip().splitlines() or ['no message'])[-1])
         else:
-            made = [{'gif': 'the animated GIF', 'webp': 'the animated WebP', 'apng': 'the animated PNG'}[k] for k in written]
+            made = [{'gif': 'the animated GIF', 'webp': 'the animated WebP', 'apng': 'the animated PNG',
+                     'avi': 'the Motion-JPEG AVI'}.get(k, k) for k in written]
             said = (', '.join(made[:-1]) + ' and ' + made[-1] + ' are') if len(made) > 1 else (made[0] + ' is' if made else 'nothing else is')
             notes.append(NO_FFMPEG % (said, folder))
     for n in notes:

@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Test layer reporting on real polyMesh columns with reversed and zero cell volumes."""
+import contextlib
+import io
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools' / 'summary'))
 from layer_report import Mesh, layer_report, measure_patch
@@ -35,7 +39,10 @@ def column_mesh(case, columns):
             cell += 1
 
     def write(name, contents):
-        (pm / name).write_text('FoamFile\n{\n format ascii;\n}\n' + contents)
+        kind = dict(points='vectorField', faces='faceList', boundary='polyBoundaryMesh').get(name, 'labelList')
+        header = ('FoamFile\n{\n version 2.0;\n format ascii;\n'
+                  f' class {kind};\n object {name};\n}}\n')
+        (pm / name).write_text(header + contents)
 
     def as_list(items):
         return f'{len(items)}\n(\n' + '\n'.join(items) + '\n)\n'
@@ -55,6 +62,47 @@ class SignedLayerVolumes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as case:
             mesh = column_mesh(case, columns)
             return measure_patch(mesh, mesh.patch('wall'), layers)
+
+    def fixture(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        case = Path(tmp.name)
+        column_mesh(case, [(1, [0, .02, .04, .06, .56]), (1, [0, .02, .01, .04, .50]),
+                           (1, [0, .02, .02, .04, .50]), (2, [0, .02, .04, .54, .53])])
+        (case / 'system').mkdir()
+        (case / 'system/meshDict').write_text(
+            'boundaryLayers { nLayers 0; patchBoundaryLayers { wall { nLayers 3; } } }')
+        (case / 'system/controlDict').write_text(
+            'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\n'
+            'application cartesianMesh; startFrom startTime; startTime 0; stopAt endTime; '
+            'endTime 1; deltaT 1; writeControl timeStep; writeInterval 1;')
+        (case / 'log.cartesianMesh').write_text('Exec : cartesianMesh\n')
+        return case
+
+    def test_incomplete_reader_falls_back_to_declared_sample(self):
+        case = self.fixture()
+        def truncated(command, **kwargs):
+            Path(command[-1]).write_bytes(b'incomplete')
+        with patch('layer_report.subprocess.run', truncated), contextlib.redirect_stderr(io.StringIO()) as error:
+            result = layer_report(case, sample=2, native='meshLayerWalk')
+        self.assertIn('Full layer walk unavailable', error.getvalue())
+        self.assertEqual(result, layer_report(case, sample=2))
+        self.assertEqual(result['wall']['sampled'], 2)
+        self.assertEqual(result['wall']['faces'], 4)
+
+    @unittest.skipUnless(os.getenv('MESH_LAYER_WALK'), 'Set MESH_LAYER_WALK to test the OpenFOAM reader')
+    def test_native_matches_all_columns_including_folds(self):
+        case = self.fixture()
+        full = layer_report(case)['wall']
+        native = layer_report(case, sample=1, native=os.environ['MESH_LAYER_WALK'])['wall']
+        self.assertEqual(native['sampled'], 4)
+        self.assertEqual(native['nonPositiveVolumeColumns'], 2)
+        self.assertEqual(native.keys(), full.keys())
+        for key, value in full.items():
+            if isinstance(value, float):
+                self.assertAlmostEqual(native[key], value, msg=key)
+            else:
+                self.assertEqual(native[key], value, key)
 
     def test_report_uses_native_mesher_and_saved_patch_request(self):
         with tempfile.TemporaryDirectory() as folder:

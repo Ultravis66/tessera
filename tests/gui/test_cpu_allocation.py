@@ -7,10 +7,14 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
-from cpu_allocation import physical_cpus  # noqa: E402
+from cpu_allocation import physical_cpus, logical_cpus  # noqa: E402
 
 
 class CpuAllocation(unittest.TestCase):
+    def test_logical_threads(self):
+        self.assertEqual(logical_cpus({31, 3, 19}), [3, 19, 31])
+        self.assertEqual(logical_cpus(range(32)), list(range(32)))
+
     def test_dual_socket_and_restricted_affinity(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

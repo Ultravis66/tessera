@@ -42,6 +42,7 @@ SourceFiles
 #include "patchRefinementList.H"
 
 #include <map>
+#include <vector>
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -71,6 +72,14 @@ protected:
 
         //- hex refinement flag
         bool hexRefinement_;
+
+        //- the sizes along the surface are known (setSizes)
+        bool sizesSet_ = false;
+
+        //- refineFurther: the leaves that are finer for an object, new ones and those an object asks for. Only
+        //- round these are the boxes next to the boundary looked at again
+        bool further_ = false;
+        std::vector<char> askedFor_;
 
 private:
     // Private member functions
@@ -147,6 +156,16 @@ public:
 
         //- create octree boxes
         void createOctreeBoxes();
+
+        //- only the sizes along the surface: what createOctreeBoxes does first
+        void setSizes();
+
+        //- The level of the cells of the largest size (after setSizes)
+        label globalLevel() const { return globalRefLevel_; }
+
+        //- An octree that is ready, for the same surface and settings but for more objectRefinements than it was
+        //- made with: refine it at those. The same octree as made again from the start
+        void refineFurther(const label globalLevel);
 
         //- refine boxes containing surface elements
         //- this is used for proximity searches

@@ -29,7 +29,7 @@ Description
 #include "pointIOField.H"
 #include "IOobjectList.H"
 #include "pointSet.H"
-#include "stringListOps.H"
+#include "matchingNames.H"
 
 namespace Foam
 {
@@ -87,9 +87,10 @@ wordList triSurfFacets::patchNames() const
 
 labelList triSurfFacets::findPatches(const word& patchName) const
 {
-    const wordList allPatches = patchNames();
-
-    const labelList patchIDs = findStrings(patchName, allPatches);
+    const labelList patchIDs = matchingNames
+    (
+        patchName, patches_.size(), [&](const label p) -> const word& { return patches_[p].name(); }
+    );
 
     # ifdef DEBUGtriSurf
     if(patchIDs.empty())

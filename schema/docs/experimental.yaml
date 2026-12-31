@@ -91,12 +91,15 @@
   type: wordList
   summary: Neutral patches (e.g. periodic) at triple junctions (legacy list; ignored in auto mode).
 "/boundaryLayers useHardBLBLCapCells":
+  label: Junction cap cells
   default: false
   summary: Build cap cells where two layered walls meet (layer/layer junction cells).
 "/boundaryLayers useHardBLBLReducedCells":
+  label: Reduced junction cells
   default: false
   summary: Use reduced-topology cells at layer/layer junctions (needed for vertex insertion).
 "/boundaryLayers useHardBLBLCapVertexInsertion":
+  label: Insert vertices in junction caps
   default: false
   summary: Insert vertices in layer/layer cap cells (requires useHardBLBLReducedCells).
 "/boundaryLayers detectGaps":
@@ -149,7 +152,9 @@
   summary: Smallest height scale the smoother may impose.
 "/boundaryLayers heightFirstQualityRepair":
   type: bool
-  summary: Reduce layer heights first (rings below) where layer quality fails.
+  summary: Try reducing heights near failing points in automatic sheet recovery.
+  label: Reduce height first
+  default: false
 "/boundaryLayers heightFirstSeedScale":
   type: scalar
   default: 0.75
@@ -163,23 +168,31 @@
   default: 0.95
   summary: Height scale in ring 2 around failing points.
 "/boundaryLayers cfmitchV10KCrossPatchLayerSync":
+  label: Synchronise layer counts across patches
   default: false
   summary: Synchronise layer counts across patch junctions (V10K).
 "/boundaryLayers cfmitchV52aFrontCensus":
   tier: basic
   tab: Boundary layers
   default: false
-  summary: Layer front census - counts the layer columns that cannot reach full depth while the layers are subdivided. Off is faster.
-  help: Diagnostic, but not free - on coarse Rotor37 it takes about 30% of each pass (layer step about 130 s with it, 54 s without). The mesh differs slightly with it off (same passes and max skewness 3.49; 1548 face-tet failures instead of 1577). Turned on automatically by cfmitchV52bApplyFrontCaps.
+  summary: Count prospective sheet columns that cannot reach the planned depth.
+  help: Older dictionaries that enable the census or caps without a repairLayerRows entry also
+    run row repair. To measure only, set repairLayerRows false and cfmitchV52bApplyFrontCaps
+    false.
+  label: Inspect the layer front
 "/boundaryLayers cfmitchV52bApplyFrontCaps":
   default: false
-  summary: Cap the depth of layer columns the census finds unsafe (V5.2b; turns on the census).
+  summary: Limit column depth on a fresh split using safe depths from front inspection.
+  label: Cap unsafe sheet columns
 "/boundaryLayers cfmitchV57QuadFanEscape":
+  label: Split failing internal layer quads
   default: false
   summary: Replace invalid layer quads by four triangles around the face centre (V5.7).
 "/boundaryLayers preRefBLAutoRepair":
   default: false
-  summary: Repair the single layer automatically before it is split (with a recovery snapshot).
+  summary: Try a second split on the restored sheet when the first produces bad pyramids with
+    known parent faces.
+  label: Automatic sheet recovery
 "/boundaryLayers postBLSnap":
   tier: advanced
   tab: Boundary layers
@@ -194,7 +207,7 @@
   summary: Distance from the surface above which a point is re-projected.
 "/boundaryLayers postOptimizerReprojPasses":
   default: 5
-  summary: Passes of the limited re-projection after the optimiser.
+  summary: Passes of the limited re-projection after the optimiser. Runs only where this or postOptimizerReprojStepFraction is written; the points go back to the wall without it.
 "/boundaryLayers postOptimizerReprojStepFraction":
   default: 0.02
   summary: Fraction of the distance to the surface moved per pass.
@@ -220,13 +233,14 @@
   label: Use cut cells
   type: bool
   default: false
-  summary: Clip cells at the surface. Offset layers always uses cut cells.
+  summary: Clip cells at the surface. With offset layers it is on unless written as no; then the mesh is snapped.
   help: >
     WHAT YOU GET. The cartesian cells crossed by the surface are cut by it, so the cells keep
     their shape right up to the wall and smooth walls are followed closely (sphere, cells 0.125 -
     wall points on average 0.0008 off the true surface, against 0.0012 snapped). Passes checkMesh
-    on the test shapes, on Rotor37 and on the propeller, with and without boundary layers. The
-    Offset layers method always uses cut cells, including when this setting is false or omitted.
+    on the test shapes, on Rotor37 and on the propeller, with and without boundary layers. With
+    the Offset layers method and this setting left out, cut cells are used. Written as no, the mesh is
+    snapped, and the cell on the wall is stretched to the thickness of the layers and split.
 
     LIMITS. (1) Sharp edges are not recovered - where a wall meets another patch in a sharp edge
     that does not line up with the grid (the rim of a pipe at its inlet, a trailing edge), the
@@ -447,12 +461,12 @@
     flat boundaries the layers are thinner than asked, and under twice this many where its
     layers end (within that reach of a wall or flat boundary without layers - a blade of 1.6
     cells with its layers left two pockets in the wall beside the periodic plane it passes
-    through; twice everywhere made a propeller 67 percent larger for no gain). Measured are the patches of type wall
-    and the patches that get offset layers (an STL carries no types - before 2026-12-06 nothing
-    was refined on a surface read from one; Rotor 37 from an STL with 2 mm cells on blades 0.7
-    to 1.5 mm thick then had six holes through its blades, now none, for 17 percent more
-    cells). Walls of an STL without layers are not measured - give them the type wall in a
-    surface file that has types (fms), or refine them by hand. Measured 2026-11-22 on the propeller without layers (blades 1 to 4 mm, cells
+    through; twice everywhere made a propeller 67 percent larger for no gain). Measured are the patches of type wall,
+    by the surface file or by renameBoundary, and the patches that get offset layers (an STL
+    carries no types - before 2026-12-06 nothing was refined on a surface read from one; Rotor
+    37 from an STL with 2 mm cells on blades 0.7 to 1.5 mm thick then had six holes through its
+    blades, now none, for 17 percent more cells). A gap between two walls that only
+    renameBoundary names is left to narrowGaps. Measured 2026-11-22 on the propeller without layers (blades 1 to 4 mm, cells
     6.25 mm; 3.6 percent of the wall area is thinner than a cell), levels 0, 1 and 2 - blade
     faces tilted more than 30 degrees 2.2, 1.0 and 0.6 percent of the area; blade area 2.1,
     0.95 and 0.45 percent short; 219 000, 309 000 and 460 000 cells; 21, 33 and 53 s.
@@ -461,8 +475,8 @@
   tab: Cut cells
   label: Thin-part refinement levels
   type: label
-  default: 2
-  summary: The most levels the thin-part refinement adds (each level halves the cells). 0 switches it off.
+  default: '2 (snapped: 0)'
+  summary: The most levels the thin-part refinement adds (each level halves the cells). 0 switches it off. Snapped meshes use it only where you write it.
   help: >
     An edge that tapers to nothing (a trailing edge) is thinner than any cell, so the refinement
     of thin parts needs a limit. One level halves the cells on the thin part; two quarter them.
@@ -498,8 +512,10 @@
     fluid: the field does not see it, and that piece of the part was left out of the mesh (or
     left in fragments where a grid point happened to lie inside it). With this on, such grid
     edges are cut against the surface triangles themselves, and a face the part crosses from
-    side to side is cut into the two pieces on either side of it. Without boundary layers
-    only (with offset layers the cut is made at the layers' outer edge, which is rarely thin).
+    side to side is cut into the two pieces on either side of it. With offset layers the cut
+    is made where the edge meets the outer edge of the layers, on the walls that have them. Where the two walls of
+    a part lie on each other at its rim, the part ends there, under half a cell short. If the first mesh lost most
+    of a part or has holes in it, it is made again with this on (boundaryLayers/layerFallback no prevents that).
     Measured 2026-11-23, no layers, thin-part refinement off - a plate 0.3 cells thick keeps
     84 percent of its area instead of 24; a wedge down to zero thickness 87 instead of 75;
     Rotor 37's main blade surfaces come out within 0.6 percent of their area instead of 1
@@ -586,7 +602,8 @@
   tier: advanced
   tab: Cut cells
   type: bool
-  summary: Smooth the volume of a cut mesh at the end, wall points locked (default on with boundary layers, which need it; off without, where it is slow and changed nothing on Rotor37).
+  summary: Smooth the interior of a cut mesh while holding boundary points fixed. Offset layers
+    bypass this step.
 "/cutCell optionalWallPatches":
   tier: advanced
   tab: Cut cells

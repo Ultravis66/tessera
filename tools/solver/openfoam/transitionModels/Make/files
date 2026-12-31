@@ -1,0 +1,5 @@
+transitionSSTIncompressible.C
+transitionSSTCompressible.C
+transitionKKL.C
+
+LIB = $(FOAM_USER_LIBBIN)/libtransitionModels

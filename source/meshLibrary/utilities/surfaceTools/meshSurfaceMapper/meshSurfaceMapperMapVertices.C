@@ -26,6 +26,8 @@ Description
 \*---------------------------------------------------------------------------*/
 
 #include "scopeTimer.H"
+#include "parallelLists.H"
+#include "polyMeshGenAddressing.H"
 #include "diagnosticLog.H"
 #include "demandDrivenData.H"
 #include "meshSurfaceEngineModifier.H"
@@ -289,8 +291,8 @@ void meshSurfaceMapper::mapVerticesOntoSurface(const labelLongList& nodesToMap)
 
     # ifdef USE_OMP
     const label size = filteredNodes.size();
-    # pragma omp parallel for if( size > 1000 ) shared(parallelBndNodes) \
-    schedule(dynamic, Foam::max(1, size / (3 * omp_get_max_threads())))
+    # pragma omp parallel for if( size > 200 ) shared(parallelBndNodes) \
+    schedule(dynamic, 32)
     # endif
     forAll(filteredNodes, i)
     {
@@ -499,6 +501,7 @@ void meshSurfaceMapper::mapVerticesOntoSurface(const labelLongList& nodesToMap)
         const pointFieldPMG& pts = surfaceEngine_.points();
         const cellListPMG& cells = surfaceEngine_.mesh().cells();
         const faceListPMG& allFaces = surfaceEngine_.mesh().faces();
+        const VRWGraph& pointCells = surfaceEngine_.mesh().addressingData().pointCells();
         label nInvalid = 0;
         label nRollbackAccepted = 0;
         label nRollbackBlockedVolume = 0;
@@ -511,21 +514,8 @@ void meshSurfaceMapper::mapVerticesOntoSurface(const labelLongList& nodesToMap)
         // nodesToMap includes protected/unmoved points which can have
         // pre-existing invalid faces -- flagging them seeds repairRejectedPoints()
         // with a large 2-ring neighborhood near corners/junctions.
-        forAll(filteredNodes, i)
+        const auto facesValid = [&](const label bpI) -> bool
         {
-            // In serial transaction mode, volume-rejected points were
-            // never moved and must not be re-added/re-restored here.
-            if
-            (
-                !Pstream::parRun() &&
-                !transactionAccepted[i]
-            )
-            {
-                continue;
-            }
-
-            const label bpI = filteredNodes[i];
-            bool validMove = true;
             forAllRow(pFaces, bpI, pfI)
             {
                 const label bfI = pFaces(bpI, pfI);
@@ -555,8 +545,44 @@ void meshSurfaceMapper::mapVerticesOntoSurface(const labelLongList& nodesToMap)
                 // (proportional to face area) for cell-size independence.
                 const scalar faceScale = Foam::mag(fn) * scalar(1e-6);
                 if( (fn & (fc - cc)) <= -faceScale )
-                { validMove = false; break; }
+                return false;
             }
+            return true;
+        };
+        // (all of them together first; again, in its turn, only a point that
+        // has a cell with a point put back since)
+        std::vector<char> looksValid(filteredNodes.size(), 1), putBack;
+        # ifdef USE_OMP
+        # pragma omp parallel for if( filteredNodes.size() > 200 ) \
+            schedule(dynamic, 64)
+        # endif
+        forAll(filteredNodes, i)
+            if( Pstream::parRun() || transactionAccepted[i] )
+                looksValid[i] = facesValid(filteredNodes[i]);
+
+        forAll(filteredNodes, i)
+        {
+            // In serial transaction mode, volume-rejected points were
+            // never moved and must not be re-added/re-restored here.
+            if
+            (
+                !Pstream::parRun() &&
+                !transactionAccepted[i]
+            )
+            {
+                continue;
+            }
+
+            const label bpI = filteredNodes[i];
+            bool validMove = looksValid[i];
+            if( putBack.size() )
+                forAllRow(pFaces, bpI, pfI)
+                    if( putBack[faceOwners[pFaces(bpI, pfI)]] )
+                    {
+                        validMove = facesValid(bpI);
+                        break;
+                    }
+
             if( !validMove )
             {
                 rejectedBpI_.append(bpI);
@@ -615,6 +641,11 @@ void meshSurfaceMapper::mapVerticesOntoSurface(const labelLongList& nodesToMap)
                         );
 
                         ++nRollbackAccepted;
+                        if( putBack.empty() )
+                            putBack.assign(cells.size(), 0);
+                        const label pointI = boundaryPoints[bpI];
+                        forAllRow(pointCells, pointI, pcI)
+                            putBack[pointCells(pointI, pcI)] = 1;
 
                         if( rollbackMinPositiveRatio < GREAT )
                         {
@@ -655,29 +686,6 @@ void meshSurfaceMapper::mapVerticesOntoSurface(const labelLongList& nodesToMap)
                 )
                 << endl;
         }
-
-        // Write validity-rejected points to VTK (targeted diagnostic)
-        // Gate: only write when processing full boundary (nodesToMap
-        // size matches all boundary points = first global projection).
-        if( !rejectedBpI_.empty() &&
-            nodesToMap.size() ==
-                label(surfaceEngine_.boundaryPoints().size()) )
-        {
-            static label rejCallCount = 0;
-            ++rejCallCount;
-            const VRWGraph& ptPtsR = surfaceEngine_.pointPoints();
-            labelHashSet rejSet;
-            forAll(rejectedBpI_, k) rejSet.insert(rejectedBpI_[k]);
-            labelHashSet ringSet(rejSet);
-            forAll(rejectedBpI_, k)
-                forAllRow(ptPtsR, rejectedBpI_[k], nI)
-                    ringSet.insert(ptPtsR(rejectedBpI_[k], nI));
-            // Write ring as labelList
-            DynamicList<label> ringList;
-            forAllConstIter(labelHashSet, ringSet, it)
-                ringList.append(it.key());
-        }
-
     }
 
     //- re-calculate face normals, point normals, etc.
@@ -711,86 +719,74 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
     const labelHashSet& edgePoints = mPart.edgePoints();
     const VRWGraph& pointPatches = mPart.pointPatches();
 
-    boolList treatedPoint(surfaceEngine_.boundaryPoints().size(), false);
+    //- corner and edge points: mapped below, each on its own
+    labelLongList selectedCorners, selectedEdges;
+    List<char> treatedPoint(nodesToMap.size(), char(0));
 
-    // ---------------------------------------------------------------
-    // Phase 1: boundary point topology classification
-    // Diagnostics only -- do not change projection behavior here.
-    //   0 = single-patch surface point
-    //   1 = two-patch feature-edge point
-    //   2 = multi-patch corner/junction point
-    //   3 = BL/no-BL transition point
-    //   4 = non-manifold / unclassified point
-    // ---------------------------------------------------------------
-    const label CLS_SINGLE   = 0;
-    const label CLS_TWOPATCH = 1;
-    const label CLS_CORNER   = 2;
-    const label CLS_BLNOBL     = 3;
-    const label CLS_NONMANIF   = 4;
-    const label CLS_BL_NEUTRAL = 5;
-
-    labelList pointClass(surfaceEngine_.boundaryPoints().size(), CLS_SINGLE);
-
-    label nSingle = 0;
-    label nTwoPatch = 0;
-    label nCorner = 0;
-    label nBlNoBl = 0;
-    label nNonManif = 0;
-    label nBlNeutral = 0;
-
-    forAll(nodesToMap, i)
+    //- a point where more than two patches meet, away from the ends of the
+    //- layers (those are found first)
+    const auto isCorner = [&](const label bpI)
     {
-        const label bpI = nodesToMap[i];
-        const label nPatches = pointPatches.sizeOfRow(bpI);
+        return pointPatches.sizeOfRow(bpI) > 2 && !protectedPoints_.found(bpI);
+    };
 
-        if( protectedPoints_.found(bpI) )
+    // The lists made here are as long as the list of points, not as the
+    // surface: the untangling calls this for a few points, many times.
+    bool cornerInList = false;
+    {
+        std::vector<label> found;
+        gatherInOrder<label>(nodesToMap.size(), found, [&](const label i, std::vector<label>& mine)
         {
-            pointClass[bpI] = CLS_BLNOBL;
-            ++nBlNoBl;
-        }
-        else if( nPatches == 0 )
+            const label bpI = nodesToMap[i];
+            if( cornerPoints.found(bpI) || edgePoints.found(bpI) || pointPatches.sizeOfRow(bpI) > 2 )
+                mine.push_back(i);
+        });
+        for( const label i : found )
         {
-            pointClass[bpI] = CLS_NONMANIF;
-            ++nNonManif;
-        }
-        else if( nPatches == 1 )
-        {
-            pointClass[bpI] = CLS_SINGLE;
-            ++nSingle;
-        }
-        else if( nPatches == 2 )
-        {
-            if( !blNeutralPoints_.empty() && blNeutralPoints_.found(bpI) )
+            const label bpI = nodesToMap[i];
+            if( isCorner(bpI) ) cornerInList = true;
+            if( cornerPoints.found(bpI) )
             {
-                pointClass[bpI] = CLS_BL_NEUTRAL;
-                ++nBlNeutral;
+                treatedPoint[i] = 1;
+                selectedCorners.append(bpI);
             }
-            else
+            else if( edgePoints.found(bpI) )
             {
-                pointClass[bpI] = CLS_TWOPATCH;
-                ++nTwoPatch;
+                treatedPoint[i] = 1;
+                selectedEdges.append(bpI);
             }
-        }
-        else
-        {
-            pointClass[bpI] = CLS_CORNER;
-            ++nCorner;
         }
     }
 
-    DiagInfo << "BoundaryPointClassifier: "
-         << nSingle    << " single-patch, "
-         << nTwoPatch  << " two-patch-edge, "
-         << nCorner    << " multi-patch-corner, "
-         << nBlNoBl    << " BL/no-BL transition, "
-         << nBlNeutral << " BL/neutral-edge, "
-         << nNonManif  << " non-manifold" << endl;
+    if( diagnosticLog::verbose() )
+    {
+        label nSingle = 0, nTwoPatch = 0, nCorner = 0, nBlNoBl = 0, nNonManif = 0, nBlNeutral = 0;
+        forAll(nodesToMap, i)
+        {
+            const label bpI = nodesToMap[i];
+            const label nPatches = pointPatches.sizeOfRow(bpI);
 
+            if( protectedPoints_.found(bpI) ) ++nBlNoBl;
+            else if( nPatches == 0 ) ++nNonManif;
+            else if( nPatches == 1 ) ++nSingle;
+            else if( nPatches > 2 ) ++nCorner;
+            else if( blNeutralPoints_.found(bpI) ) ++nBlNeutral;
+            else ++nTwoPatch;
+        }
+        DiagInfo << "BoundaryPointClassifier: "
+             << nSingle    << " single-patch, "
+             << nTwoPatch  << " two-patch-edge, "
+             << nCorner    << " multi-patch-corner, "
+             << nBlNoBl    << " BL/no-BL transition, "
+             << nBlNeutral << " BL/neutral-edge, "
+             << nNonManif  << " non-manifold" << endl;
+    }
 
     // ---------------------------------------------------------------
     // Phase 2: Feature curve extraction
     // Build list of feature edge segments -- boundary edges where
-    // adjacent faces belong to different patches.
+    // adjacent faces belong to different patches. Only the corners below
+    // look at them.
     // ---------------------------------------------------------------
     const edgeList& meshEdges = surfaceEngine_.edges();
     const VRWGraph& edgeFaces = surfaceEngine_.edgeFaces();
@@ -800,14 +796,18 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
     // Compute patch diversity immediately after facePatch is available
     label nPatchedFaces2 = 0;
     label nUniquePatchVals = 0;
+    if( cornerInList )
     {
-        labelHashSet seen;
+        // (their numbers are few: a mark for each)
+        std::vector<char> seen;
         forAll(facePatch, fI)
         {
-            if( facePatch[fI] >= 0 ) ++nPatchedFaces2;
-            seen.insert(facePatch[fI]);
+            const label p = facePatch[fI];
+            if( p >= 0 ) ++nPatchedFaces2;
+            if( p + 1 >= label(seen.size()) ) seen.resize(p + 2, 0);
+            if( p + 1 >= 0 ) seen[p + 1] = 1;
         }
-        nUniquePatchVals = seen.size();
+        nUniquePatchVals = std::count(seen.begin(), seen.end(), char(1));
     }
 
     struct FeatureSeg
@@ -815,14 +815,18 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
         point p0, p1;
         label patchA, patchB;
     };
-    DynList<FeatureSeg> featureSegs;
+    std::vector<FeatureSeg> featureSegs;
 
-    if( nUniquePatchVals > 1 )
+    if( !cornerInList )
+    {
+        // nothing to look for
+    }
+    else if( nUniquePatchVals > 1 )
     {
         // Phase 2A: face-patch data available -- extract from edgeFaces
-        forAll(meshEdges, eI)
+        gatherInOrder<FeatureSeg>(meshEdges.size(), featureSegs, [&](const label eI, std::vector<FeatureSeg>& mine)
         {
-            if( edgeFaces.sizeOfRow(eI) != 2 ) continue;
+            if( edgeFaces.sizeOfRow(eI) != 2 ) return;
             const label fA = edgeFaces(eI, 0);
             const label fB = edgeFaces(eI, 1);
             const label pA = facePatch[fA];
@@ -830,15 +834,15 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
             // Bug #8: guard unassigned boundary faces (facePatch==-1).
             // A -1 patch on either side creates a spurious feature segment
             // that corrupts corner/edge snap targets at unpatched faces.
-            if( pA < 0 || pB < 0 ) continue;
-            if( pA == pB ) continue;
+            if( pA < 0 || pB < 0 ) return;
+            if( pA == pB ) return;
             FeatureSeg seg;
             seg.p0 = allPoints[meshEdges[eI][0]];
             seg.p1 = allPoints[meshEdges[eI][1]];
             seg.patchA = pA;
             seg.patchB = pB;
-            featureSegs.append(seg);
-        }
+            mine.push_back(seg);
+        });
     }
     else
     {
@@ -876,149 +880,14 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
             seg.p1 = allPoints[gp1];
             seg.patchA = p0a;
             seg.patchB = p0b;
-            featureSegs.append(seg);
+            featureSegs.push_back(seg);
         }
     }
 
-    Info << "Feature curve extraction: "
+    if( cornerInList ) Info << "Feature curve extraction: "
          << featureSegs.size() << " feature edge segments"
          << " (patched faces: " << nPatchedFaces2
          << ", unique patch IDs: " << nUniquePatchVals << ")" << endl;
-
-    // Helper: project point p onto nearest point on segment (a,b)
-    auto projectOntoSegment = [](const point& p, const point& a, const point& b) -> point
-    {
-        const vector ab = b - a;
-        const scalar len2 = magSqr(ab);
-        if( len2 < VSMALL ) return a;
-        const scalar tRaw = ((p-a) & ab) / len2;
-        const scalar t = Foam::max(scalar(0), Foam::min(scalar(1), tRaw));
-        return a + t*ab;
-    };
-
-    // ---------------------------------------------------------------
-    // Phase 3 dry-run: feature curve projection statistics
-    // For every TWO_PATCH_EDGE point, find nearest feature segment
-    // matching its patch pair. Report distance stats. No movement.
-    // ---------------------------------------------------------------
-    if( featureSegs.size() > 0 && nTwoPatch > 0 )
-    {
-        const labelList& bp2 = surfaceEngine_.boundaryPoints();
-        const pointFieldPMG& pts2 = surfaceEngine_.points();
-        label nMatched = 0, nMissed = 0;
-        scalar sumDist = 0, maxDist = 0;
-        label nLargeMoves = 0;
-
-        forAll(nodesToMap, i)
-        {
-            const label bpI = nodesToMap[i];
-            if( pointClass[bpI] != CLS_TWOPATCH ) continue;
-
-            const point& p = pts2[bp2[bpI]];
-            const label pA = pointPatches(bpI, 0);
-            const label pB = pointPatches(bpI, 1);
-
-            // Find nearest feature segment matching this patch pair
-            scalar bestDSq(GREAT);
-            point bestProj(p);
-            bool found = false;
-
-            forAll(featureSegs, sI)
-            {
-                const FeatureSeg& seg = featureSegs[sI];
-                bool match =
-                    (seg.patchA==pA && seg.patchB==pB) ||
-                    (seg.patchA==pB && seg.patchB==pA);
-                if( !match ) continue;
-                const point proj = projectOntoSegment(p, seg.p0, seg.p1);
-                const scalar dSq2 = magSqr(proj - p);
-                if( dSq2 < bestDSq )
-                { bestDSq = dSq2; bestProj = proj; found = true; }
-            }
-
-            if( found )
-            {
-                ++nMatched;
-                const scalar d = Foam::sqrt(bestDSq);
-                sumDist += d;
-                if( d > maxDist ) maxDist = d;
-                if( d > 0.001 ) ++nLargeMoves;
-            }
-            else
-                ++nMissed;
-        }
-
-        Info << "FeatureProjectionDryRun:"
-             << " two-patch checked=" << (nMatched+nMissed)
-             << " matched=" << nMatched
-             << " missed=" << nMissed
-             << " avgDist=" << (nMatched>0 ? sumDist/nMatched : 0)
-             << " maxDist=" << maxDist
-             << " largeMoves(>1mm)=" << nLargeMoves << endl;
-
-        // Corner dry-run: inspect multi-patch corner relation to
-        // incident feature-curve endpoints. No movement.
-        if( nCorner > 0 )
-        {
-            Info << "CornerDryRun:" << endl;
-            forAll(nodesToMap, i)
-            {
-                const label bpI = nodesToMap[i];
-                if( pointClass[bpI] != CLS_CORNER ) continue;
-                const point& p = pts2[bp2[bpI]];
-                scalar bestSegDSq(GREAT);
-                point bestSegProj(p);
-                scalar bestEndDSq(GREAT);
-                point bestEndPoint(p);
-                label nIncidentSegs = 0;
-                Info << "  corner bpI=" << bpI << " p=" << p << " patches=(";
-                forAllRow(pointPatches, bpI, ppI)
-                    Info << pointPatches(bpI, ppI)
-                         << (ppI+1<pointPatches.sizeOfRow(bpI) ? "," : "");
-                Info << ")" << endl;
-                forAll(featureSegs, sI)
-                {
-                    const FeatureSeg& seg = featureSegs[sI];
-                    bool hasA=false, hasB=false;
-                    forAllRow(pointPatches, bpI, ppI)
-                    {
-                        const label pI = pointPatches(bpI, ppI);
-                        if( pI==seg.patchA ) hasA=true;
-                        if( pI==seg.patchB ) hasB=true;
-                    }
-                    if( !hasA || !hasB ) continue;
-                    ++nIncidentSegs;
-                    const point proj = projectOntoSegment(p, seg.p0, seg.p1);
-                    const scalar dSqSeg = magSqr(proj - p);
-                    if( dSqSeg < bestSegDSq ) { bestSegDSq=dSqSeg; bestSegProj=proj; }
-                    const scalar dSq0 = magSqr(seg.p0 - p);
-                    const scalar dSq1 = magSqr(seg.p1 - p);
-                    if( dSq0 < bestEndDSq ) { bestEndDSq=dSq0; bestEndPoint=seg.p0; }
-                    if( dSq1 < bestEndDSq ) { bestEndDSq=dSq1; bestEndPoint=seg.p1; }
-                }
-                Info << "    incidentSegs=" << nIncidentSegs
-                     << " nearestSegDist=" << Foam::sqrt(bestSegDSq)
-                     << " nearestEndDist=" << Foam::sqrt(bestEndDSq)
-                     << " nearestEndpoint=" << bestEndPoint << endl;
-            }
-        }
-    }
-
-    //- find corner and edge points
-    labelLongList selectedCorners, selectedEdges;
-    forAll(nodesToMap, i)
-    {
-        if( cornerPoints.found(nodesToMap[i]) )
-        {
-            treatedPoint[nodesToMap[i]] = true;
-            selectedCorners.append(nodesToMap[i]);
-        }
-        else if( edgePoints.found(nodesToMap[i]) )
-        {
-            treatedPoint[nodesToMap[i]] = true;
-            selectedEdges.append(nodesToMap[i]);
-        }
-    }
 
     //- map the remaining selected points
     const labelList& bPoints = surfaceEngine_.boundaryPoints();
@@ -1052,15 +921,15 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
     // Preserve legacy distributed behaviour serially per MPI rank.
     // The non-MPI path may parallelize because it performs no live
     // point mutation until after the parallel compute phase.
-    # pragma omp parallel for if( size > 1000 && !Pstream::parRun() ) \
+    # pragma omp parallel for if( size > 200 && !Pstream::parRun() ) \
     shared(parallelBndNodes) \
-    schedule(dynamic, Foam::max(1, size / (3 * omp_get_max_threads())))
+    schedule(dynamic, 32)
     # endif
     forAll(nodesToMap, nI)
     {
         const label bpI = nodesToMap[nI];
 
-        if( treatedPoint[bpI] )
+        if( treatedPoint[nI] )
             continue;
 
         const point& p = points[bPoints[bpI]];
@@ -1070,7 +939,7 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
 
         // Multi-patch corner: snap to nearest incident feature endpoint.
         // Constrained topology motion -- not nearest-patch projection.
-        if( pointClass[bpI] == CLS_CORNER && featureSegs.size() > 0 )
+        if( featureSegs.size() > 0 && isCorner(bpI) )
         {
             scalar localLen(GREAT);
             forAllRow(ppGraph, bpI, ppI)
@@ -1084,7 +953,7 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
             // Pass 1: strict -- both segment patches in corner patch set
             scalar strictEndDSq(GREAT);
             point strictEndPt(p);
-            forAll(featureSegs, sI)
+            for(label sI=0;sI<label(featureSegs.size());++sI)
             {
                 const FeatureSeg& seg = featureSegs[sI];
                 bool hasA=false, hasB=false;
@@ -1106,7 +975,7 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
             {
                 // Pass 2: relaxed -- one patch matches, tight distance cap
                 const scalar relaxedCap = 0.1*localLen;
-                forAll(featureSegs, sI)
+                for(label sI=0;sI<label(featureSegs.size());++sI)
                 {
                     const FeatureSeg& seg = featureSegs[sI];
                     bool hasAny=false;
@@ -1138,7 +1007,7 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
                         bpI,
                         bestEndPt
                     );
-                    treatedPoint[bpI] = true;
+                    treatedPoint[nI] = 1;
                 }
                 else
                 {
@@ -1244,7 +1113,7 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
                 cornerProjectedPoints[nI]
             );
 
-            treatedPoint[bpI] = true;
+            treatedPoint[nI] = 1;
         }
 
         label nCandidates = 0;
@@ -1321,10 +1190,9 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
             if( debugCornerSnap )
             {
             Info << "  selCorner bpI=" << bpI
-                 << " cls=" << pointClass[bpI]
-                 << " CLS_CORNER=" << CLS_CORNER << endl;
+                 << " corner=" << isCorner(bpI) << endl;
             }
-            if( pointClass[bpI] != CLS_CORNER )
+            if( !isCorner(bpI) )
             { remainingCorners.append(bpI); continue; }
             const point& cp = points[bPoints[bpI]];
             scalar localLen(GREAT);
@@ -1335,7 +1203,7 @@ void meshSurfaceMapper::mapVerticesOntoSurfacePatches
             }
             scalar bestEndDSq(GREAT);
             point bestEndPt(cp);
-            forAll(featureSegs, sI)
+            for(label sI=0;sI<label(featureSegs.size());++sI)
             {
                 const FeatureSeg& seg = featureSegs[sI];
                 bool hasA=false, hasB=false;
@@ -1840,15 +1708,21 @@ void meshSurfaceMapper::smoothSinglePatchPoints(const label nIterations)
         nRejectedVolumeGate = 0;
         nTouchingExistingBad = 0;
         minAcceptedPositiveRatio = GREAT;
-        forAll(bPoints, bpI)
+        // (points that share a cell never at the same time: a point reads its
+        // neighbours on the surface and the cells around it)
+        struct counts { label moved = 0, faceGate = 0, volumeGate = 0, touching = 0; scalar least = GREAT; char apart[64]; };
+        std::vector<counts> of(meshSurfaceEngineModifier::threads());
+        sMod.eachInGroups(allBndPts, [&](const label bpI, const label thread)
         {
+            counts& count = of[thread];
+
             // Lock: corners, edge points, BL/no-BL, non-manifold
-            if( cornerPts.found(bpI) ) continue;
-            if( edgePts.found(bpI)   ) continue;
+            if( cornerPts.found(bpI) ) return;
+            if( edgePts.found(bpI)   ) return;
             if( !protectedPoints_.empty() &&
-                 protectedPoints_.found(bpI) ) continue;
+                 protectedPoints_.found(bpI) ) return;
             // Only smooth single-patch points
-            if( pPatches.sizeOfRow(bpI) != 1 ) continue;
+            if( pPatches.sizeOfRow(bpI) != 1 ) return;
             const label myPatch = pPatches(bpI, 0);
 
             // Laplacian: average of same-patch neighbors
@@ -1868,7 +1742,7 @@ void meshSurfaceMapper::smoothSinglePatchPoints(const label nIterations)
                     ++nNei;
                 }
             }
-            if( nNei < 2 ) continue;
+            if( nNei < 2 ) return;
             avg /= scalar(nNei);
 
             // Project averaged position back onto own patch
@@ -1896,9 +1770,8 @@ void meshSurfaceMapper::smoothSinglePatchPoints(const label nIterations)
                 )
             )
             {
-                ++nRejected;
-                ++nRejectedFaceGate;
-                continue;
+                ++count.faceGate;
+                return;
             }
 
             if( !Pstream::parRun() )
@@ -1917,14 +1790,13 @@ void meshSurfaceMapper::smoothSinglePatchPoints(const label nIterations)
 
                 if( touchesExistingBad )
                 {
-                    ++nTouchingExistingBad;
+                    ++count.touching;
                 }
 
                 if( !preservesVolume )
                 {
-                    ++nRejected;
-                    ++nRejectedVolumeGate;
-                    continue;
+                    ++count.volumeGate;
+                    return;
                 }
 
                 sMod.moveBoundaryVertexNoUpdate
@@ -1933,14 +1805,14 @@ void meshSurfaceMapper::smoothSinglePatchPoints(const label nIterations)
                     projected
                 );
 
-                ++nMoved;
+                ++count.moved;
 
                 if( minPositiveRatio < GREAT )
                 {
-                    minAcceptedPositiveRatio =
+                    count.least =
                         Foam::min
                         (
-                            minAcceptedPositiveRatio,
+                            count.least,
                             minPositiveRatio
                         );
                 }
@@ -1955,9 +1827,19 @@ void meshSurfaceMapper::smoothSinglePatchPoints(const label nIterations)
                     projected
                 );
 
-                ++nMoved;
+                ++count.moved;
             }
+        });
+        for(const counts& c : of)
+        {
+            nMoved += c.moved;
+            nRejectedFaceGate += c.faceGate;
+            nRejectedVolumeGate += c.volumeGate;
+            nTouchingExistingBad += c.touching;
+            minAcceptedPositiveRatio = Foam::min(minAcceptedPositiveRatio, c.least);
         }
+        nRejected = nRejectedFaceGate + nRejectedVolumeGate;
+
         sMod.updateGeometry(allBndPts);
         Info
             << "[SINGLE_PATCH_SMOOTH_TRANSACTION]"

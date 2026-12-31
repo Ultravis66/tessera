@@ -107,6 +107,15 @@ public:
         //- check if a boundBox intersects or is inside the object
         bool intersectsObject(const boundBox&) const;
 
+        //- the sphere's own box (a box is inside when its centre is)
+        virtual bool centreBounds(point& lo, point& hi) const
+        {
+            const scalar r = mag(radius_)*(1 + 1e-9) + 1e-12*mag(centre_);
+            lo = centre_ - vector(r, r, r);
+            hi = centre_ + vector(r, r, r);
+            return true;
+        }
+
     //- Return as dictionary of entries
         dictionary dict(bool ignoreType = false) const;
 

@@ -51,7 +51,12 @@ struct meshQualitySettings
     scalar targetMaxSkewness = 3.5;
     scalar maxAcceptableSkewness = 3.8;
     label maxRefinementPasses = 4;
+
+    //- of those, how many may be made only for faces that fail the
+    //  tetrahedron decomposition, on a mesh that passes otherwise
+    label faceTetPasses = 0;
     scalar minRefinementCellSize = 0;
+    bool minRefinementAsked = false;            // given in the dictionary: never gone below
 
     //- repair the kept mesh locally when it still fails regular checkMesh
     bool validityGate = true;
@@ -64,18 +69,46 @@ struct meshQualitySettings
         const scalar maxCellSize = meshDict.found("maxCellSize")
             ? readScalar(meshDict.lookup("maxCellSize")) : 1.0;
         minRefinementCellSize = maxCellSize/256.0;
-
-        if( meshDict.isDict("cutCell") )
+        // (and no coarser than a quarter of the smallest cells asked for: round a body in a far field of 4 m
+        // cells the limit was 16 mm, with 1 mm cells at the wall, and no bad place could be refined at all)
         {
-            const dictionary& cutDict = meshDict.subDict("cutCell");
-            cutCells = cutDict.lookupOrDefault<Switch>("enabled", false);
+            scalar smallest = maxCellSize;
+            const word cellSizeKey("cellSize");
+            if( meshDict.found("boundaryCellSize") )
+                smallest = Foam::min(smallest, readScalar(meshDict.lookup("boundaryCellSize")));
+            for( const word& name : {word("localRefinement"), word("objectRefinements")} )
+            {
+                if( !meshDict.isDict(name) ) continue;
+                const dictionary& d = meshDict.subDict(name);
+                forAllConstIter(dictionary, d, it)
+                    if( it().isDict() && it().dict().found(cellSizeKey) )
+                        smallest = Foam::min(smallest, readScalar(it().dict().lookup(cellSizeKey)));
+            }
+            // (a quarter of the cells that are made for it: halvings of maxCellSize. Asked for 4.01 mm the grid has
+            // cells of 4 mm, and a quarter of what was asked, 1.0025 mm, refused every cell of 1 mm: the repairs of
+            // a car stopped at 2 mm in gaps of 4.3 mm)
+            if( smallest > 0 && maxCellSize > 0 )
+            {
+                scalar made = maxCellSize;
+                while( made > smallest*(1 + SMALL) ) made *= 0.5;
+                minRefinementCellSize = Foam::min
+                (
+                    minRefinementCellSize, 0.25*(made < smallest*(1 - 1e-9) ? made*(1 - 1e-9) : smallest)
+                );
+            }
         }
+
         if( meshDict.isDict("boundaryLayers") )
         {
-            // the offsetLayers method is built on cut cells
+            // the offsetLayers method is built on cut cells, unless they are switched off
             const dictionary& blDict = meshDict.subDict("boundaryLayers");
             if( blDict.lookupOrDefault<word>("boundaryLayerArchitecture", "legacyEnhanced") == "offsetLayers" )
                 cutCells = true;
+        }
+        if( meshDict.isDict("cutCell") )
+        {
+            const dictionary& cutDict = meshDict.subDict("cutCell");
+            cutCells = cutDict.lookupOrDefault<Switch>("enabled", cutCells);
         }
         if( !meshDict.isDict("meshQuality") )
             return;
@@ -87,7 +120,9 @@ struct meshQualitySettings
             "maxAcceptableSkewness", Foam::max(3.8, targetMaxSkewness)
         );
         maxRefinementPasses = d.lookupOrDefault<label>("maxRefinementPasses", 4);
+        faceTetPasses = d.lookupOrDefault<label>("faceTetPasses", 0);
         validityGate = d.lookupOrDefault<Switch>("validityGate", true);
+        minRefinementAsked = d.found("minRefinementCellSize");
         minRefinementCellSize = d.lookupOrDefault<scalar>
         (
             "minRefinementCellSize", minRefinementCellSize

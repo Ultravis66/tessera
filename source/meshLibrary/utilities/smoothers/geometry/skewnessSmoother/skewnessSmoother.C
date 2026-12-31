@@ -25,9 +25,12 @@ License
 \*---------------------------------------------------------------------------*/
 
 #include "skewnessSmoother.H"
+#include "localFaceQuality.H"
 #include "polyMeshGenAddressing.H"
 #include "demandDrivenData.H"
 #include "DynList.H"
+#include "threadBudget.H"
+#include "parallelLists.H"
 
 #include <algorithm>
 #include <cmath>
@@ -102,6 +105,13 @@ skewnessSmoother::skewnessSmoother(polyMeshGen& mesh)
 }
 
 
+skewnessSmoother::skewnessSmoother(polyMeshGen& mesh, geometryOnly)
+:
+    mesh_(mesh),
+    boundaryPoint_()
+{}
+
+
 // * * * * * * * * * * * * Private Member Functions  * * * * * * * * * * * * //
 
 void skewnessSmoother::faceCentreAndArea
@@ -163,8 +173,13 @@ void skewnessSmoother::cellCentreAndVolume
     const cell& cFaces = mesh_.cells()[cellI];
     const labelList& owner = mesh_.owner();
 
-    std::vector<point> fc(cFaces.size());
-    std::vector<vector> fa(cFaces.size());
+    // (on the stack but for the largest cells: called for every trial move of a point)
+    const label most = 48;
+    alignas(point) char fcHere[most*sizeof(point)], faHere[most*sizeof(vector)];
+    std::vector<point> fcMore(cFaces.size() > most ? cFaces.size() : 0);
+    std::vector<vector> faMore(fcMore.size());
+    point* fc = fcMore.empty() ? reinterpret_cast<point*>(fcHere) : fcMore.data();
+    vector* fa = faMore.empty() ? reinterpret_cast<vector*>(faHere) : faMore.data();
     point cEst = vector::zero;
     forAll(cFaces, i)
     {
@@ -196,7 +211,8 @@ skewnessSmoother::localQuality skewnessSmoother::evaluate
 (
     const labelList& cells,
     const labelList& faces,
-    const scalar target
+    const scalar target,
+    std::vector<label>* failedQuads
 ) const
 {
     const labelList& owner = mesh_.owner();
@@ -260,6 +276,11 @@ skewnessSmoother::localQuality skewnessSmoother::evaluate
         {
             const point& neiCc = centreOf(nei);
             pyramid(fa & (neiCc - fc));
+            // A centre can cross a triangle without inverting the whole
+            // pyramid. Both centres here belong to this exact trial.
+            if( failedQuads && mesh_.faces()[faceI].size()==4
+             && !localRepair::decomposes(mesh_.faces()[faceI],points,fc,ownCc,neiCc,true) )
+                failedQuads->push_back(i);
 
             const vector d = neiCc - ownCc;
             const scalar ortho = (d & fa)/(mag(d)*mag(fa) + rootVSmall);
@@ -388,7 +409,8 @@ bool skewnessSmoother::improveGroup
 (
     const labelList& group,
     const vector& n,
-    const scalar target
+    const scalar target,
+    const bool protectQuads
 )
 {
     const polyMeshGenAddressing& addr = mesh_.addressingData();
@@ -428,7 +450,9 @@ bool skewnessSmoother::improveGroup
             if( !groupSet.count(q) )
                 minEdge = Foam::min(minEdge, mag(points[q] - points[group[gI]]));
         }
-    if( minEdge >= GREAT || minEdge <= 0 )
+    // (an edge so short that a ten-thousandth of it is lost beside the coordinates has no slope to measure: the
+    // difference below was divided by it and stopped the program)
+    if( minEdge >= GREAT || !(1e-4*minEdge > SMALL*(minEdge + mag(points[group[0]]))) )
         return false;
 
     pointField original(group.size());
@@ -441,7 +465,8 @@ bool skewnessSmoother::improveGroup
     };
     const tensor project = (mag(n) > 0) ? tensor(I - sqr(n)) : tensor(I);
 
-    const localQuality before = evaluate(localCells, localFaces, target);
+    std::vector<label> oldQuads, newQuads;
+    const localQuality before = evaluate(localCells, localFaces, target, protectQuads ? &oldQuads : nullptr);
     auto acceptable = [&](const localQuality& after)
     {
         if( after.nInvalid < before.nInvalid )
@@ -481,8 +506,22 @@ bool skewnessSmoother::improveGroup
     for(label trial = 0; trial < 12; ++trial, step *= 0.5)
     {
         displace(step*dir);
-        if( acceptable(evaluate(localCells, localFaces, target)) )
+        newQuads.clear();
+        if( acceptable(evaluate(localCells, localFaces, target, protectQuads ? &newQuads : nullptr)) )
         {
+            // Compare positions in the same local face list, in scan
+            // order. Never trade one failed shared quad for a new one.
+            if( protectQuads && !std::includes(oldQuads.begin(),oldQuads.end(),newQuads.begin(),newQuads.end()) )
+            {
+                # ifdef USE_OMP
+                # pragma omp atomic
+                # endif
+                ++quadBacktracks_;
+                continue;
+            }
+            # ifdef USE_OMP
+            # pragma omp critical(skewnessOriginal)
+            # endif
             forAll(group, gI)
                 original_.emplace(group[gI], original[gI]);
             return true;
@@ -496,83 +535,124 @@ bool skewnessSmoother::improveGroup
 
 // * * * * * * * * * * * * * * Member Functions  * * * * * * * * * * * * * * //
 
-label skewnessSmoother::smooth(const scalar target, const label maxSweeps)
+label skewnessSmoother::smooth
+(
+    const scalar target, const label maxSweeps, const bool protectQuads
+)
 {
+    quadBacktracks_=0;
     const labelList& owner = mesh_.owner();
     const labelList& neighbour = mesh_.neighbour();
     const faceListPMG& faces = mesh_.faces();
     const cellListPMG& cells = mesh_.cells();
 
-    // Skewness / inversion of one face with the current geometry
-    std::unordered_map<label, point> centreCache;
+    // Skewness / inversion of one face with the current geometry. The
+    // centre of every cell, kept until a point of the cell moves (a list
+    // with a flag per cell: the same centres as a cache by cell label).
+    const label nCells = cells.size();
+    pointField centreCache(nCells);
+    std::vector<char> centreKnown(nCells, 0);
     auto centreOf = [&](const label cellI) -> const point&
     {
-        auto it = centreCache.find(cellI);
-        if( it == centreCache.end() )
+        if( !centreKnown[cellI] )
         {
-            point c; scalar v;
-            cellCentreAndVolume(cellI, c, v);
-            it = centreCache.emplace(cellI, c).first;
+            scalar v;
+            cellCentreAndVolume(cellI, centreCache[cellI], v);
+            centreKnown[cellI] = 1;
         }
-        return it->second;
+        return centreCache[cellI];
     };
-    auto badness = [&](const label faceI) -> scalar
+    // (with every centre known: reads only, safe on several threads)
+    auto badnessOf = [&](const label faceI, auto&& centre) -> scalar
     {
         point fc; vector fa;
         faceCentreAndArea(faceI, fc, fa);
         const label nei = neighbour[faceI];
-        const point& co = centreOf(owner[faceI]);
+        const point& co = centre(owner[faceI]);
         const bool inverted =
-            (fa & (fc - co)) <= 0 || (nei >= 0 && (fa & (centreOf(nei) - fc)) <= 0);
+            (fa & (fc - co)) <= 0 || (nei >= 0 && (fa & (centre(nei) - fc)) <= 0);
         if( inverted )
             return GREAT;   // repair these first
         return faceSkewness
         (
             faces[faceI], mesh_.points(), fc, fa, co,
-            nei >= 0 ? &centreOf(nei) : nullptr
+            nei >= 0 ? &centre(nei) : nullptr
         );
     };
+    auto badness = [&](const label faceI) -> scalar
+    {
+        return badnessOf(faceI, centreOf);
+    };
+
+    const int nThreads = threadBudget::requested();
 
     // Sweep 0: every face. Later sweeps: only faces whose geometry could
     // have changed (faces of cells touching moved points) and faces still bad.
+    // (sweep 0 on the threads: each cell's centre, each face's badness; the
+    // bad faces are then taken in face order)
     std::unordered_map<label, scalar> badFaces;
     {
-        const label nCells = cells.size();
-        pointField cc(nCells);
         # ifdef USE_OMP
-        # pragma omp parallel for schedule(dynamic, 100)
+        # pragma omp parallel for num_threads(nThreads) schedule(dynamic, 100)
         # endif
         for(label cellI = 0; cellI < nCells; ++cellI)
         {
             scalar v;
-            cellCentreAndVolume(cellI, cc[cellI], v);
+            cellCentreAndVolume(cellI, centreCache[cellI], v);
+            centreKnown[cellI] = 1;
         }
-        forAll(cc, cellI)
-            centreCache.emplace(cellI, cc[cellI]);
-        forAll(faces, faceI)
+        auto knownCentre = [&](const label cellI) -> const point&
         {
-            const scalar b = badness(faceI);
-            if( b > target )
-                badFaces[faceI] = b;
-        }
+            return centreCache[cellI];
+        };
+        std::vector<scalar> b(faces.size());
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nThreads) schedule(static, 4096)
+        # endif
+        for(label faceI = 0; faceI < faces.size(); ++faceI)
+            b[faceI] = badnessOf(faceI, knownCentre);
+        forAll(faces, faceI)
+            if( b[faceI] > target )
+                badFaces[faceI] = b[faceI];
     }
 
     // Columns of boundary-layer points over flat wall points (built once;
-    // topology does not change while smoothing)
+    // topology does not change while smoothing). Each point's normal and
+    // column on the threads (reads only), the maps filled in point order.
     std::unordered_map<label, label> columnBase;
     std::unordered_map<label, std::pair<vector, labelList>> columns;
-    forAll(boundaryPoint_, pointI)
     {
-        if( !boundaryPoint_[pointI] )
-            continue;
-        const vector n = flatBoundaryNormal(pointI);
-        if( mag(n) < 0.5 )
-            continue;
-        labelList group(1, label(pointI));
-        group.append(layerColumn(pointI, n));
-        forAll(group, i)
-            columnBase[group[i]] = pointI;
-        columns.emplace(pointI, std::make_pair(n, group));
+        mesh_.addressingData().pointFaces();
+        mesh_.addressingData().pointPoints();
+        const label nPts = boundaryPoint_.size();
+        List<vector> normalOf(nPts, vector::zero);
+        List<labelList> columnOf(nPts);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nThreads) schedule(dynamic, 256)
+        # endif
+        for(label pointI = 0; pointI < nPts; ++pointI)
+        {
+            if( !boundaryPoint_[pointI] )
+                continue;
+            const vector n = flatBoundaryNormal(pointI);
+            if( mag(n) < 0.5 )
+                continue;
+            normalOf[pointI] = n;
+            columnOf[pointI] = layerColumn(pointI, n);
+        }
+        forAll(boundaryPoint_, pointI)
+        {
+            if( !boundaryPoint_[pointI] )
+                continue;
+            const vector& n = normalOf[pointI];
+            if( mag(n) < 0.5 )
+                continue;
+            labelList group(1, label(pointI));
+            group.append(columnOf[pointI]);
+            forAll(group, i)
+                columnBase[group[i]] = pointI;
+            columns.emplace(pointI, std::make_pair(n, group));
+        }
     }
 
     const VRWGraph& cellPoints = mesh_.addressingData().cellPoints();
@@ -609,30 +689,64 @@ label skewnessSmoother::smooth(const scalar target, const label maxSweeps)
                 walls.push_back(it->second);
         }
 
-        const std::size_t movedBefore = movedPoints_.size();
+        // The wall columns, then the inner points: each as soon as those before it that touch the same cells
+        // are done.
+        const label nWalls = walls.size();
+        std::vector<label> inner;
+        for(const label pointI : candidates)
+            if( !boundaryPoint_[pointI] ) inner.push_back(pointI);
+        std::vector<char> moved(nWalls + inner.size(), 0);
+        inTurn
+        (
+            moved.size(),
+            [&](const label i, const auto& add)
+            {
+                auto cellsOf = [&](const label pointI)
+                {
+                    for(label k = 0; k < pointCells.sizeOfRow(pointI); ++k)
+                    {
+                        const label cellI = pointCells(pointI, k);
+                        add(cellI, true);
+                        const cell& c = cells[cellI];
+                        forAll(c, fI)
+                        {
+                            const label other = owner[c[fI]] == cellI ? neighbour[c[fI]] : owner[c[fI]];
+                            if( other >= 0 ) add(other, false);
+                        }
+                    }
+                };
+                if( i >= nWalls ) return cellsOf(inner[i - nWalls]);
+                const labelList& column = columns.at(walls[i]).second;
+                forAll(column, k) cellsOf(column[k]);
+            },
+            [&](const label i, const int)
+            {
+                if( i >= nWalls )
+                {
+                    moved[i] = improveGroup(labelList(1, inner[i - nWalls]), vector::zero, target, protectQuads);
+                    return;
+                }
+                const auto& col = columns.at(walls[i]);
+                moved[i] = improveGroup(col.second, col.first, target, protectQuads);
+            }
+        );
+
         std::vector<label> movedNow;
         label movedThisSweep = 0, slidThisSweep = 0;
-        for(const label wallI : walls)
+        for(label i = 0; i < label(moved.size()); ++i)
         {
-            const auto& col = columns.at(wallI);
-            if( improveGroup(col.second, col.first, target) )
-            {
-                ++slidThisSweep;
-                forAll(col.second, i) movedNow.push_back(col.second[i]);
-            }
-        }
-        for(const label pointI : candidates)
-        {
-            if( boundaryPoint_[pointI] )
-                continue;
-            if( improveGroup(labelList(1, pointI), vector::zero, target) )
+            if( !moved[i] ) continue;
+            if( i >= nWalls )
             {
                 ++movedThisSweep;
-                movedNow.push_back(pointI);
+                movedNow.push_back(inner[i - nWalls]);
+                continue;
             }
+            ++slidThisSweep;
+            const labelList& column = columns.at(walls[i]).second;
+            forAll(column, k) movedNow.push_back(column[k]);
         }
         movedThisSweep += slidThisSweep;
-        (void)movedBefore;
 
         Info<< "Skewness smoothing sweep " << sweep << ": " << label(bad.size())
             << " faces above " << target << ", worst " << bad.front().first
@@ -653,7 +767,7 @@ label skewnessSmoother::smooth(const scalar target, const label maxSweeps)
         }
         for(const label cellI : dirtyCells)
         {
-            centreCache.erase(cellI);
+            centreKnown[cellI] = 0;
             forAll(cells[cellI], i)
                 recheck.insert(cells[cellI][i]);
         }
@@ -670,6 +784,9 @@ label skewnessSmoother::smooth(const scalar target, const label maxSweeps)
     }
 
     mesh_.clearAddressingData();
+    if( quadBacktracks_ )
+        Info<< "Shared quadrilateral protection: " << quadBacktracks_
+            << " proposed point moves shortened or rejected" << endl;
     return nMoved;
 }
 

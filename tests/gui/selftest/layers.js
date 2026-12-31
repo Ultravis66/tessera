@@ -160,12 +160,28 @@ export async function run(ctx) {
     const cutg = group('Cut cells');
     if (t.check(!!cutg, 'there is a Cut cells group in Settings')) {
       cutg.open = true;
-      const use = t.all('.setting', cutg).find((d) => d.querySelector('.lbl').textContent.includes('Use cut cells'));
-      if (t.check(!!use, 'with the switch "Use cut cells"')) {
-        t.check(use.querySelector('select').disabled && use.querySelector('select').value === 'On',
-          'Offset layers displays cut cells as on and required');
-        t.check(use.querySelector('.lbl').textContent.includes('required by Offset layers'), 'the switch explains why');
-      }
+      // (the switch itself is Snapped / Cut cell at the top: once, not here as well)
+      t.check(!row('cutCell / enabled'), 'the switch for cut cells is not repeated there');
+      const choose = (v) => { const r = t.one('#meshPath input[value="' + v + '"]'); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); };
+      const picked = () => (t.one('#meshPath input:checked') || {}).value + ', ' + (t.one('.smethod .card.active') || { dataset: {} }).dataset.k;
+      const offered = () => t.all('.smethod .card').map((c) => c.dataset.k).join(' ');
+      t.check(offered() === 'legacyEnhanced constraintPlanner offsetLayers', 'Cut cell offers offset layers, and not the original legacy (' + offered() + ')');
+      choose('snapped');
+      await t.sleep(200);
+      t.check(picked() === 'snapped, constraintPlanner' && S.edits['cutCell/enabled'] === undefined, 'Snapped takes the constraint planner instead of offset layers (' + picked() + ')');
+      t.check(offered() === 'legacy legacyEnhanced constraintPlanner' && /Offset layers require Cut cell/.test(t.one('.smethod .layerCompatibility').textContent), 'and does not offer offset layers (' + offered() + ')');
+      choose('cut');
+      await t.sleep(200);
+      t.check(picked() === 'cut, offsetLayers' && S.edits['cutCell/enabled'] === undefined, 'Cut cell brings the offset layers back (' + picked() + ')');
+      // a dictionary written by hand with offset layers on a snapped mesh: said, and still not offered
+      S.edits['cutCell/enabled'] = false;
+      t.change(t.one('.setup input[data-layer=thicknessRatio]'), '1.28');
+      await t.sleep(300);
+      t.check(picked() === 'snapped, undefined' && offered() === 'legacy legacyEnhanced constraintPlanner' && /makes them with the Constraint planner/.test(t.one('.smethod .cards').textContent),
+        'a case that has them written with Snapped is told what the mesher makes of it (' + picked() + ')');
+      choose('cut');
+      await t.sleep(200);
+      t.check(picked() === 'cut, offsetLayers', 'and Cut cell shows them (' + picked() + ')');
       const e = S.schemaIndex.get('/cutCell enabled');
       t.check(e && /LIMITS/.test(e.help) && /Sharp edges/.test(e.help), 'its help states the limits');
       t.check(!t.all('#experimentalBody .setting .lbl').some((l) => l.title === 'cutCell / enabled'), 'it is no longer under Experimental');
@@ -174,8 +190,7 @@ export async function run(ctx) {
     // the same warnings before a run, and in Check settings
     t.click('#discardEdits');
     await t.sleep(400);
-    const normalCut = row('cutCell / enabled');
-    t.check(normalCut && !normalCut.querySelector('select').disabled, 'the saved layer method restores the cut-cell switch');
+    t.check(t.one('#meshPath input[value="snapped"]').checked && t.one('.smethod .card.active').dataset.k !== 'offsetLayers', 'Discard restores the saved path and layer method');
     t.click('#validateCase');
     await t.until(() => t.modalOpen() && /Settings check/.test(t.one('#modalBody').textContent), 'the settings check');
     t.check(/every patch/.test(t.one('#modalBody').textContent), 'Check settings lists the layer warnings');

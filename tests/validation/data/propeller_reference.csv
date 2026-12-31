@@ -1,0 +1,9 @@
+# Marine propeller of the published marine-propeller-simulation case (README of that repository):
+# D 0.72 m, 42 rad/s (6.6845 rev/s, 401.07 rpm), inflow 2 m/s, water 1000 kg/m3, so J = 0.4155.
+# Both rows are computed results, not measurements: OpenFOAM MRF (steady, thrust 4506 N, torque 735 N m) and
+# STAR-CCM+ rigid body motion (transient, thrust 4520 N, torque 735 N m). KT = T/(rho n^2 D^4), KQ = Q/(rho n^2 D^5).
+# No measured open-water data exist for this propeller; a Wageningen B4-70 estimate gives 4000-4500 N and
+# 480-560 N m (+-10 percent) at this point.
+J,KT,10KQ,eta,source
+0.4155,0.3753,0.8502,0.2919,OpenFOAM MRF (published case)
+0.4155,0.3764,0.8502,0.2928,STAR-CCM+ RBM (published case)

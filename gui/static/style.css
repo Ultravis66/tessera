@@ -14,6 +14,7 @@
   --warn: #f5a524;
   --ok: #3ecf8e;
   --exp: #ff6b4a;
+  --own: #ff5a5f;          /* names of patches with settings of their own */
   --radius: 6px;
   color-scheme: dark;
 }
@@ -27,6 +28,7 @@
   --muted: #5d6b7a;
   --accent: #1f6fb2;
   --accent-dim: #9cc4e6;
+  --own: #c4262c;
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -82,6 +84,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent-dim); }
 .row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
 .row > label { width: 92px; flex: none; color: var(--muted); }
 .row input[type=range] { flex: 1; }
+#repairSite { display: block; margin: 5px 0 10px; }
+#repairPoint { min-width: 0; flex: 1; }
+#findRepairSite { white-space: nowrap; }
+#repairDistance:not(:empty) { color: var(--text); margin: 4px 0; }
 .row.buttons { justify-content: flex-start; gap: 6px; flex-wrap: wrap; }
 .row.buttons .btn { white-space: nowrap; }
 .val { width: 70px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
@@ -97,8 +103,15 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent-dim); }
 .item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; border: 1px solid var(--line); }
-.item input[type=range] { width: 46px; }
+.item input[type=range] { width: 38px; }
 .item .meta { flex: none; }
+#patchList .item.sel, #geomList .item.sel { background: var(--panel2); box-shadow: inset 3px 0 0 var(--accent); }
+#patchList .item.sel .name, #geomList .item.sel .name { font-weight: 700; }
+/* the number beside the slice slider: room for a value such as -0.0123456 beside the arrows */
+#slicePos { flex: 1; min-width: 0; }
+#slicePosNum { flex: 0 0 116px; width: 116px; color: var(--text); }
+/* a patch with layer settings of its own: the name stands out in the long list */
+.ownName { color: var(--own); font-weight: 700; font-size: 13px; margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
 .clickable { cursor: pointer; }
 
 .chip { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; white-space: nowrap; }
@@ -137,13 +150,22 @@ tr.kept td { color: var(--accent); }
   border: 1px solid color-mix(in srgb, var(--exp) 45%, transparent); border-radius: var(--radius);
   padding: 8px 10px; font-weight: 600; font-size: 12px; margin-bottom: 10px; }
 .sticky-actions { position: sticky; bottom: 0; background: var(--panel); padding: 8px 0; border-top: 1px solid var(--line); }
-.sticky-actions .btn { white-space: nowrap; padding: 5px 8px; }
+.sticky-actions .btn { white-space: nowrap; font-size: 12px; padding: 5px; }
 
 /* viewport */
 #viewport { position: relative; background: var(--view-bg); overflow: hidden; }
 #viewport canvas { display: block; }
 #viewToolbar { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; z-index: 3; }
 #viewToolbar .btn { background: color-mix(in srgb, var(--panel) 75%, transparent); }
+body.flow #fitTicked, body:not(.prep) #toggleMeasure, body:not(.prep) #measureBox { display: none; }
+#measureBox { position: absolute; left: 12px; bottom: 34px; z-index: 3; max-width: min(420px, 80%); background: var(--panel);
+  padding: 9px 30px 9px 12px; border: 1px solid var(--line); border-radius: var(--radius); font-size: 12px; line-height: 1.5; }
+#measureBox b { font-size: 14px; }
+#measureBox .muted { color: var(--muted); }
+#measureClose { position: absolute; right: 6px; top: 4px; border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; }
+#viewport.logopen #measureBox { bottom: calc(var(--logh, 34%) + 34px); }
+#viewport.measuring canvas, #viewport.picking canvas { cursor: crosshair; }
+#viewToolbar .btn { white-space: nowrap; }
 #viewToolbar .btn.on { color: var(--accent); border-color: var(--accent-dim); }
 #legend { position: absolute; right: 12px; bottom: 34px; width: 240px; z-index: 3;
   background: color-mix(in srgb, var(--panel) 80%, transparent); padding: 6px 8px; border-radius: var(--radius); border: 1px solid var(--line); }
@@ -151,6 +173,10 @@ tr.kept td { color: var(--accent); }
 #legend .lbl { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 3px; }
 #busy { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 4;
   background: var(--panel); border: 1px solid var(--line); padding: 8px 14px; border-radius: var(--radius); }
+/* the results: in the corner below the colour scale, clear of the picture */
+body.results #busy { top: auto; left: auto; right: 12px; bottom: 6px; transform: none; padding: 1px 10px; font-size: 12px; color: var(--muted); }
+body.results #viewport.logopen #busy { bottom: calc(var(--logh, 34%) + 6px); }
+body.results #viewport.logopen #resLegend { bottom: calc(var(--logh, 34%) + 34px); }
 #hint { position: absolute; bottom: 8px; left: 10px; z-index: 3; pointer-events: none; }
 
 /* assistant */
@@ -192,7 +218,7 @@ pre .add { color: var(--ok); } pre .del { color: var(--danger); }
 
 /* mesher log dock (bottom of the viewer) */
 #logdock { position: absolute; left: 0; right: 0; bottom: 0; height: var(--logh, 34%); z-index: 3; display: flex; flex-direction: column;
-  background: color-mix(in srgb, var(--panel) 93%, transparent); border-top: 1px solid var(--border, #333); }
+  background: var(--panel); border-top: 1px solid var(--border, #333); }
 #logdock[hidden] { display: none !important; }
 #loggrip { height: 5px; cursor: ns-resize; flex: none; }
 #loggrip:hover { background: var(--accent-dim, #345); }
@@ -244,6 +270,10 @@ body.flow .tb-center { display: none !important; }
 #resultsPanel input.short { width: 70px; flex: none; }
 #solvePanel .unit { flex: none; min-width: 34px; }
 #solvePanel .checks, #resultsPanel .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; margin: 4px 0; }
+/* the whole cell of a patch in a list of check boxes takes the click, the box a size that is easy to hit (G27: two
+   clicks on the box of 'upper' did not tick it) */
+#solvePanel .checks label.check, #resultsPanel .checks label.check { width: 100%; min-height: 22px; cursor: pointer; }
+#solvePanel .checks input[type=checkbox], #resultsPanel .checks input[type=checkbox] { width: 16px; height: 16px; margin: 0; flex: none; }
 .sproblems { border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; margin: 8px 0; }
 .sproblems div { margin: 2px 0; }
 .bpatch { border-top: 1px solid var(--line); }
@@ -258,17 +288,61 @@ table.sreview { border-collapse: collapse; width: 100%; margin: 6px 0; font-size
 table.sreview td, table.sreview th { text-align: left; padding: 2px 8px 2px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 textarea.sfile { width: 100%; height: 52vh; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 8px;
   font: 12px/1.35 ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
+/* the files of a case (files.js) */
+.ftree { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 4px; margin: 6px 0; }
+.ftree.tulist { height: 34vh; }
+.ftree .item { display: flex; align-items: center; gap: 6px; padding: 2px 8px; cursor: pointer; font-size: 12px; }
+.ftree .item:hover, .ftree .item.sel { background: var(--panel2); }
+.ftree .item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ftree .item .meta { flex: none; font-size: 11px; }
+.ftree .ffolder .name { font-weight: 600; }
+.ftree .ffile { padding-left: 24px; }
+#fileEditor { position: fixed; inset: 0; z-index: 29; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; }
+#fileEditor[hidden] { display: none; }
+#fileEditor .fbox { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; width: min(1100px, 96vw); height: 92vh; display: flex; flex-direction: column; gap: 6px; }
+#fileEditor .fbox > * { flex: none; }
+#fileEditor .fedit, #feDiff { flex: 1 1 0; min-height: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); font: 12px/18px ui-monospace, Menlo, Consolas, monospace; }
+#fileEditor .fedit { display: flex; }
+#fileEditor .fedit[hidden] { display: none; }
+#fileEditor .grow { flex: 1; }
+#feGutter { max-height: none; border-width: 0; border-radius: 0; background: none; margin: 0; padding: 8px 8px 8px 10px; overflow: hidden; text-align: right; color: var(--muted); border-right: 1px solid var(--line); font: inherit; user-select: none; min-width: 34px; box-sizing: border-box; }
+#feText { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; padding: 8px; margin: 0; background: transparent; color: inherit; font: inherit; white-space: pre; tab-size: 4; }
+#feDiff { max-height: none; }
+#feDiff, .fdiff { margin: 0; padding: 8px; overflow: auto; white-space: pre; }
+.fdiff { max-height: 34vh; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+.dnew { color: var(--ok); } .dold { color: var(--danger); } .dat { color: var(--muted); }
+#feFind { width: 190px; } #feLine { width: 60px; } #feCompare { max-width: 300px; }
+#feLint { max-height: 80px; overflow: auto; }
+.fmsg { margin: 10px 0; color: var(--text); border-left: 3px solid var(--warn); padding: 2px 0 2px 10px; }
+.fmsg.bad { border-left-color: var(--danger); color: var(--text); }
+.fvalid { margin-top: 4px; }
+.fnames { max-height: 130px; overflow: auto; font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; }
+.fnames a, .fnames span { display: inline-block; margin-right: 12px; }
+.fsets .item { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 12px; }
+.fsets .item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 #solveBar { position: absolute; top: 8px; right: 8px; z-index: 5; display: flex;
   border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: color-mix(in srgb, var(--panel) 85%, transparent); }
 #solveBar .btn { border: 0; border-radius: 0; padding: 4px 12px; }
 #solveBar .btn.on { color: var(--accent); background: var(--panel2); }
 #solveMonitor { position: absolute; inset: 0; z-index: 4; background: var(--bg); overflow: auto; padding: 46px 16px 16px; }
-.mon-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+#viewport.logopen #solveMonitor { bottom: var(--logh, 34%); }
+.mon-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-bottom: 8px; flex: none; }
+.mon-seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.mon-seg .btn { border: 0; border-radius: 0; padding: 3px 10px; }
+.mon-seg .btn.on, .mon-tabs .btn.on { color: var(--accent); background: var(--panel2); }
+#monOutput.on { color: var(--accent); border-color: var(--accent-dim); }
+.mon-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; flex: none; }
+.mon-tabs .btn { padding: 3px 10px; }
+.mon-tabs[hidden] { display: none; }
+/* one plot that fills the window */
+#solveMonitor.single:not([hidden]) { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 10px; }
+#solveMonitor.single #monStages { flex: none; max-height: 30%; overflow: auto; }
+#solveMonitor.single .mon-grid { flex: 1; min-height: 0; display: flex; }
+#solveMonitor.single .mon-grid .chart { display: none; }
+#solveMonitor.single .mon-grid .chart.picked { display: block; flex: 1; overflow-x: hidden; overflow-y: auto; }
+#solveMonitor:not(.single) .chart-title { cursor: zoom-in; }
 .mon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; }
 .mon-grid .chart { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; min-width: 0; }
-.mon-log { margin-top: 12px; }
-.mon-log pre { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; max-height: 240px; overflow: auto;
-  font: 11px/1.35 ui-monospace, Menlo, Consolas, monospace; margin: 6px 0 0; }
 /* charts (chart.js) */
 .chart-title { font-weight: 600; margin-bottom: 2px; }
 .chart-empty { padding: 30px 0; text-align: center; }
@@ -317,7 +391,7 @@ textarea.sfile { width: 100%; height: 52vh; background: var(--bg); border: 1px s
 #topbar .tb-left #caseMsg:empty { display: none; }
 #topbar .tb-center { padding: 0 8px; gap: 5px; }
 #topbar .tb-center #runMesher { width: 58px; }
-#topbar .tb-center #runBuild { width: 122px; }
+#topbar .tb-center #runBuild { width: 142px; }
 #topbar .tb-center #runMesh { min-width: 0; }
 #topbar { gap: 6px; }
 #topbar .tb-center { padding: 0 10px; }
@@ -461,7 +535,7 @@ details.allsettings > summary { cursor: pointer; font-weight: 600; margin-bottom
 body { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 #layout { height: auto; min-width: 0; }
 body.prep #topbar, body.flow #topbar { grid-template-columns: minmax(0, 1fr) auto !important; }
-@media (max-width: 1700px) {
+@media (max-width: 2199px) {
   #topbar { height: auto; min-height: 46px; padding-block: 6px; grid-template-columns: minmax(0, 1fr) auto !important; }
   #topbar .tb-center { grid-column: 1 / -1; grid-row: 2; padding: 4px 0 0; flex-wrap: wrap; }
   #topbar .tb-right { grid-column: 2; grid-row: 1; }
@@ -502,3 +576,97 @@ body.prep #topbar, body.flow #topbar { grid-template-columns: minmax(0, 1fr) aut
 #viewport.logopen #wallLegend { bottom: calc(var(--logh, 34%) + 34px); }
 /* the list of monitors in the solver setup: each one starts with its kind and a Remove button */
 #solvePanel .mon-item-head { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+#prepUnits .row { flex-wrap: wrap; }
+#prepUnits .row select { flex: none; min-width: 48px; }
+#prepUnits .row > label { width: 58px; }
+#prepUnits .row input.wide { flex: 1; min-width: 80px; }
+#prepUnits .row .btn { margin-left: auto; }
+
+
+/* Both 3D choices edit the same case as Setup. */
+#meshPath { margin: 0; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius);
+  display: flex; background: var(--panel2); white-space: nowrap; }
+#meshPath legend, #meshPath input { position: absolute; width: 1px; height: 1px;
+  clip-path: inset(50%); overflow: hidden; }
+#meshPath label { cursor: pointer; padding: 4px 9px; border-radius: 4px; color: var(--muted); }
+#meshPath label:has(:checked) { color: white; background: var(--accent-dim); font-weight: 600; }
+#meshPath label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+#meshPath:disabled { opacity: .7; }
+#meshPath.changed { border-color: var(--warn); }
+.smethod button.card { background: var(--panel); text-align: left; }
+.smethod button.card:hover, .smethod button.card:focus-visible { border-color: var(--accent); }
+.smethod button.active { background: var(--panel2); }
+.smethod .methodHelp { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+#layerCoverage { font-size: 12px; table-layout: fixed; }
+#layerCoverage td:first-child, #layerCoverage th { overflow-wrap: anywhere; }
+#layerCoverage td, #layerCoverage th { padding-inline: 3px; }
+
+/* models and settings beyond the form (catalogue.js) */
+.xitem { border-top: 1px solid var(--line); padding: 4px 0; }
+.xitem.xoff > .row b, .xhit.xoff { opacity: .55; }
+.xitem pre { max-height: 220px; }
+.xnote { color: var(--accent); margin: 0 0 4px 124px; }
+.xvary { padding: 1px 7px; }
+.xvary.on { color: var(--accent); border-color: var(--accent-dim); }
+.sfield.xown > label { color: var(--accent); }
+.xname { text-transform: none; color: var(--text); font-size: 14px; letter-spacing: 0; }
+.xsub { margin-top: 6px; }
+#solvePanel .xstack { flex-wrap: wrap; row-gap: 2px; }
+#solvePanel .xstack > label { width: 100%; }
+#solvePanel .xstack > select, #solvePanel .xstack > input { flex: 1; min-width: 0; }
+.xhits { max-height: 46vh; overflow: auto; margin-top: 6px; }
+.xhits .xhit { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; color: var(--text); padding: 6px 4px; font: inherit; cursor: pointer; }
+.xchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+#modal .grow { flex: 1; min-width: 0; }
+#modal .row > label.check { width: auto; }
+#modal #xt { max-width: 230px; flex: none; }
+#modal .xrow { margin: 4px 0; }
+#modal .xrow > label { width: 190px; flex: none; overflow-wrap: anywhere; }
+.xtext { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.xwide { width: 100%; box-sizing: border-box; }
+/* mesh steps, outlines and programs: a list of fields in a dialog (meshsteps.js) */
+.ffform .ffrow > label { width: 190px; }
+.ffform .grow { flex: 1; min-width: 0; }
+.ffform .vec { display: flex; gap: 4px; }
+.ffform .vec input { width: 100%; min-width: 0; }
+.ffform .checks { display: flex; flex-wrap: wrap; gap: 2px 12px; max-height: 180px; overflow: auto; }
+.ffform .checks label { width: auto; }
+.ffcode { font: 12px/1.45 ui-monospace, monospace; }
+.ffrow[hidden], .ffnote[hidden] { display: none; }
+#ffhelp { min-height: 2.6em; }
+#modalBody .row > label.check { width: auto; }
+.mslist { margin: 4px 0; padding-left: 20px; }
+/* a slab from an outline (outline.js) */
+.olrow { display: grid; grid-template-columns: 150px 1fr 1fr 1fr 1fr 1.3fr 26px 26px; gap: 4px; margin: 3px 0; align-items: center; }
+.olrow input, .olrow select { width: 100%; min-width: 0; }
+.olrow .ol2 { grid-column: span 2; }
+.olrow .btn { padding: 2px 0; }
+#olRows { max-height: 260px; overflow: auto; }
+.olview { margin: 8px 0; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
+.olview p { margin: 4px 0 0; }
+.ollegend { margin-right: 12px; white-space: nowrap; }
+.ollegend i { display: inline-block; width: 14px; height: 3px; margin-right: 5px; vertical-align: middle; }
+/* OpenFOAM's own programs (programs.js) */
+.prlist { max-height: 52vh; margin-top: 8px; }
+.prlist h4 { margin: 10px 0 4px; }
+.prlist > div { display: flex; gap: 10px; align-items: baseline; justify-content: flex-start; }
+.prlist > div b { flex: 0 0 190px; }
+.prlog { max-height: 46vh; overflow: auto; font-size: 12px; white-space: pre-wrap; }
+.prfiles { max-height: 160px; overflow: auto; }
+.prabout { white-space: pre-line; max-height: 9em; overflow: auto; }
+/* the plot types of the reports: as many lines as they need (a panel is narrow) */
+#tuView, #aeView, #prView { display: flex; flex-wrap: wrap; width: 100%; }
+#tuView button, #aeView button, #prView button { flex: 1 1 45%; }
+/* a long tick-box label wraps instead of widening the panel */
+#solvePanel .row > label.check { flex: 0 1 auto; min-width: 0; }
+#solvePanel .row > label.check > input { flex: none; }
+
+/* the assistant at work: each step, and what it must ask for */
+.msg.tool { background: none; border: none; padding: 1px 8px; margin: 1px 0; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.msg.tool::before { content: '… '; }
+.msg.tool.done::before { content: '✓ '; }
+.msg.tool.bad::before { content: '✕ '; }
+.msg.ai.note { opacity: .8; }
+#chatBar { align-items: center; margin: 4px 0; }
+#chatAsk .ask { border: 1px solid var(--accent); border-radius: 6px; padding: 8px; margin: 6px 0; }
+#chatAsk pre { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11.5px; margin: 6px 0; }

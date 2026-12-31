@@ -28,6 +28,7 @@ Description
 #include "diagnosticLog.H"
 #include "meshSurfacePartitioner.H"
 #include "helperFunctionsPar.H"
+#include "parallelLists.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -50,20 +51,10 @@ void meshSurfacePartitioner::calculateCornersEdgesAndAddressing()
     //- count the number of patches
     label nPatches(0);
     # ifdef USE_OMP
-    # pragma omp parallel
-    {
-        label localMax(0);
-
-        forAll(facePatch_, bfI)
-            localMax = Foam::max(localMax, facePatch_[bfI]);
-
-        # pragma omp critical
-        nPatches = Foam::max(localMax, nPatches);
-    }
-    # else
+    # pragma omp parallel for num_threads(listThreads(facePatch_.size())) schedule(static) reduction(max: nPatches)
+    # endif
     forAll(facePatch_, bfI)
         nPatches = Foam::max(nPatches, facePatch_[bfI]);
-    # endif
     ++nPatches;
 
     //- set the size and starting creating addressing
@@ -75,25 +66,25 @@ void meshSurfacePartitioner::calculateCornersEdgesAndAddressing()
 
     featureEdges_.clear();
 
-    forAll(edgeFaces, edgeI)
+    // (few of the edges lie between two patches: these are found first, by all threads)
+    std::vector<label> between;
+    gatherInOrder<label>(edgeFaces.size(), between, [&](const label edgeI, std::vector<label>& mine)
     {
-        if( edgeFaces.sizeOfRow(edgeI) != 2 )
-            continue;
-
+        if( edgeFaces.sizeOfRow(edgeI) == 2 && facePatch_[edgeFaces(edgeI, 0)] != facePatch_[edgeFaces(edgeI, 1)] )
+            mine.push_back(edgeI);
+    });
+    for( const label edgeI : between )
+    {
         const label patch0 = facePatch_[edgeFaces(edgeI, 0)];
         const label patch1 = facePatch_[edgeFaces(edgeI, 1)];
+        const edge& e = edges[edgeI];
+        ++nEdgesAtPoint_[bp[e.start()]];
+        ++nEdgesAtPoint_[bp[e.end()]];
 
-        if( patch0 != patch1 )
-        {
-            const edge& e = edges[edgeI];
-            ++nEdgesAtPoint_[bp[e.start()]];
-            ++nEdgesAtPoint_[bp[e.end()]];
+        patchPatches_[patch0].insert(patch1);
+        patchPatches_[patch1].insert(patch0);
 
-            patchPatches_[patch0].insert(patch1);
-            patchPatches_[patch1].insert(patch0);
-
-            featureEdges_.insert(edgeI);
-        }
+        featureEdges_.insert(edgeI);
     }
 
     if( Pstream::parRun() )
@@ -303,11 +294,44 @@ void meshSurfacePartitioner::calculateCornersEdgesAndAddressing()
 
     //- find patches at a surface points -- build BEFORE classification
     //- so patch-count can be used to promote corners/edges robustly
-    pointPatches_.setSize(pointFaces.size());
-    forAll(pointFaces, bpI)
     {
-        forAllRow(pointFaces, bpI, pfI)
-            pointPatches_.appendIfNotIn(bpI, facePatch_[pointFaces(bpI, pfI)]);
+        // (the patches of a point in the order of its faces)
+        const auto patchesAt = [&](const label bpI, DynList<label, 32>& at)
+        {
+            at.clear();
+            forAllRow(pointFaces, bpI, pfI)
+                at.appendIfNotIn(facePatch_[pointFaces(bpI, pfI)]);
+        };
+        labelList nAt(pointFaces.size());
+        # ifdef USE_OMP
+        # pragma omp parallel num_threads(listThreads(pointFaces.size()))
+        # endif
+        {
+            DynList<label, 32> at;
+            # ifdef USE_OMP
+            # pragma omp for schedule(static)
+            # endif
+            forAll(nAt, bpI)
+            {
+                patchesAt(bpI, at);
+                nAt[bpI] = at.size();
+            }
+        }
+        pointPatches_.setSizeAndRowSize(nAt);
+        # ifdef USE_OMP
+        # pragma omp parallel num_threads(listThreads(pointFaces.size()))
+        # endif
+        {
+            DynList<label, 32> at;
+            # ifdef USE_OMP
+            # pragma omp for schedule(static)
+            # endif
+            forAll(nAt, bpI)
+            {
+                patchesAt(bpI, at);
+                forAll(at, i) pointPatches_(bpI, i) = at[i];
+            }
+        }
     }
 
     if( Pstream::parRun() )
@@ -437,10 +461,16 @@ void meshSurfacePartitioner::calculateCornersEdgesAndAddressing()
     //- Patch count is more reliable near periodic/non-manifold junctions where
     //- edgeFaces.sizeOfRow==2 filter may undercount feature edges.
     //- Classification order: corners_ first, then edgePoints_ for remainder.
-    forAll(nEdgesAtPoint_, bpI)
+    // (most points are on one patch and no such edge)
+    std::vector<label> atEdges;
+    gatherInOrder<label>(nEdgesAtPoint_.size(), atEdges, [&](const label bpI, std::vector<label>& mine)
+    {
+        if( pointPatches_.sizeOfRow(bpI) >= 2 || nEdgesAtPoint_[bpI] >= 2 )
+            mine.push_back(bpI);
+    });
+    for( const label bpI : atEdges )
     {
         const label nPatches = pointPatches_.sizeOfRow(bpI);
-
         // Patch-count rule: 3+ patches always a corner.
         // Feature-edge count may undercount at periodic/boundary junctions.
         if( nPatches >= 3 || nEdgesAtPoint_[bpI] > 2 )
@@ -462,6 +492,7 @@ void meshSurfacePartitioner::calculateCornersEdgesAndAddressing()
         edgePoints_.erase(it.key());
 
     // Topology audit diagnostics
+    if( diagnosticLog::verbose() )
     {
         label nPatch0=0, nPatch1=0, nPatch2=0, nPatch3=0;
         label nMismatchCorner=0, nMismatchEdge=0;

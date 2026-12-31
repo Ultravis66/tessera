@@ -370,7 +370,7 @@ $(meshUntangler)/meshUntanglerCutRegionTieBreak.C
 $(quadricMetric)/quadricMetric.C
 
 $(volumeOptimizer)/volumeOptimizer.C
-$(volumeOptimizer)/volumeOptimizerEvaluateGradients.C
+$(volumeOptimizer)/simplexFunction.C
 
 $(meshSurfaceOptimizer)/meshSurfaceOptimizer.C
 $(meshSurfaceOptimizer)/meshSurfaceOptimizerCalculateTrianglesAndAddressing.C
@@ -479,6 +479,12 @@ $(cartesianMeshGenerator)/cartesianMeshGeneratorLegacyLayers.C
 $(cartesianMeshGenerator)/cartesianMeshGeneratorOptimise.C
 $(cartesianMeshGenerator)/cartesianMeshGeneratorFinalise.C
 $(cartesianMeshGenerator)/cartesianMeshGeneratorQuality.C
+$(cartesianMeshGenerator)/cartesianMeshGeneratorTopology.C
+$(cartesianMeshGenerator)/cartesianMeshGeneratorWallSlivers.C
+$(cartesianMeshGenerator)/cartesianMeshGeneratorPart.C
+$(cartesianMeshGenerator)/cartesianMeshGeneratorStacks.C
+$(cartesianMeshGenerator)/cartesianMeshGeneratorEdges.C
+$(cartesianMeshGenerator)/foldFlatFaces.C
 $(cartesianMeshGenerator)/cartesianMeshGeneratorClosedWall.C
 utilities/smoothers/geometry/skewnessSmoother/skewnessSmoother.C
 utilities/surfaceTools/sharpEdgeFaceSplitter/sharpEdgeFaceSplitter.C
@@ -486,6 +492,9 @@ utilities/meshes/cellReplacer/cellReplacer.C
 utilities/threadBudget/threadBudget.C
 utilities/runSummary/runSummary.C
 utilities/gapFill/gapFill.C
+utilities/gapFill/narrowGaps.C
+utilities/gapFill/sealGaps.C
+utilities/gapFill/crossingParts.C
 utilities/cutCell/cutCellMesher.C
 
 $(cartesian2DMeshGenerator)/cartesian2DMeshGenerator.C

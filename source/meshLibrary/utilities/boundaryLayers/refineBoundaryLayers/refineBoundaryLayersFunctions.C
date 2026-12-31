@@ -26,12 +26,14 @@ Description
 \*---------------------------------------------------------------------------*/
 
 #include "scopeTimer.H"
+#include "threadBudget.H"
 #include "diagnosticLog.H"
 #include "refineBoundaryLayers.H"
 #include "layerCellRows.H"
 #include "boundaryLayerConstraintPlanner.H"
 #include "meshSurfaceEngine.H"
 #include "helperFunctions.H"
+#include "parallelLists.H"
 #include "polyMeshGenAddressing.H"
 #include "polyMeshGen2DEngine.H"
 #include "VRWGraphList.H"
@@ -931,7 +933,9 @@ label refineBoundaryLayers::keepWholeWhereChildrenTurn()
         }
     };
 
+    const label start = mesh_.nInternalFaces();
     Map<label> caps;
+    label nTurned = 0;
     forAll(bFaces, bfI)
     {
         if( bfI >= nLayersAtBndFace_.size() || nLayersAtBndFace_[bfI] < 2 )
@@ -961,30 +965,39 @@ label refineBoundaryLayers::keepWholeWhereChildrenTurn()
             }
             se.append(found);
         }
-        label nv = -1;
-        bool plain = true;
+        // (a corner beside a column with more layers has more points than this one has layers: those over its last
+        // cell lie on the sides of that)
+        label nHere = nLayersAtBndFace_[bfI], nLeast = labelMax, nMost = 0;
         forAll(se, i)
         {
-            if( se[i] < 0 )
-            {
-                plain = false;
-                break;
-            }
-            const label n = newVerticesForSplitEdge_.sizeOfRow(se[i]);
-            if( nv < 0 )
-                nv = n;
-            else if( n != nv )
-                plain = false;
+            const label n = se[i] < 0 ? 0 : newVerticesForSplitEdge_.sizeOfRow(se[i]) - 1;
+            nLeast = Foam::min(nLeast, n);
+            nMost = Foam::max(nMost, n);
         }
-        if( !plain || nv < 3 )
+        if( nLeast == nMost )
+            nHere = nMost;
+        if( nHere < 2 || nLeast < nHere )
             continue;
+        if( nLeast != nMost )
+        {
+            // (a cell with layers on two of its faces is cut both ways: what comes of it are not these columns)
+            label nLayered = 0;
+            forAll(c, cfI)
+                nLayered += c[cfI] >= start && c[cfI] - start < nLayersAtBndFace_.size() && nLayersAtBndFace_[c[cfI] - start] > 1;
+            if( nLayered > 1 )
+                continue;
+        }
+        const auto atLevel = [&](const label i, const label k) -> const point&
+        {
+            return points[newVerticesForSplitEdge_(se[i], k < nHere ? k : newVerticesForSplitEdge_.sizeOfRow(se[i]) - 1)];
+        };
 
         DynList<point> lo, hi;
         DynList<scalar> whole, part;
         forAll(se, i)
         {
-            lo.append(points[newVerticesForSplitEdge_(se[i], 0)]);
-            hi.append(points[newVerticesForSplitEdge_(se[i], nv-1)]);
+            lo.append(atLevel(i, 0));
+            hi.append(atLevel(i, nHere));
         }
         pyramids(lo, hi, whole);
         scalar sum = 0;
@@ -997,17 +1010,29 @@ label refineBoundaryLayers::keepWholeWhereChildrenTurn()
         forAll(whole, i)
             if( sign*whole[i] <= 0 )
                 sound = false;
+        // A cell that is turned before the split is not cut either: one folded cell is joined to its neighbour in
+        // the repair, fifteen folded sheets of it are not. (Rotor 37 on coarse cells: a dozen such cells gave 700 bad
+        // cells to the repair, and two of 169 and 21 faces nothing could mend.)
+        // (Snapped meshes have no such repair, and with these cells whole the split came out not closed: a duct on a
+        // strut went from none to two wrong faces.)
         if( !sound )
-            continue;   // the cell was like that before: not the split's
+        {
+            if( alsoTurned_ )
+            {
+                caps.insert(bfI, 1);
+                ++nTurned;
+            }
+            continue;
+        }
 
-        for(label k=0;k+1<nv && sound;++k)
+        for(label k=0;k<nHere && sound;++k)
         {
             lo.clear();
             hi.clear();
             forAll(se, i)
             {
-                lo.append(points[newVerticesForSplitEdge_(se[i], k)]);
-                hi.append(points[newVerticesForSplitEdge_(se[i], k+1)]);
+                lo.append(atLevel(i, k));
+                hi.append(atLevel(i, k + 1));
             }
             pyramids(lo, hi, part);
             forAll(part, i)
@@ -1019,18 +1044,372 @@ label refineBoundaryLayers::keepWholeWhereChildrenTurn()
     }
 
     if( caps.size() )
-    {
         Info<< "Layer split: " << label(caps.size()) << " layer cells stay"
-            << " whole: a cell cut from them would be turned inside out"
-            << endl;
-        childrenTurnFaces_ = caps;
-    }
+            << " whole: a cell cut from them would be turned inside out ("
+            << nTurned << " of them are so themselves)" << endl;
+    if( maxSideSkewness_ > 0 ) keepWholeWhereSidesSkew(caps);
+    if( caps.size() ) childrenTurnFaces_ = caps;
     return caps.size();
+}
+
+
+namespace
+{
+
+// area vector and centre of a polygon, as OpenFOAM has them
+void polygon(const point* q, const label n, vector& area, point& centre)
+{
+    point mid(vector::zero);
+    for( label i = 0; i < n; ++i ) mid += q[i];
+    mid /= scalar(n);
+    area = vector::zero;
+    for( label i = 0; i < n; ++i ) area += 0.5*((q[(i + 1)%n] - q[i]) ^ (mid - q[i]));
+    const vector unit = area/(mag(area) + VSMALL);
+    scalar sum = 0;
+    vector moment(vector::zero);
+    for( label i = 0; i < n; ++i )
+    {
+        const scalar a = 0.5*(((q[(i + 1)%n] - q[i]) ^ (mid - q[i])) & unit);
+        sum += a;
+        moment += a*(q[i] + q[(i + 1)%n] + mid);
+    }
+    centre = mag(sum) > VSMALL ? point(moment/(3*sum)) : mid;
+}
+
+// whether a cell of these quadrilaterals, all pointing out of it or all into it, has one on the wrong side of its centre
+bool turned(const point q[][4], const label n)
+{
+    vector area[6];
+    point at[6], mid(vector::zero);
+    for( label i = 0; i < n; ++i )
+    {
+        polygon(q[i], 4, area[i], at[i]);
+        mid += at[i];
+    }
+    mid /= scalar(n);
+    scalar sum = 0;
+    vector moment(vector::zero);
+    for( label i = 0; i < n; ++i )
+    {
+        const scalar v = area[i] & (at[i] - mid);
+        sum += v;
+        moment += v*(0.75*at[i] + 0.25*mid);
+    }
+    const point centre = mag(sum) > VSMALL ? point(moment/sum) : mid;
+    for( label i = 0; i < n; ++i ) if( (area[i] & (at[i] - centre))*sum <= 0 ) return true;
+    return false;
+}
+
+// skewness of a face, as checkMesh has it: between two cells, or (other null) at the boundary
+scalar sideSkewness(const point* q, const label n, const point& cell, const point* other)
+{
+    vector area;
+    point centre;
+    polygon(q, n, area, centre);
+    const vector to = centre - cell;
+    const vector unit = area/(mag(area) + VSMALL);
+    const vector d = other ? vector(*other - cell) : vector(unit*(unit & to));
+    const scalar along = unit & d;
+    const vector off = to - ((unit & to)/(along + (along < 0 ? -VSMALL : VSMALL)))*d;
+    const scalar most = mag(off);
+    if( !(most > VSMALL) ) return 0;
+    scalar size = (other ? 0.2 : 0.4)*mag(d) + VSMALL;
+    for( label i = 0; i < n; ++i ) size = Foam::max(size, mag((off & (q[i] - centre))/most));
+    return most/size;
+}
+
+}
+
+
+// Whether a cell cut from the layer cell at this wall face, that has layers on another of its faces too, would have a face on the
+// wrong side. (Looked at once, from the lower of the two faces.) The points are those of refineFace: in rows along the
+// edges, and between these in the faces across the edge of the two walls
+bool refineBoundaryLayers::cutBothWaysTurns(const label bfI, const label start, const label nFaces) const
+{
+    if( nLayersAtBndFace_[bfI] < 2 ) return false;
+    const faceListPMG& faces = mesh_.faces();
+    const cell& c = mesh_.cells()[mesh_.owner()[start + bfI]];
+    if( c.size() != 6 ) return false;
+    label other = -1;
+    forAll(c, cfI)
+    {
+        const label g = c[cfI] - start;
+        if( faces[c[cfI]].size() != 4 ) return false;
+        if( g < 0 || g == bfI || g >= nFaces || nLayersAtBndFace_[g] < 2 ) continue;
+        if( other >= 0 || g < bfI ) return false;
+        other = g;
+    }
+    if( other < 0 ) return false;
+    const face& wall0 = faces[start + bfI];
+    const face& wall1 = faces[start + other];
+    const edge common = help::sharedEdge(wall0, wall1);
+    if( common.start() < 0 || common.end() < 0 || common.start() == common.end() ) return false;
+    const label n0 = nLayersAtBndFace_[bfI], n1 = nLayersAtBndFace_[other];
+    const pointFieldPMG& points = mesh_.points();
+    const auto rowFrom = [&](const label from, const label to, const label n)
+    {
+        forAllRow(splitEdgesAtPoint_, from, k)
+        {
+            const label seI = splitEdgesAtPoint_(from, k);
+            if( splitEdges_[seI].start() == from && splitEdges_[seI].end() == to )
+                return newVerticesForSplitEdge_.sizeOfRow(seI) == n + 1 ? seI : label(-1);
+        }
+        return label(-1);
+    };
+
+    // the points in the two faces across, [end][i][j]: i layers from the first wall, j from the second
+    std::vector<point> grid[2];
+    for( label end = 0; end < 2; ++end )
+    {
+        const label p = end ? common.end() : common.start(), q = end ? common.start() : common.end();
+        label along0 = -1, along1 = -1, far = -1;
+        forAll(c, cfI)
+        {
+            const face& f = faces[c[cfI]];
+            const label at = f.which(p);
+            if( at < 0 || f.which(q) >= 0 ) continue;
+            const label next = f.nextLabel(at), prev = f.prevLabel(at);
+            // (from p along the second wall go the layers of the first)
+            along0 = wall1.which(next) >= 0 ? next : prev;
+            along1 = wall1.which(next) >= 0 ? prev : next;
+            far = f[(at + 2)%4];
+        }
+        if( far < 0 || wall1.which(along0) < 0 || wall0.which(along1) < 0 ) return false;
+        const label low0 = rowFrom(p, along0, n0), low1 = rowFrom(p, along1, n1);
+        const label high0 = rowFrom(along1, far, n0), high1 = rowFrom(along0, far, n1);
+        if( low0 < 0 || low1 < 0 || high0 < 0 || high1 < 0 ) return false;
+        const auto at = [&](const label row, const label k) -> const point& { return points[newVerticesForSplitEdge_(row, k)]; };
+        const point& p00 = at(low0, 0);
+        const point& p10 = at(low0, n0);
+        const point& p01 = at(low1, n1);
+        const point& p11 = at(high0, n0);
+        const scalar len0 = mag(p10 - p00), len1 = mag(p01 - p00);
+        grid[end].resize((n0 + 1)*(n1 + 1));
+        for( label i = 0; i <= n0; ++i )
+            for( label j = 0; j <= n1; ++j )
+            {
+                point& g = grid[end][i*(n1 + 1) + j];
+                if( j == 0 ) g = at(low0, i);
+                else if( i == 0 ) g = at(low1, j);
+                else if( j == n1 ) g = at(high0, i);
+                else if( i == n0 ) g = at(high1, j);
+                else
+                {
+                    const scalar u = len0 > VSMALL ? mag(at(low0, i) - p00)/len0 : scalar(i)/n0;
+                    const scalar v = len1 > VSMALL ? mag(at(low1, j) - p00)/len1 : scalar(j)/n1;
+                    g = (1 - u)*(1 - v)*p00 + u*(1 - v)*p10 + u*v*p11 + (1 - u)*v*p01;
+                }
+            }
+    }
+    for( label i = 0; i < n0; ++i )
+        for( label j = 0; j < n1; ++j )
+        {
+            const label k = i*(n1 + 1) + j, l = k + n1 + 1;
+            const point a[4] = {grid[0][k], grid[0][l], grid[0][l + 1], grid[0][k + 1]};
+            const point b[4] = {grid[1][k], grid[1][l], grid[1][l + 1], grid[1][k + 1]};
+            const point side[6][4] =
+            {
+                {a[0], a[3], a[2], a[1]}, {b[0], b[1], b[2], b[3]}, {a[0], a[1], b[1], b[0]},
+                {a[1], a[2], b[2], b[1]}, {a[2], a[3], b[3], b[2]}, {a[3], a[0], b[0], b[3]}
+            };
+            if( turned(side, 6) ) return true;
+        }
+    return false;
+}
+
+
+// A thin layer cell has its centre over the middle of its wall face. Where its side lies on another wall, as at the foot of a
+// blade on its hub, the middle of that side stands off to one side of it, however thin the cell is: with an angle a between
+// the walls the skewness is 2.5/tan(a), over 3.5 under 36 degrees. And as much where two columns meet at a bend, with their
+// common side nearly in the plane of one of them. Cut into fourteen such a column had fourteen skewed sides, that the repairs
+// had to join again; for three of them on a propeller that they could not mend the whole mesh was made again three times.
+// The column stays one cell, as high as the layers are.
+label refineBoundaryLayers::keepWholeWhereSidesSkew(Map<label>& caps) const
+{
+    if( Pstream::parRun() ) return 0;
+    scopeTimer timer_("refineBoundaryLayers::keepWholeWhereSidesSkew");
+    const meshSurfaceEngine& mse = surfaceEngine();
+    const faceList::subList& bFaces = mse.boundaryFaces();
+    const labelList& faceOwner = mse.faceOwners();
+    const VRWGraph& faceEdges = mse.faceEdges();
+    const VRWGraph& edgeFaces = mse.edgeFaces();
+    const pointFieldPMG& points = mesh_.points();
+    const cellListPMG& cells = mesh_.cells();
+    const faceListPMG& faces = mesh_.faces();
+    const label start = mesh_.boundaries().size() ? mesh_.boundaries()[0].patchStart() : faces.size();
+    const label nFaces = Foam::min(label(bFaces.size()), label(nLayersAtBndFace_.size()));
+    const int threads = nFaces > 2000 ? threadBudget::requested() : 1;
+
+    // the columns: the split edge at each corner of the wall face, and the centres of the first, the middle and the last cell
+    // (a corner beside a column with more layers has more points than this one has layers: those over its last cell lie
+    // on the sides of that)
+    const label maxCorners = 6;
+    struct column { label n; label at[maxCorners]; point centre[3]; };
+    std::vector<column> columns(nFaces);
+    std::vector<char> skewed(nFaces, 0);
+    const auto level = [](const label n, const label k) { return k == 0 ? label(0) : k == 1 ? n/2 : n - 1; };
+    const auto corner = [&](const column& c, const label n, const label i, const label k) -> const point&
+    {
+        return points[newVerticesForSplitEdge_(c.at[i], k < n ? k : newVerticesForSplitEdge_.sizeOfRow(c.at[i]) - 1)];
+    };
+    const auto side = [&](const column& c, const label n, const label i, const label j, const label k, point* q)
+    {
+        q[0] = corner(c, n, j, k);
+        q[1] = corner(c, n, i, k);
+        q[2] = corner(c, n, i, k + 1);
+        q[3] = corner(c, n, j, k + 1);
+    };
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threads) schedule(static, 1000)
+    # endif
+    for( label bfI = 0; bfI < nFaces; ++bfI )
+    {
+        column& col = columns[bfI];
+        col.n = 0;
+        const face& f = bFaces[bfI];
+        const label m = f.size();
+        if( nLayersAtBndFace_[bfI] < 2 || m > maxCorners ) continue;
+        const cell& c = cells[faceOwner[bfI]];
+        const label n = nLayersAtBndFace_[bfI];
+        // (a cell with layers on two of its faces is cut both ways: what comes of it are not these columns)
+        bool plain = true;
+        forAll(c, cfI)
+            if( c[cfI] >= start && c[cfI] != start + bfI && c[cfI] - start < nFaces && nLayersAtBndFace_[c[cfI] - start] > 1 ) plain = false;
+        for( label i = 0; i < m && plain; ++i )
+        {
+            col.at[i] = -1;
+            forAllRow(splitEdgesAtPoint_, f[i], k)
+            {
+                const label seI = splitEdgesAtPoint_(f[i], k);
+                const edge& e = splitEdges_[seI];
+                if( e.start() != f[i] ) continue;
+                forAll(c, cfI) if( faces[c[cfI]].which(e.end()) >= 0 ) { col.at[i] = seI; break; }
+                if( col.at[i] >= 0 ) break;
+            }
+            plain = col.at[i] >= 0 && newVerticesForSplitEdge_.sizeOfRow(col.at[i]) > n;
+        }
+        if( !plain ) continue;
+        for( label k = 0; k < n; ++k )
+        {
+            point lo[maxCorners], hi[maxCorners], q[4], at[maxCorners + 2];
+            vector area[maxCorners + 2];
+            for( label i = 0; i < m; ++i )
+            {
+                lo[m - 1 - i] = corner(col, n, i, k);
+                hi[i] = corner(col, n, i, k + 1);
+            }
+            polygon(lo, m, area[0], at[0]);
+            polygon(hi, m, area[1], at[1]);
+            for( label i = 0; i < m; ++i )
+            {
+                side(col, n, (i + 1)%m, i, k, q);
+                polygon(q, 4, area[i + 2], at[i + 2]);
+            }
+            point mid(vector::zero);
+            for( label i = 0; i < m + 2; ++i ) mid += at[i];
+            mid /= scalar(m + 2);
+            scalar sum = 0;
+            vector moment(vector::zero);
+            for( label i = 0; i < m + 2; ++i )
+            {
+                const scalar v = area[i] & (at[i] - mid);
+                sum += v;
+                moment += v*(0.75*at[i] + 0.25*mid);
+            }
+            const point centre = mag(sum) > VSMALL ? point(moment/sum) : mid;
+            for( label l = 0; l < 3; ++l ) if( level(n, l) == k ) col.centre[l] = centre;
+            // (and none of its faces on the wrong side of it: the split was made to its end, and then again without the column)
+            for( label i = 0; i < m + 2; ++i ) if( (area[i] & (at[i] - centre))*sum <= 0 ) skewed[bfI] = 2;
+        }
+        col.n = n;
+    }
+
+    // Cells with layers on two of their faces are cut both ways. What comes of them is judged by whether a face is on the wrong
+    // side only: the points in them are smoothed after the split, and nearly all of their skewed sides are mended by that.
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threads) schedule(static, 1000)
+    # endif
+    for( label bfI = 0; bfI < nFaces; ++bfI )
+        if( cutBothWaysTurns(bfI, start, nFaces) ) skewed[bfI] = 2;
+
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threads) schedule(static, 1000)
+    # endif
+    for( label bfI = 0; bfI < nFaces; ++bfI )
+    {
+        const column& col = columns[bfI];
+        if( !col.n ) continue;
+        const face& f = bFaces[bfI];
+        const label m = f.size();
+        for( label i = 0; i < m; ++i )
+        {
+            const label j = (i + 1)%m, beI = faceEdges(bfI, i);
+            label other = -1;
+            forAllRow(edgeFaces, beI, l) if( edgeFaces(beI, l) != bfI ) other = edgeFaces(beI, l);
+            const bool column2 = other >= 0 && other < nFaces && faceOwner[other] != faceOwner[bfI] && columns[other].n;
+            bool both = false;
+            if( column2 )
+            {
+                label nShared = 0;
+                for( label l = 0; l < bFaces[other].size(); ++l )
+                    nShared += columns[other].at[l] == col.at[i] || columns[other].at[l] == col.at[j];
+                both = nShared == 2;
+            }
+            // (a side between two columns is looked at once)
+            if( both && other < bfI ) continue;
+            if( !both )
+            {
+                // the side of the cell there: on a wall, or another patch, that is not cut into layers itself
+                const cell& c = cells[faceOwner[bfI]];
+                bool atBoundary = false;
+                forAll(c, cfI)
+                {
+                    const label g = c[cfI];
+                    if( g < start || g == start + bfI || (g - start < nFaces && nLayersAtBndFace_[g - start] > 1) ) continue;
+                    atBoundary = atBoundary || (faces[g].which(f[i]) >= 0 && faces[g].which(f[j]) >= 0);
+                }
+                if( !atBoundary ) continue;
+            }
+            // (where the two have different numbers of layers the first cells are beside each other)
+            const label nLevels = both && columns[other].n != col.n ? 1 : 3;
+            bool bad = false;
+            for( label l = 0; l < nLevels && !bad; ++l )
+            {
+                point q[4];
+                side(col, col.n, i, j, level(col.n, l), q);
+                bad = sideSkewness(q, 4, col.centre[l], both ? &columns[other].centre[l] : nullptr) > maxSideSkewness_;
+            }
+            if( !bad ) continue;
+            # ifdef USE_OMP
+            # pragma omp atomic write
+            # endif
+            skewed[bfI] = 1;
+            if( !both ) continue;
+            # ifdef USE_OMP
+            # pragma omp atomic write
+            # endif
+            skewed[other] = 1;
+        }
+    }
+    label nSkewed = 0, nWrong = 0;
+    for( label bfI = 0; bfI < nFaces; ++bfI )
+        if( skewed[bfI] && !caps.found(bfI) )
+        {
+            caps.insert(bfI, 1);
+            ++nSkewed;
+            nWrong += skewed[bfI] == 2;
+        }
+    if( nSkewed )
+        Info<< "Layer split: " << nSkewed << " layer cells stay whole: thin cells cut from them would have a side skewed more than "
+            << maxSideSkewness_ << ", by a wall at a small angle or where the wall bends, or (" << nWrong << ") a face on the wrong side" << endl;
+    return nSkewed;
 }
 
 
 void refineBoundaryLayers::generateNewVertices()
 {
+    // (the split edges are worked on one by one, each on its own)
+    const int edgeThreads = splitEdges_.size() > 2000 ? threadBudget::requested() : 1;
     scopeTimer timer_("refineBoundaryLayers::generateNewVertices");
 
     const PtrList<boundaryPatch>& boundaries = mesh_.boundaries();
@@ -3047,223 +3426,6 @@ void refineBoundaryLayers::generateNewVertices()
     }
 
     // -------------------------------------------------------------
-    // CFMitch diagnostic: BL geometric-series fit audit.
-    //
-    // Behaviour-neutral.  This does NOT modify first-layer thickness,
-    // growth ratio, layer count, split-edge topology, or point positions.
-    //
-    // The downstream split-edge generator uses
-    //
-    //   actualH1 = min(requestedH1, hairLength / seriesSum)
-    //
-    // where seriesSum = sum(r^i, i=0..nLayers-1).
-    //
-    // Quantify how often the pre-existing hair edge is too short for the
-    // requested BL specification, and distinguish:
-    //
-    //   - requested progression already fits;
-    //   - h1+nLayers fit if growth ratio were reduced toward 1;
-    //   - even nLayers*h1 does not fit.
-    // -------------------------------------------------------------
-    if( cfmitchPlanner.plannerEnabled() && !specialMode_ )
-    {
-        label nAudited(0);
-        label nFitsRequested(0);
-        label nWouldReduceRatio(0);
-        label nTooShortEvenR1(0);
-        label nLegacyCompressed(0);
-        label nInvalid(0);
-
-        label nH1Ge095(0);
-        label nH1075To095(0);
-        label nH1050To075(0);
-        label nH1025To050(0);
-        label nH1Lt025(0);
-
-        scalar minLegacyH1Ratio(GREAT);
-        scalar minHairOverH1(GREAT);
-        scalar maxRequestedOverHair(-GREAT);
-
-        scalar minCandidateRatio(GREAT);
-        scalar maxCandidateRatio(-GREAT);
-
-        forAll(splitEdges_, seI)
-        {
-            const edge& e = splitEdges_[seI];
-
-            const scalar h1 = firstLayerThickness[seI];
-            const scalar rRequested = thicknessRatio[seI];
-            const label nLayers = nLayersAtEdge[seI];
-
-            if
-            (
-                h1 <= SMALL
-             || h1 > 1e-3*GREAT      // maxFirstLayerThickness not set: the sums would overflow
-             || nLayers <= 0
-             || e.start() < 0
-             || e.end() < 0
-             || e.start() >= label(points.size())
-             || e.end() >= label(points.size())
-            )
-            {
-                ++nInvalid;
-                continue;
-            }
-
-            const scalar hairLength =
-                mag(points[e.end()] - points[e.start()]);
-
-            if( hairLength <= SMALL )
-            {
-                ++nInvalid;
-                continue;
-            }
-
-            ++nAudited;
-
-            scalar seriesSum(1.0);
-            scalar term(1.0);
-
-            if( nLayers > 1 )
-            {
-                for(label layerI=1; layerI<nLayers; ++layerI)
-                {
-                    term *= rRequested;
-                    seriesSum += term;
-                }
-            }
-
-            const scalar requestedTotal = h1 * seriesSum;
-            const scalar minTotal = scalar(nLayers) * h1;
-
-            const scalar legacyFitH1 =
-                hairLength / Foam::max(seriesSum, VSMALL);
-
-            const scalar legacyActualH1 =
-                Foam::min(h1, legacyFitH1);
-
-            const scalar h1Ratio =
-                legacyActualH1 / Foam::max(h1, VSMALL);
-
-            minLegacyH1Ratio =
-                Foam::min(minLegacyH1Ratio, h1Ratio);
-
-            minHairOverH1 =
-                Foam::min
-                (
-                    minHairOverH1,
-                    hairLength / h1
-                );
-
-            maxRequestedOverHair =
-                Foam::max
-                (
-                    maxRequestedOverHair,
-                    requestedTotal / hairLength
-                );
-
-            if( h1Ratio >= scalar(0.95) )
-                ++nH1Ge095;
-            else if( h1Ratio >= scalar(0.75) )
-                ++nH1075To095;
-            else if( h1Ratio >= scalar(0.50) )
-                ++nH1050To075;
-            else if( h1Ratio >= scalar(0.25) )
-                ++nH1025To050;
-            else
-                ++nH1Lt025;
-
-            const scalar fitTol =
-                scalar(1e-10)
-              * Foam::max(hairLength, requestedTotal);
-
-            if( requestedTotal <= hairLength + fitTol )
-            {
-                ++nFitsRequested;
-            }
-            else
-            {
-                ++nLegacyCompressed;
-
-                if( minTotal <= hairLength + fitTol )
-                {
-                    ++nWouldReduceRatio;
-
-                    // Diagnostic only: determine the largest ratio in
-                    // [1,rRequested] that would preserve h1+nLayers.
-                    scalar candidateRatio(scalar(1.0));
-
-                    if( rRequested > scalar(1.0) + SMALL )
-                    {
-                        scalar lo(scalar(1.0));
-                        scalar hi(rRequested);
-
-                        for(label iter=0; iter<50; ++iter)
-                        {
-                            const scalar mid =
-                                scalar(0.5) * (lo + hi);
-
-                            scalar candidateSum(1.0);
-                            scalar candidateTerm(1.0);
-
-                            for(label layerI=1; layerI<nLayers; ++layerI)
-                            {
-                                candidateTerm *= mid;
-                                candidateSum += candidateTerm;
-                            }
-
-                            if( h1*candidateSum <= hairLength )
-                                lo = mid;
-                            else
-                                hi = mid;
-                        }
-
-                        candidateRatio = lo;
-                    }
-
-                    minCandidateRatio =
-                        Foam::min(minCandidateRatio, candidateRatio);
-
-                    maxCandidateRatio =
-                        Foam::max(maxCandidateRatio, candidateRatio);
-                }
-                else
-                {
-                    ++nTooShortEvenR1;
-                }
-            }
-        }
-
-        Info << "CFMITCH BL HEIGHT FIT AUDIT:"
-             << " audited=" << nAudited
-             << " requestedFits=" << nFitsRequested
-             << " legacyCompressed=" << nLegacyCompressed
-             << " wouldReduceRatio=" << nWouldReduceRatio
-             << " tooShortEvenR1=" << nTooShortEvenR1
-             << " invalid=" << nInvalid
-             << " h1Ratio_ge0.95=" << nH1Ge095
-             << " h1Ratio_0.75_0.95=" << nH1075To095
-             << " h1Ratio_0.50_0.75=" << nH1050To075
-             << " h1Ratio_0.25_0.50=" << nH1025To050
-             << " h1Ratio_lt0.25=" << nH1Lt025;
-
-        if( nAudited > 0 )
-        {
-            Info << " minLegacyH1Ratio=" << minLegacyH1Ratio
-                 << " minHairOverH1=" << minHairOverH1
-                 << " maxRequestedOverHair=" << maxRequestedOverHair;
-        }
-
-        if( nWouldReduceRatio > 0 )
-        {
-            Info << " minCandidateRatio=" << minCandidateRatio
-                 << " maxCandidateRatio=" << maxCandidateRatio;
-        }
-
-        Info << endl;
-    }
-
-    // -------------------------------------------------------------
     // CFMitch V5.4 HYBRID HEIGHT POLICY PRE-SMOOTH
     //
     // Preserve the effective requested first-layer height while avoiding
@@ -3319,139 +3481,7 @@ void refineBoundaryLayers::generateNewVertices()
     //   4. preferred ratio floor 1.15 is soft
     //   5. if even r=1 cannot fit n*h1, downstream legacy placement
     //      may compress h1 for that exceptional edge
-    //
-    // This PRE pass is classification/telemetry only.
     // -------------------------------------------------------------
-    if( cfmitchPlanner.plannerEnabled() && !specialMode_ )
-    {
-        label nCanonicalAudited(0);
-        label nCanonicalRequestedFits(0);
-        label nCanonicalAboveFloorBackoff(0);
-        label nCanonicalBelowFloorBackoff(0);
-        label nCanonicalCannotPreserveH1(0);
-        label nCanonicalInvalid(0);
-
-        forAll(splitEdges_, seI)
-        {
-            const edge& e = splitEdges_[seI];
-
-            const scalar h1 =
-                firstLayerThickness[seI];
-
-            const scalar requestedRatio =
-                thicknessRatio[seI];
-
-            const label nLayers =
-                nLayersAtEdge[seI];
-
-            if
-            (
-                h1 <= SMALL
-             || h1 > 1e-3*GREAT      // maxFirstLayerThickness not set: the sums would overflow
-             || nLayers <= 0
-             || e.start() < 0
-             || e.end() < 0
-             || e.start() >= label(points.size())
-             || e.end() >= label(points.size())
-            )
-            {
-                ++nCanonicalInvalid;
-                continue;
-            }
-
-            const scalar hairLength =
-                mag(points[e.end()] - points[e.start()]);
-
-            if( hairLength <= SMALL )
-            {
-                ++nCanonicalInvalid;
-                continue;
-            }
-
-            ++nCanonicalAudited;
-
-            scalar requestedSum(1.0);
-            scalar requestedTerm(1.0);
-
-            for(label layerI=1; layerI<nLayers; ++layerI)
-            {
-                requestedTerm *= requestedRatio;
-                requestedSum += requestedTerm;
-            }
-
-            const scalar requestedTotal =
-                h1 * requestedSum;
-
-            const scalar fitTol =
-                scalar(1e-10)
-              * Foam::max(hairLength, requestedTotal);
-
-            if( requestedTotal <= hairLength + fitTol )
-            {
-                ++nCanonicalRequestedFits;
-                continue;
-            }
-
-            // Absolute geometric lower bound for preserved h1:
-            //
-            // r = 1  => total thickness = nLayers * h1.
-            const scalar minimumTotal =
-                scalar(nLayers) * h1;
-
-            if( minimumTotal > hairLength + fitTol )
-            {
-                ++nCanonicalCannotPreserveH1;
-                continue;
-            }
-
-            const scalar preferredFloor =
-                Foam::max
-                (
-                    scalar(1.0),
-                    Foam::min
-                    (
-                        requestedRatio,
-                        cfmitchHybridMinGrowthRatio
-                    )
-                );
-
-            scalar floorSum(1.0);
-            scalar floorTerm(1.0);
-
-            for(label layerI=1; layerI<nLayers; ++layerI)
-            {
-                floorTerm *= preferredFloor;
-                floorSum += floorTerm;
-            }
-
-            if( h1 * floorSum <= hairLength + fitTol )
-            {
-                ++nCanonicalAboveFloorBackoff;
-            }
-            else
-            {
-                // Full canonical topology and h1 still fit, but only with
-                // r below the preferred 1.15 floor. POST will solve it.
-                ++nCanonicalBelowFloorBackoff;
-            }
-        }
-
-        Info
-            << "CFMITCH V5.4b CANONICAL HEIGHT PRE:"
-            << " audited=" << nCanonicalAudited
-            << " requestedFits=" << nCanonicalRequestedFits
-            << " aboveFloorBackoff="
-            << nCanonicalAboveFloorBackoff
-            << " belowFloorBackoff="
-            << nCanonicalBelowFloorBackoff
-            << " cannotPreserveH1="
-            << nCanonicalCannotPreserveH1
-            << " invalid=" << nCanonicalInvalid
-            << " preferredMinRatio="
-            << cfmitchHybridMinGrowthRatio
-            << endl;
-    }
-
     // Split-edge layer-count compatibility smoothing.
     // Only runs when a cap actually reduced at least one split edge.
     // Prevents 3->1 or 3->2 isolated topology cliffs.
@@ -3961,6 +3991,13 @@ void refineBoundaryLayers::generateNewVertices()
         scalar minEffectiveRatio(GREAT);
         scalar maxEffectiveRatio(-GREAT);
 
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(edgeThreads) schedule(static) \
+            reduction(+: nPostAudited, nPostUnchanged, nPostRatioReduced, nPostBelowFloorRecovery, \
+                nPostCannotPreserveH1, nPostInvalid, nEffLt110, nEff110To115, nEff115To120, nEff120To130, \
+                nEff130To140, nEffGe140) \
+            reduction(min: minEffectiveRatio) reduction(max: maxEffectiveRatio)
+        # endif
         forAll(splitEdges_, seI)
         {
             const edge& e = splitEdges_[seI];
@@ -4139,38 +4176,27 @@ void refineBoundaryLayers::generateNewVertices()
         Info << endl;
     }
 
-    //- calculate the number of additional vertices which will be generated
-    //- on edges of the mesh
-    DynList<label> numPointsAtThread;
-    numPointsAtThread.setSize(nThreads);
-    numPointsAtThread = 0;
-
-    # ifdef USE_OMP
-    # pragma omp parallel for num_threads(nThreads) schedule(static, 1)
-    # endif
-    forAll(nNodesAtEdge, seI)
+    //- the first new point of each split edge, in the order of the edges
+    //  (an edge of no length gets none: see below; the room for its points
+    //  is left at the end)
+    label numPoints = points.size();
+    std::vector<label> firstNewPoint(splitEdges_.size() + 1, 0);
+    const label nPointsBefore = points.size();
     {
         # ifdef USE_OMP
-        const label threadI = omp_get_thread_num();
-        # else
-        const label threadI(0);
+        # pragma omp parallel for num_threads(edgeThreads) schedule(static) reduction(+: numPoints)
         # endif
-
-        numPointsAtThread[threadI] += nNodesAtEdge[seI] - 2;
+        forAll(splitEdges_, seI)
+        {
+            const label nNew = nNodesAtEdge[seI] - 2;
+            numPoints += nNew;
+            firstNewPoint[seI + 1] = mag(splitEdges_[seI].vec(points)) < 1000.0*SMALL ? label(0) : nNew;
+        }
+        runningSums(firstNewPoint, 1, splitEdges_.size());
     }
 
     //- allocate the space in a graph storing ids of points on a split edge
     newVerticesForSplitEdge_.setSizeAndRowSize(nNodesAtEdge);
-
-    //- calculate the number of points which will be generated
-    //- on split edges
-    label numPoints = points.size();
-    forAll(numPointsAtThread, threadI)
-    {
-        const label nPts = numPointsAtThread[threadI];
-        numPointsAtThread[threadI] = numPoints;
-        numPoints += nPts;
-    }
 
     points.setSize(numPoints);
 
@@ -4179,23 +4205,13 @@ void refineBoundaryLayers::generateNewVertices()
     # endif
 
     //- generate vertices on split edges
-    # ifdef USE_OMP
-    # pragma omp parallel num_threads(nThreads)
-    # endif
     {
         # ifdef USE_OMP
-        const label threadI = omp_get_thread_num();
-        # else
-        const label threadI(0);
-        # endif
-
-        label& nPoints = numPointsAtThread[threadI];
-
-        # ifdef USE_OMP
-        # pragma omp for schedule(static, 1)
+        # pragma omp parallel for num_threads(edgeThreads) schedule(static)
         # endif
         forAll(splitEdges_, seI)
         {
+            label nPoints = nPointsBefore + firstNewPoint[seI];
             const edge& e = splitEdges_[seI];
 
             const vector v = e.vec(points);
@@ -4214,7 +4230,6 @@ void refineBoundaryLayers::generateNewVertices()
                     );
 
                 # ifdef DEBUGLayer
-                Pout << "Thread " << threadI << endl;
                 Pout << "Generating vertices at split edge "
                      << " start point " << points[e.start()]
                      << " end point " << points[e.end()] << endl;
@@ -4348,7 +4363,8 @@ void refineBoundaryLayers::generateNewVertices()
     // split-edge subdivision after all h1/ratio/layer-count policy has
     // completed.  This distinguishes planner intent from placed geometry.
     // -------------------------------------------------------------
-    if( cfmitchPlanner.plannerEnabled() && !specialMode_ )
+    // (goes over all layer edges: for the diagnostic log only)
+    if( cfmitchPlanner.plannerEnabled() && !specialMode_ && diagnosticLog::verbose() )
     {
         label nPlacementAudited(0);
         label nPlacementInvalid(0);
@@ -4557,7 +4573,8 @@ void refineBoundaryLayers::generateNewVertices()
     // generateNewFaces()/generateNewCellsPrism().  Report its distribution
     // by patch after split-edge geometry has been generated.
     // -------------------------------------------------------------
-    if( cfmitchPlanner.plannerEnabled() && !specialMode_ )
+    // (the diagnostic log only: it goes over all wall faces for every patch, half a second with 700 patches)
+    if( cfmitchPlanner.plannerEnabled() && !specialMode_ && diagnosticLog::verbose() )
     {
         const meshSurfaceEngine& topoMse =
             surfaceEngine();

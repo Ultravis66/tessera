@@ -1,0 +1,3 @@
+jointWallFunctions.C
+
+LIB = $(FOAM_USER_LIBBIN)/libjointWalls

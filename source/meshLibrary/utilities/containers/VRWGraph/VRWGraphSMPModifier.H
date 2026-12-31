@@ -65,6 +65,11 @@ class VRWGraphSMPModifier
         //- Disallow bitwise assignment
         void operator=(const VRWGraphSMPModifier&);
 
+        //- set the graph to the reverse of nRows lists: row e stores, in
+        //- ascending order, the rows i with at(i, j) == e for j < sizeOf(i)
+        template<class SizeOf, class At>
+        void reverseRows(const label nRows, const SizeOf& sizeOf, const At& at);
+
 public:
 
     // Constructor

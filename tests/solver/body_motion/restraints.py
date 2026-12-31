@@ -269,7 +269,7 @@ def main():
     for k_ in ('bodyFreeX', 'bodyFreeY', 'bodyFreeZ'):
         m2 = S.set_value(case, m2, 'physics.' + k_, False)
     warns = [q['message'] for q in S.problems(case, m2) if q['level'] == 'warning']
-    check(any('not free to travel' in w for w in warns), 'a spring on a body that is not free to travel: a warning')
+    check(any('no free translation' in w for w in warns), 'a spring on a body that is not free to travel: a warning')
     d0 = S.generate(case, S.set_value(case, m, 'physics.bodyMass', 2.0))['constant/dynamicMeshDict']
     check('restraints' not in d0, 'not ticked: no restraints are written (the files are as before)')
     # in the body's own system: the points turn into the model's axes

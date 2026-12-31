@@ -1,0 +1,32 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+surfaceFile     "constant/geom.stl";
+maxCellSize     0.4;
+localRefinement
+{
+    hub { cellSize 0.1; }
+    blade { cellSize 0.1; }
+}
+renameBoundary
+{
+    defaultType wall;
+    newPatchNames { far { newName far; type patch; } }
+}
+cutCell
+{
+    enabled yes;
+}
+boundaryLayers
+{
+    boundaryLayerArchitecture offsetLayers;
+    patchBoundaryLayers
+    {
+        blade { nLayers 8; thicknessRatio 1.2; maxFirstLayerThickness 0.00363657; }
+    }
+}

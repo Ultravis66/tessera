@@ -2,14 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Measured boundary layers of a mesh, per patch, next to what was asked for.
 
-For every (sampled) face of a layered patch the stack of cells above it is followed from
+For every measured face of a layered patch the stack of cells above it is followed from
 the wall through opposite faces; a cell's height is its volume over the area of the face it
 was entered through. Reported per patch: the share of the wall with layers, the number of
 layers, the first layer's height, the growth ratio, the stack thickness, and the jump from
 the last layer to the cell above it. Columns with zero or negative volume within the measured
 layer stack are counted separately and excluded from coverage and thickness statistics.
 
-    tools/summary/layer_report.py <case> [--json] [--into run_summary.json] [--sample 4000]
+    tools/summary/layer_report.py <case> [--json] [--into run_summary.json] [--sample 4000] [--native PATH]
+
+With --native PATH, request a full walk of the positive-area faces on each
+3D layered patch. If the optional reader is unavailable, use the Python
+sample and record the actual number of faces in the report.
 
 The request is read from system/meshDict (boundaryLayers: global values and
 patchBoundaryLayers). Reads ascii or binary polyMesh. Also importable: Mesh, layer_report.
@@ -17,7 +21,9 @@ patchBoundaryLayers). Reads ascii or binary polyMesh. Also importable: Mesh, lay
 import argparse
 import json
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -75,8 +81,10 @@ def polygon_geometry(points, offsets, labels, start, stop, area_centres=False, v
         # of reported polygon centre.
         volume_flux[:] = np.einsum('ij,ij->i', centres, areas) / 3.0
     if area_centres:
-        # OpenFOAM's polygon centre weights triangle centroids by triangle area.
-        weight = np.linalg.norm(fan, axis=1)
+        # Match face::areaAndCentre in OpenFOAM 13 and 14. The signed
+        # projection onto the polygon normal matters on warped or concave
+        # faces. A common factor of |area| cancels in the weighted average.
+        weight = np.einsum('ij,ij->i', fan, np.repeat(areas, size, axis=0))
         total = np.add.reduceat(weight, o[:-1])
         moments = np.add.reduceat(weight[:, None] * (p + p[next_point] + cf), o[:-1])
         np.divide(moments, 3.0 * total[:, None], out=centres, where=total[:, None] > 0)
@@ -175,14 +183,12 @@ def measure_patch(mesh, patch, n_req=None, sample=4000, seed=1):
     if total > sample:
         faces = np.random.default_rng(seed).choice(faces, sample, replace=False)
     steps = (n_req or 40) + 2
-    area = with_layers = 0.0
     nonpositive_columns = 0
     counts, h1, ratios, totals, jumps, sizes, last = [], [], [], [], [], [], []
     for f in faces:
         a = mesh.fMag[f]
         s = np.sqrt(a)
         hs = mesh.stack(f, steps)
-        area += a
         k = 0
         # a first layer is thin: an ordinary cell cut by the boundary is 0.5 to 1 of its width
         if hs and hs[0] < (0.5 if (n_req or 2) > 1 else 0.7) * s:
@@ -197,7 +203,6 @@ def measure_patch(mesh, patch, n_req=None, sample=4000, seed=1):
         counts.append(k)
         if k == 0:
             continue
-        with_layers += a
         sizes.append(s)
         h1.append(hs[0])
         last.append(hs[k - 1])
@@ -206,11 +211,19 @@ def measure_patch(mesh, patch, n_req=None, sample=4000, seed=1):
             ratios.append((hs[k - 1] / hs[0]) ** (1.0 / (k - 1)))
         if len(hs) > k and hs[k] > 0:
             jumps.append(hs[k] / hs[k - 1])
-    counts = np.array(counts) if counts else np.zeros(0, int)
+    return _summarise(mesh.fMag[faces], counts, h1, last, totals, jumps, ratios, sizes,
+                      total, nonpositive_columns, n_req)
+
+
+def _summarise(areas, counts, h1, last, totals, jumps, ratios, sizes,
+               total, nonpositive_columns, n_req):
+    counts = np.asarray(counts, dtype=int)
+    area = float(np.sum(areas))
+    with_layers = float(np.sum(areas[counts > 0]))
     med = lambda v: float(np.median(v)) if len(v) else None
     pct = lambda v, q: float(np.percentile(v, q)) if len(v) else None
     out = {
-        'faces': int(total), 'sampled': int(len(faces)),
+        'faces': int(total), 'sampled': int(len(areas)),
         'areaWithLayersPct': 100.0 * with_layers / area if area else 0.0,
         'layersMedian': int(np.median(counts[counts > 0])) if (counts > 0).any() else 0,
         'layersMin': int(counts[counts > 0].min()) if (counts > 0).any() else 0,
@@ -219,16 +232,55 @@ def measure_patch(mesh, patch, n_req=None, sample=4000, seed=1):
         'ratio': med(ratios), 'stack': med(totals), 'lastLayer': med(last),
         'jumpToNextCell': med(jumps), 'jumpToNextCellP95': pct(jumps, 95),
         'wallFaceSize': med(sizes),
-        'firstLayerAspect': med(np.array(sizes) / np.array(h1)) if h1 else None,
+        'firstLayerAspect': med(np.array(sizes) / np.array(h1)) if len(h1) else None,
     }
     if nonpositive_columns:
         out['nonPositiveVolumeColumns'] = nonpositive_columns
     if n_req:
-        out['areaWithAllLayersPct'] = 100.0 * float(np.sum(mesh.fMag[faces][counts >= n_req])) / area if area else 0.0
+        out['areaWithAllLayersPct'] = 100.0 * float(np.sum(areas[counts >= n_req])) / area if area else 0.0
     return out
 
 
-def layer_report(case, sample=4000, mesh=None):
+def _full_report(case, executable, tasks):
+    """The native reader emits six doubles in face order per requested patch."""
+    request_text = ''.join(f"{p['start']} {p['n']} {r['nLayers']}\n" for p, r in tasks)
+    expected = sum(p['n'] for p, _ in tasks)
+    with tempfile.TemporaryDirectory(prefix='tessera-layers-') as temp:
+        output = Path(temp).resolve() / 'columns'
+        subprocess.run([str(Path(executable).resolve()), '-case', str(case.resolve()), str(output)],
+                       input=request_text, text=True, stdout=subprocess.DEVNULL, check=True)
+        if output.stat().st_size != expected * 6 * 8:
+            raise ValueError('Incomplete native layer measurements')
+        result = {}
+        with output.open('rb') as stream:
+            for p, r in tasks:
+                records = np.fromfile(stream, dtype=np.float64, count=p['n'] * 6).reshape(-1, 6)
+                if len(records) != p['n'] or not np.isfinite(records).all():
+                    raise ValueError('Invalid native layer record')
+                area, k, first, last, depth, jump = records[records[:, 0] > 0].T
+                if np.any((k < -1) | (k > r['nLayers']) | (k != np.floor(k))):
+                    raise ValueError('Invalid native layer count')
+                ok, multi = k > 0, k > 1
+                if np.any((first[ok] <= 0) | (last[ok] <= 0) | (depth[ok] <= 0)):
+                    raise ValueError('Invalid native layer height')
+                ratios = (last[multi]/first[multi]) ** (1/(k[multi]-1))
+                result[p['name']] = _summarise(
+                    area, np.maximum(k, 0), first[ok], last[ok], depth[ok], jump[ok & (jump > 0)],
+                    ratios, np.sqrt(area[ok]), len(area), int((k < 0).sum()), r['nLayers'])
+        return result
+
+
+def not_made(log):
+    """{patch: why} of the walls whose layers the mesher left out from the start, by its own words in the log."""
+    try:
+        text = Path(log).read_text(errors='replace')
+    except OSError:
+        return {}
+    return {name: 'Offset layers needs a first layer height (maxFirstLayerThickness) there'
+            for name in re.findall(r'offsetLayers: patch (\S+) asks for \d+ layers but has no maxFirstLayerThickness', text)}
+
+
+def layer_report(case, sample=4000, mesh=None, native=None):
     case = Path(case)
     try:
         settings = foamdict.load(case / 'system/meshDict')
@@ -237,23 +289,40 @@ def layer_report(case, sample=4000, mesh=None):
     if not isinstance(settings.get('boundaryLayers'), dict):
         return {}
     glob, per, excluded = request(settings)
-    mesh = mesh or Mesh(case)
-    mesher = mesher_scope(case / 'log.cartesianMesh', mesh.patches)['mesher']
-    res = {}
-    for p in mesh.patches:
+    patches = mesh.patches if mesh is not None else read_patches(case / 'constant/polyMesh/boundary')
+    mesher = mesher_scope(case / 'log.cartesianMesh', patches)['mesher']
+    tasks = []
+    for p in patches:
         if p['n'] == 0 or p['type'] in ('empty', 'processor'):
             continue
         r = request_for(p['name'], glob, per, excluded, mesher)
-        if r['nLayers'] <= 0:
-            continue
-        m = measure_patch(mesh, p, r['nLayers'], sample)
+        if r['nLayers'] > 0:
+            tasks.append((p, r))
+    if not tasks:
+        return {}
+    res = {}
+    if native and mesh is None and mesher == 'cartesianMesh':
+        try:
+            res = _full_report(case, native, tasks)
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+            print(f'Full layer walk unavailable ({exc}). Using the Python sample.', file=sys.stderr)
+    if not res:
+        mesh = mesh or Mesh(case)
+        res = {p['name']: measure_patch(mesh, p, r['nLayers'], sample) for p, r in tasks}
+    none = not_made(case / 'log.cartesianMesh')
+    for p, r in tasks:
+        m = res[p['name']]
         m['requested'] = {'nLayers': r['nLayers'], 'thicknessRatio': r['thicknessRatio'],
                           'maxFirstLayerThickness': r['maxFirstLayerThickness'], 'method': r['method']}
         target = normal_target(r, mesher)
         if target is not None:
             m['requested']['targetLayerThickness'] = target
         m['patchType'] = p['type']
-        res[p['name']] = m
+        if p['name'] in none:
+            # (the plain cells at such a wall look like one layer each: not what was asked for)
+            m.update(notMade=none[p['name']], areaWithLayersPct=0.0, areaWithAllLayersPct=0.0, layersMedian=0, layersMin=0, layersMax=0,
+                     firstLayer=None, firstLayerP5=None, firstLayerP95=None, ratio=None, stack=None, lastLayer=None,
+                     jumpToNextCell=None, jumpToNextCellP95=None, firstLayerAspect=None)
     return res
 
 
@@ -263,8 +332,9 @@ def main():
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--into', help='add the report to this summary file as "layerReport"')
     ap.add_argument('--sample', type=int, default=4000)
+    ap.add_argument('--native', type=Path, help='Full 3D wall measurement with this meshLayerWalk executable')
     a = ap.parse_args()
-    res = layer_report(a.case, a.sample)
+    res = layer_report(a.case, a.sample, native=a.native)
     if a.into:
         p = Path(a.into)
         try:
@@ -288,8 +358,10 @@ def main():
             asked = '%d layers, H=%.3g m' % (r['nLayers'], r['targetLayerThickness'])
         print('%-14s %-22s %8.1f%% %7d %10s %7s %10s %9s' % (name[:14], asked, v['areaWithLayersPct'], v['layersMedian'], g(v['firstLayer']),
                                                          g(v['ratio']), g(v['stack']), g(v['jumpToNextCell'])))
+        if v.get('notMade'):
+            print(f"  {name}: no layers were made: {v['notMade']}")
         if v.get('nonPositiveVolumeColumns'):
-            print(f"  {name}: excluded {v['nonPositiveVolumeColumns']} of {v['sampled']} sampled columns due to non-positive layer volume")
+            print(f"  {name}: excluded {v['nonPositiveVolumeColumns']} of {v['sampled']} columns due to non-positive layer volume")
 
 
 if __name__ == '__main__':

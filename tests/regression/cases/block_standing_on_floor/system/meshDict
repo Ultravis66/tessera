@@ -1,0 +1,5 @@
+FoamFile { version 2.0; format ascii; class dictionary; location "system"; object meshDict; }
+surfaceFile "constant/geom.stl";
+maxCellSize 0.05;
+localRefinement { "body.*" { cellSize 0.0125; } "foot.*" { cellSize 0.0125; } }
+cutCell { enabled true; }

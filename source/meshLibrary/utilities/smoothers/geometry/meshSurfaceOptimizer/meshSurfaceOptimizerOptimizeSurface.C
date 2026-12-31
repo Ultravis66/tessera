@@ -26,6 +26,7 @@ Description
 \*---------------------------------------------------------------------------*/
 
 #include "scopeTimer.H"
+#include "parallelLists.H"
 #include "diagnosticLog.H"
 #include "demandDrivenData.H"
 #include "meshSurfaceOptimizer.H"
@@ -86,14 +87,10 @@ label meshSurfaceOptimizer::findInvertedVertices
     const labelHashSet& inverted = vrtCheck.invertedVertices();
 
     smoothVertex = false;
-    forAll(bPoints, bpI)
-    {
-        if( inverted.found(bPoints[bpI]) )
-        {
-            ++nInvertedTria;
-            smoothVertex[bpI] = true;
-        }
-    }
+    const labelList& bp = surfaceEngine_.bp();
+    forAllConstIter(labelHashSet, inverted, it)
+        smoothVertex[bp[it.key()]] = true;
+    nInvertedTria = inverted.size();
 
     if( Pstream::parRun() )
         reduce(nInvertedTria, sumOp<label>());
@@ -163,92 +160,32 @@ label meshSurfaceOptimizer::findInvertedVertices
     return nInvertedTria;
 }
 
-namespace
-{
-
-//- Merge per-thread proposals into the order of the source list. The
-//- transactions below accept each move against the moves already made, so
-//- applying them in thread-bucket order made the result depend on thread
-//- scheduling. Serial runs keep their order.
-void orderLikeSource
-(
-    List<LongList<labelledPoint> >& proposals,
-    const labelLongList& source
-)
-{
-    if( proposals.size() <= 1 )
-        return;
-
-    std::unordered_map<label, label> position;
-    position.reserve(2*source.size());
-    forAll(source, i)
-        position.emplace(source[i], i);
-
-    std::vector<labelledPoint> all;
-    forAll(proposals, threadI)
-        forAll(proposals[threadI], i)
-            all.push_back(proposals[threadI][i]);
-
-    std::stable_sort
-    (
-        all.begin(),
-        all.end(),
-        [&](const labelledPoint& a, const labelledPoint& b)
-        {
-            return position[a.pointLabel()] < position[b.pointLabel()];
-        }
-    );
-
-    proposals.setSize(1);
-    proposals[0].clear();
-    for(const labelledPoint& lp : all)
-        proposals[0].append(lp);
-}
-
-} // End anonymous namespace
-
-
 void meshSurfaceOptimizer::smoothEdgePoints
 (
     const labelLongList& edgePoints,
     const labelLongList& procEdgePoints
 )
 {
-    List<LongList<labelledPoint> > newPositions(1);
+    // the new positions, then those of the points that may move, in the order
+    // of the list
+    pointField proposed(edgePoints.size());
     # ifdef USE_OMP
-    newPositions.setSize(omp_get_max_threads());
+    # pragma omp parallel for schedule(dynamic, 40) if( proposed.size() > 200 )
     # endif
-
-    //- smooth edge vertices
-    # ifdef USE_OMP
-    # pragma omp parallel num_threads(newPositions.size())
-    # endif
+    forAll(edgePoints, i)
     {
-        # ifdef USE_OMP
-        LongList<labelledPoint>& newPos =
-            newPositions[omp_get_thread_num()];
-        # else
-        LongList<labelledPoint>& newPos = newPositions[0];
-        # endif
+        const label bpI = edgePoints[i];
 
-        # ifdef USE_OMP
-        # pragma omp for schedule(dynamic, 40)
-        # endif
-        forAll(edgePoints, i)
-        {
-            const label bpI = edgePoints[i];
-
-            if( vertexType_[bpI] & (PROCBND | LOCKED) )
-                continue;
-
-            newPos.append(labelledPoint(bpI, newEdgePositionLaplacian(bpI)));
-        }
+        if( !(vertexType_[bpI] & (PROCBND | LOCKED)) )
+            proposed[i] = newEdgePositionLaplacian(bpI);
     }
+    List<LongList<labelledPoint> > newPositions(1);
+    forAll(edgePoints, i)
+        if( !(vertexType_[edgePoints[i]] & (PROCBND | LOCKED)) )
+            newPositions[0].append(labelledPoint(edgePoints[i], proposed[i]));
 
     if( Pstream::parRun() )
         edgeNodeDisplacementParallel(procEdgePoints);
-
-    orderLikeSource(newPositions, edgePoints);
 
     meshSurfaceEngineModifier surfaceModifier(surfaceEngine_);
 
@@ -370,43 +307,26 @@ void meshSurfaceOptimizer::smoothLaplacianFC
 {
     scopeTimer timer_("meshSurfaceOptimizer::smoothLaplacianFC");
 
-    List<LongList<labelledPoint> > newPositions(1);
+    // the new positions, then those of the points that may move, in the order
+    // of the list
+    pointField proposed(selectedPoints.size());
     # ifdef USE_OMP
-    newPositions.setSize(omp_get_max_threads());
+    # pragma omp parallel for schedule(dynamic, 40) if( proposed.size() > 200 )
     # endif
-
-    # ifdef USE_OMP
-    # pragma omp parallel num_threads(newPositions.size())
-    # endif
+    forAll(selectedPoints, i)
     {
-        # ifdef USE_OMP
-        LongList<labelledPoint>& newPos =
-            newPositions[omp_get_thread_num()];
-        # else
-        LongList<labelledPoint>& newPos = newPositions[0];
-        # endif
+        const label bpI = selectedPoints[i];
 
-        # ifdef USE_OMP
-        # pragma omp for schedule(dynamic, 40)
-        # endif
-        forAll(selectedPoints, i)
-        {
-            const label bpI = selectedPoints[i];
-
-            if( vertexType_[bpI] & (PROCBND | LOCKED) )
-                continue;
-
-            newPos.append
-            (
-                labelledPoint(bpI, newPositionLaplacianFC(bpI, transform))
-            );
-        }
+        if( !(vertexType_[bpI] & (PROCBND | LOCKED)) )
+            proposed[i] = newPositionLaplacianFC(bpI, transform);
     }
+    List<LongList<labelledPoint> > newPositions(1);
+    forAll(selectedPoints, i)
+        if( !(vertexType_[selectedPoints[i]] & (PROCBND | LOCKED)) )
+            newPositions[0].append(labelledPoint(selectedPoints[i], proposed[i]));
 
     if( Pstream::parRun() )
         nodeDisplacementLaplacianFCParallel(selectedProcPoints, transform);
-
-    orderLikeSource(newPositions, selectedPoints);
 
     meshSurfaceEngineModifier surfaceModifier(surfaceEngine_);
 
@@ -494,7 +414,7 @@ void meshSurfaceOptimizer::smoothSurfaceOptimizer
     pointField newPositions(selectedPoints.size());
 
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 20)
+    # pragma omp parallel for schedule(dynamic, 20) if( selectedPoints.size() > 200 )
     # endif
     forAll(selectedPoints, i)
     {
@@ -570,6 +490,8 @@ bool meshSurfaceOptimizer::untangleSurface
 {
     scopeTimer timer_("meshSurfaceOptimizer::untangleSurface");
 
+    sectionTimer part_;
+    part_.next("untangle: addressing");
     Info << "Starting untangling the surface of the volume mesh" << endl;
 
     bool changed(false);
@@ -593,7 +515,7 @@ bool meshSurfaceOptimizer::untangleSurface
 
     boolList smoothVertex(bPoints.size(), false);
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 50)
+    # pragma omp parallel for schedule(dynamic, 50) if( selectedBoundaryPoints.size() > 200 )
     # endif
     forAll(selectedBoundaryPoints, i)
     {
@@ -623,6 +545,7 @@ bool meshSurfaceOptimizer::untangleSurface
     label minNumInverted(bPoints.size());
     FIFOStack<label> nInvertedHistory;
     pointField minInvertedPoints(bPoints.size());
+    bool allUpdated = false;
 
     do
     {
@@ -630,8 +553,10 @@ bool meshSurfaceOptimizer::untangleSurface
 
         do
         {
+            part_.next("untangle: find");
             nInvertedTria =
                 findInvertedVertices(smoothVertex, nAdditionalLayers);
+            part_.next("untangle: lists");
 
 
             if( nInvertedTria == 0 )
@@ -677,7 +602,7 @@ bool meshSurfaceOptimizer::untangleSurface
                 nAfterRefresh = 0;
 
                 # ifdef USE_OMP
-                # pragma omp parallel for schedule(dynamic, 100)
+                # pragma omp parallel for schedule(dynamic, 100) if( bPoints.size() > 20000 )
                 # endif
                 forAll(bPoints, bpI)
                     minInvertedPoints[bpI] = points[bPoints[bpI]];
@@ -744,6 +669,7 @@ bool meshSurfaceOptimizer::untangleSurface
             //- native/virtual feature target while the point remains at its
             //- current live position, validates the final move, and performs
             //- at most one commit.
+            part_.next("untangle: edges");
             const bool directFeatureTransaction =
                 remapVertex
              && mapperPtr
@@ -758,6 +684,10 @@ bool meshSurfaceOptimizer::untangleSurface
                     point::zero
                 );
 
+                # ifdef USE_OMP
+                # pragma omp parallel for schedule(dynamic, 40) \
+                if( movedEdgePoints.size() > 200 )
+                # endif
                 forAll(movedEdgePoints, epI)
                 {
                     desiredEdgePositions[epI] =
@@ -873,12 +803,15 @@ bool meshSurfaceOptimizer::untangleSurface
 
 
             //- use laplacian smoothing
+            part_.next("untangle: laplacian");
             smoothLaplacianFC(movedPoints, procBndPoints);
             surfaceModifier.updateGeometry(movedPoints);
 
 
             //- use surface optimizer
+            part_.next("untangle: optimizer");
             smoothSurfaceOptimizer(movedPoints, procBndPoints);
+            part_.next("untangle: map");
 
 
             if( remapVertex && mapperPtr )
@@ -890,15 +823,44 @@ bool meshSurfaceOptimizer::untangleSurface
 
         } while( nInvertedTria && (++nIter < 20) );
 
+        part_.next("untangle: best and rest");
         if( nInvertedTria > 0 )
         {
             //- use the combination with the minimum number of inverted points
+            part_.next("untangle: best");
             meshSurfaceEngineModifier sMod(surfaceEngine_);
 
-            forAll(minInvertedPoints, bpI)
-                sMod.moveBoundaryVertexNoUpdate(bpI, minInvertedPoints[bpI]);
+            // Only the points that have moved from there, and what is at
+            // them: a small part of the surface. (Every move above is
+            // followed by an update at its point. The first time all is made
+            // new, as a caller may have left something not updated.)
+            std::vector<label> away;
+            gatherInOrder<label>(bPoints.size(), away, [&](const label bpI, std::vector<label>& mine)
+            {
+                const point& p = points[bPoints[bpI]];
+                const point& best = minInvertedPoints[bpI];
+                if( std::memcmp(&p, &best, sizeof(point)) != 0 )
+                    mine.push_back(bpI);
+            });
 
-            sMod.updateGeometry();
+            labelLongList putBack;
+            for( const label bpI : away )
+            {
+                sMod.moveBoundaryVertexNoUpdate(bpI, minInvertedPoints[bpI]);
+                putBack.append(bpI);
+            }
+
+            part_.next("untangle: best geometry");
+            if( allUpdated && !Pstream::parRun() )
+            {
+                sMod.updateGeometry(putBack);
+            }
+            else
+            {
+                sMod.updateGeometry();
+                allUpdated = true;
+            }
+            part_.next("untangle: rest");
 
 
         }
@@ -930,6 +892,7 @@ bool meshSurfaceOptimizer::untangleSurface
 
             // Use patch-constrained projection -- mapVerticesOntoSurface
             // uses global nearest-surface which is unsafe near junctions.
+            part_.next("untangle: rest map");
             if( remapVertex && mapperPtr )
                 mapperPtr->mapVerticesOntoSurfacePatches(movedPoints);
 

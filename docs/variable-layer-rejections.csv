@@ -1,0 +1,10 @@
+case,groups,trials,accepted,surface,shell,volume,invalid,tets,weight,angle,skew,spacing
+vp,1168,12462,1,1135,557,1571,62,4186,147,362,0,4441
+prop1,974,16508,0,725,2136,1630,89,6527,162,1431,3,3805
+rotor37_coarse,377,4692,0,283,221,345,0,2361,116,104,0,1262
+layer_rows_airfoil_cut_cells,112,732,0,67,0,0,0,449,33,9,0,174
+naca0012_wing_tip_offset_layers,70,372,0,79,53,0,0,151,37,41,0,11
+propeller_offset_layers,57,1323,0,149,93,24,0,658,19,57,13,310
+elbow_90degree,44,182,0,67,0,0,0,56,2,17,0,40
+naca0012_blunt_offset_layers,0,0,0,0,0,0,0,0,0,0,0,0
+sphere_box_snapped,0,0,0,0,0,0,0,0,0,0,0,0

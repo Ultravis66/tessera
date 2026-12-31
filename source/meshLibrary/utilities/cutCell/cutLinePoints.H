@@ -98,7 +98,7 @@ bool cutCellMesher::surfaceData::regionPlane(const label r, const point& x, poin
         closestOnTriangle(x, sp[tt[0]], sp[tt[1]], sp[tt[2]], feature);
         if( (n & pseudoNormal(t, feature)) < 0 ) { n = -n; behind = true; }
     }
-    const scalar tl = limitedThickness(x, pw, std::sqrt(d2), pl);
+    const scalar tl = limitedThickness(x, pw, t, pl);
     onIt = pw + tl*n;
     distToIt = behind ? std::sqrt(d2) + tl : mag(std::sqrt(d2) - tl);
     return true;
@@ -166,16 +166,38 @@ void cutCellMesher::cutLinePoints
     // triangle to triangle, and a point is put in wherever it crosses a
     // sharp edge of the surface: one between two triangles more than 30
     // degrees apart or of two patches.
-    const bool sharpEdges = cutLines.sharpEdges = recoverSharpEdges_ && !offsetLayers;
+    // Trace only cut lines on the recovered bare walls. Endpoints
+    // already held on the edge are grid vertices, skipped below.
+    const bool taper = offsetLayers && !surface.taperPiece.empty();
+    // With offset layers the walls that have none keep their edges as well: there the cut lies on the input. (A box given
+    // as one patch had all its edges chamfered half a cell wide, one percent of its volume with coarse cells.)
+    const label nSurfPatches = surface.nSurfPatches;
+    const auto isBare = [&](const label r) { return r >= 0 && r < nSurfPatches && !surface.layeredRegion[r]; };
+    const bool bare = offsetLayers && bareSharpEdges_;
+    const bool sharpEdges = cutLines.sharpEdges = (recoverSharpEdges_ && !offsetLayers) || taper || bare;
     std::unordered_set<unsigned long long> sharpEdge;            // surface edges, by their two points
     if( sharpEdges )
     {
+        // (with tapers only the edges near one count, see below: the others need no place in the table. A car of
+        // 8.5 million triangles: 6 s of one thread in every round for a few hundred edges)
+        std::vector<unsigned char> nearIt(taper || bare ? nTri : label(0), 0);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static, 1024) if( taper || bare )
+        # endif
+        for( label t = 0; t < label(nearIt.size()); ++t )
+        {
+            if( bare && isBare(surf[t].region()) ) { nearIt[t] = 7; continue; }
+            for( label k = 0; k < 3 && taper; ++k )
+                if( surface.nearTaper(0.5*(sp[surf[t][k]] + sp[surf[t][(k + 1) % 3]])) ) nearIt[t] |= 1 << k;
+        }
+        const auto counts = [&](const label t, const label k) { return nearIt.empty() || (nearIt[t] >> k & 1); };
         std::unordered_map<unsigned long long, std::pair<label, label>> trisOfEdge;
-        trisOfEdge.reserve(2*nTri);
+        if( !taper && !bare ) trisOfEdge.reserve(2*nTri);
         std::unordered_set<unsigned long long> crowded;           // more than two triangles
         for( label t = 0; t < nTri; ++t )
             for( label k = 0; k < 3; ++k )
             {
+                if( !counts(t, k) ) continue;
                 const unsigned long long key = edgeKey(surf[t][k], surf[t][(k + 1) % 3]);
                 auto it = trisOfEdge.find(key);
                 if( it == trisOfEdge.end() ) trisOfEdge[key] = std::make_pair(t, label(-1));
@@ -186,7 +208,7 @@ void cutCellMesher::cutLinePoints
             for( label k = 0; k < 3; ++k )
             {
                 const label a = surf[t][k], b = surf[t][(k + 1) % 3];
-                if( a > b ) continue;                             // once per edge
+                if( a > b || !counts(t, k) ) continue;            // once per edge
                 const unsigned long long key = edgeKey(a, b);
                 const auto& tt = trisOfEdge[key];
                 if( tt.second < 0 || crowded.count(key) ) continue;
@@ -194,16 +216,23 @@ void cutCellMesher::cutLinePoints
                 const bool sharp = surf[tt.first].region() != surf[tt.second].region()
                     || (m > VSMALL && (fn[tt.first] & fn[tt.second]) < 0.866*m);
                 if( !sharp ) continue;
+                if( offsetLayers && !(bare && isBare(surf[tt.first].region()) && isBare(surf[tt.second].region()))
+                    && !(taper && surface.layeredRegion[surf[tt.first].region()]
+                            && surface.layeredRegion[surf[tt.second].region()]
+                            && surface.nearTaper(0.5*(sp[a] + sp[b]), 0, tt.first)) ) continue;
                 sharpEdge.insert(key);
                 sharpAt[a].push_back(b);
                 sharpAt[b].push_back(a);
             }
-        for( label t = 0; t < nTri; ++t )
+        std::vector<char> isSharp(sharpAt.empty() ? 0 : sp.size(), 0);
+        for( const auto& s : sharpAt ) isSharp[s.first] = 1;
+        for( label t = 0; t < (sharpAt.empty() ? label(0) : nTri); ++t )
         {
+            if( !isSharp[surf[t][0]] && !isSharp[surf[t][1]] && !isSharp[surf[t][2]] ) continue;
             const scalar m = mag(fn[t]);
             if( m < VSMALL ) continue;
             for( label k = 0; k < 3; ++k )
-                if( sharpAt.count(surf[t][k]) )
+                if( isSharp[surf[t][k]] )
                 {
                     auto it = sharpPointNormal.find(surf[t][k]);
                     if( it == sharpPointNormal.end() ) sharpPointNormal[surf[t][k]] = fn[t]/m;
@@ -261,6 +290,8 @@ void cutCellMesher::cutLinePoints
             }
         }
         const point pP = P[u];
+        vector shift = taper ? surface.taperShift(pP, h) : vector::zero;
+        if( mag(shift ^ nP) > 1e-8*mag(shift) ) shift = vector::zero;
         // where each triangle near the face crosses that plane: a segment
         // between two of its edges
         struct seg { unsigned long long k[2]; point x[2]; };
@@ -268,7 +299,7 @@ void cutCellMesher::cutLinePoints
         std::unordered_map<unsigned long long, std::pair<label, label>> segsOfEdge;
         {
             const vector half(1.01*R, 1.01*R, 1.01*R);
-            const boundBox bb(cF - half, cF + half);
+            const boundBox bb(cF + shift - half, cF + shift + half);
             DynList<label> tris;
             octree_.findTrianglesInBox(bb, tris);
             std::vector<label> ts;
@@ -282,7 +313,7 @@ void cutCellMesher::cutLinePoints
                 scalar d[3];
                 for( label k = 0; k < 3; ++k )
                 {
-                    d[k] = (sp[surf[t][k]] - pP) & nP;
+                    d[k] = (sp[surf[t][k]] - pP - shift) & nP;
                     if( d[k] == 0 ) d[k] = VSMALL;      // a corner in the plane counts as above it
                 }
                 seg sg;
@@ -292,7 +323,7 @@ void cutCellMesher::cutLinePoints
                     const label k1 = (k + 1) % 3;
                     if( (d[k] > 0) == (d[k1] > 0) ) continue;
                     sg.k[n] = edgeKey(surf[t][k], surf[t][k1]);
-                    sg.x[n] = sp[surf[t][k]] + (d[k]/(d[k] - d[k1]))*(sp[surf[t][k1]] - sp[surf[t][k]]);
+                    sg.x[n] = sp[surf[t][k]] - shift + (d[k]/(d[k] - d[k1]))*(sp[surf[t][k1]] - sp[surf[t][k]]);
                     ++n;
                 }
                 if( n != 2 ) continue;
@@ -665,7 +696,9 @@ void cutCellMesher::cutLinePoints
                 if( items.empty() ) items.resize(pf.size());
                 lineItem& R = items[i];
                 const label ru = regionOfPoint.at(u), rv = regionOfPoint.at(v);
-                if( sharpEdges )
+                const bool onBare = bare && isBare(ru) && isBare(rv);
+                if( sharpEdges && (!offsetLayers || onBare || cutMesh.thinPair(u, v) || (taper && ru < 0 && rv < 0
+                     && surface.nearTaper(P[u]) && surface.nearTaper(P[v]))) )
                 {
                     R.follow = cutMesh.thinPair(u, v);
                     if( !R.follow ) R.follow = ru != rv;
@@ -677,6 +710,10 @@ void cutCellMesher::cutLinePoints
                     if( R.follow )
                     {
                         R.traced = traceCorners(fI, u, v, R.corners);
+                        // (a corner under the outer edge of layers beside it is not on the cut)
+                        if( onBare && R.traced )
+                            for( const auto& cr : R.corners ) if( !isBare(surface.regionAt(cr.first)) ) R.traced = false;
+                        if( !R.traced ) R.corners.clear();
                         if( R.traced ) continue;
                     }
                 }

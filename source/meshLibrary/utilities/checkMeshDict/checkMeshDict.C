@@ -27,8 +27,11 @@ Description
 \*---------------------------------------------------------------------------*/
 
 #include "checkMeshDict.H"
+#include "patchKinds.H"
 #include "DynList.H"
 #include "Pair.H"
+#include "keyType.H"
+#include "matchingNames.H"
 #include <vector>
 #include "patchRefinementList.H"
 #include "PtrList.H"
@@ -42,6 +45,35 @@ namespace Foam
 {
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+namespace
+{
+
+// An entry per patch, for a surface whose patches have been split into pieces called <patch>_<number>: what is asked for a
+// patch goes to all its pieces. A name may be a pattern, "(hub|blade)". It matches the names the user knows and not those of
+// the pieces, so it is made to match them. (The layers and the finer cells asked for in this way were left out of
+// snapped meshes, without a word.)
+void entriesToPieces(dictionary& dict, const std::map<word, wordList>& patchesFromPatch)
+{
+    dictionary renamed;
+    forAllConstIter(dictionary, dict, it)
+    {
+        const keyType& name = it().keyword();
+        const auto pieces = patchesFromPatch.find(name);
+        if( !it().isDict() || (!name.isPattern() && pieces == patchesFromPatch.end()) )
+            renamed.add(it().clone(renamed).ptr());
+        else if( name.isPattern() )
+            renamed.add(keyType(string("(" + static_cast<const std::string&>(name) + ")_[0-9]+")), it().dict());
+        else
+            forAll(pieces->second, i) renamed.add(pieces->second[i], it().dict());
+    }
+    const fileName path = dict.name();
+    dict = renamed;
+    dict.name() = path;
+}
+
+} // End anonymous namespace
+
 
 void checkMeshDict::checkBasicSettings() const
 {
@@ -802,33 +834,26 @@ void checkMeshDict::updatePatchCellSize
 
         if( meshDict_.isDict("patchCellSize") )
         {
+            // (every entry that matches a patch counts, as on a surface that is not split)
             const dictionary dict = meshDict_.subDict("patchCellSize");
-
             const wordList patchNames = dict.toc();
+            wordList known(patchesFromPatch.size());
+            label nKnown = 0;
+            for( const auto& patch : patchesFromPatch ) known[nKnown++] = patch.first;
 
             forAll(patchNames, patchI)
             {
                 const word& pName = patchNames[patchI];
-
-                std::map<word, wordList>::const_iterator it =
-                    patchesFromPatch.find(pName);
-                if( it == patchesFromPatch.end() )
-                    continue;
-
-                const wordList& updatedPatchNames = it->second;
-
-                const dictionary& pDict = dict.subDict(pName);
-                const scalar cellSize = readScalar(pDict.lookup("cellSize"));
-
-                forAll(updatedPatchNames, nameI)
-                    updatedPatchRefinement.append
-                    (
-                        patchRefinement
-                        (
-                            updatedPatchNames[nameI],
-                            cellSize
-                        )
-                    );
+                if( !dict.isDict(pName) ) continue;
+                const labelList matched =
+                    matchingNames(pName, nKnown, [&](const label i) -> const word& { return known[i]; });
+                if( matched.empty() ) continue;
+                const scalar cellSize = readScalar(dict.subDict(pName).lookup("cellSize"));
+                forAll(matched, mI)
+                {
+                    const wordList& pieces = patchesFromPatch.find(known[matched[mI]])->second;
+                    forAll(pieces, i) updatedPatchRefinement.append(patchRefinement(pieces[i], cellSize));
+                }
             }
         }
         else
@@ -878,33 +903,7 @@ void checkMeshDict::updateLocalRefinement
     if( meshDict_.found("localRefinement") )
     {
         if( meshDict_.isDict("localRefinement") )
-        {
-            dictionary& dict = meshDict_.subDict("localRefinement");
-
-            const wordList entries = dict.toc();
-
-            forAll(entries, dictI)
-            {
-                const word& pName = entries[dictI];
-
-                std::map<word, wordList>::const_iterator it =
-                    patchesFromPatch.find(pName);
-                if( it == patchesFromPatch.end() )
-                    continue;
-
-                const wordList& updatedPatchNames = it->second;
-
-                const dictionary& pDict = dict.subDict(pName);
-                dictionary copy = pDict;
-
-                //- add new patches
-                forAll(updatedPatchNames, nameI)
-                    dict.add(updatedPatchNames[nameI], copy);
-
-                //- remove the current patch
-                dict.remove(pName);
-            }
-        }
+            entriesToPieces(meshDict_.subDict("localRefinement"), patchesFromPatch);
     }
 }
 
@@ -1157,35 +1156,7 @@ void checkMeshDict::updateBoundaryLayers
     {
         dictionary& bndLayersDict = meshDict_.subDict("boundaryLayers");
         if( bndLayersDict.isDict("patchBoundaryLayers") )
-        {
-            dictionary& patchBndLayers =
-                bndLayersDict.subDict("patchBoundaryLayers");
-
-            const wordList patchLayers = patchBndLayers.toc();
-
-            forAll(patchLayers, patchI)
-            {
-                const word& pName = patchLayers[patchI];
-
-                dictionary dict = patchBndLayers.subDict(pName);
-
-                const std::map<word, wordList>::const_iterator it =
-                    patchesFromPatch.find(pName);
-
-                //- patch name may be a regex
-                if( it != patchesFromPatch.end() )
-                {
-                    const wordList& newNames = it->second;
-
-                    forAll(newNames, i)
-                    {
-                        patchBndLayers.add(newNames[i], dict);
-                    }
-
-                    patchBndLayers.remove(pName);
-                }
-            }
-        }
+            entriesToPieces(bndLayersDict.subDict("patchBoundaryLayers"), patchesFromPatch);
 
         // this fork's patch-name lists (patchRoles, terminationPatches,
         // gap and triple-junction lists, ...)
@@ -1199,179 +1170,62 @@ void checkMeshDict::updateRenameBoundary
     const std::map<word, word>& patchTypes
 )
 {
+    // The surface is split at its feature edges: each patch into pieces with names of their own. What the user asks for a
+    // patch goes to all its pieces. A patch the user does not name gets its own name back, or, where the user gives a
+    // defaultName, no entry: renameBoundaryPatches gives it that name.
     dictionary newDict;
-
     newDict.add("newPatchNames", dictionary());
+    dictionary& newPatchesDict = newDict.subDict("newPatchNames");
+
+    dictionary asked;
+    bool hasDefault(false);
 
     if( meshDict_.found("renameBoundary") )
     {
         const dictionary& dict = meshDict_.subDict("renameBoundary");
 
-        //- transfer or generate the default name entry
         if( dict.found("defaultName") )
         {
-            const word name(dict.lookup("defaultName"));
-            newDict.add("defaultName", name);
+            newDict.add("defaultName", word(dict.lookup("defaultName")));
+            hasDefault = true;
         }
 
-        //- transfer or generate the defaultType entry
         if( dict.found("defaultType") )
+            newDict.add("defaultType", word(dict.lookup("defaultType")));
+
+        asked = newPatchNamesAsked(meshDict_);
+    }
+
+    std::map<word, wordList>::const_iterator it;
+    for(it=patchesFromPatch.begin();it!=patchesFromPatch.end();++it)
+    {
+        const word& pName = it->first;
+        const wordList& newNames = it->second;
+
+        // (an entry without a type is an entry too: left out here, its patch went to the default one)
+        dictionary newPatchDict;
+        if( asked.isDict(pName) )
         {
-            const word type(dict.lookup("defaultType"));
-            newDict.add("defaultType", type);
+            newPatchDict = asked.subDict(pName);
+            if( !newPatchDict.found("newName") )
+                newPatchDict.add("newName", pName);
         }
-
-        if( dict.found("newPatchNames") )
+        else if( hasDefault )
         {
-            //- stores the updated dictionary
-            dictionary& newPatchesDict = newDict.subDict("newPatchNames");
-
-            if( dict.isDict("newPatchNames") )
-            {
-                //- current state of the dictionary
-                const dictionary& patchDicts = dict.subDict("newPatchNames");
-
-                std::map<word, wordList>::const_iterator it;
-                for(it=patchesFromPatch.begin();it!=patchesFromPatch.end();++it)
-                {
-                    const word& pName = it->first;
-                    const wordList& newNames = it->second;
-
-                    if( patchDicts.found(pName) )
-                    {
-                        //- patch renaming is already requested by the user
-                        //- use the new name for all newly created patches
-                        const dictionary& patchDict = patchDicts.subDict(pName);
-                        if( !patchDict.found("newName") )
-                            continue;
-                        if( !patchDict.found("type") )
-                            continue;
-
-                        const word newName(patchDict.lookup("newName"));
-                        const word newType(patchDict.lookup("type"));
-
-                        forAll(newNames, i)
-                        {
-                            dictionary newPatchDict;
-                            newPatchDict.add("newName", newName);
-                            newPatchDict.add("type", newType);
-
-                            newPatchesDict.add(newNames[i], newPatchDict);
-                        }
-                    }
-                    else
-                    {
-                        //- rename all newly create patches
-                        //- with the original name
-                        forAll(newNames, i)
-                        {
-                            dictionary newPatchDict;
-
-                            newPatchDict.add("newName", it->first);
-                            std::map<word, word>::const_iterator tIter =
-                                patchTypes.find(it->first);
-                            newPatchDict.add("type", tIter->second);
-
-                            newPatchesDict.add(newNames[i], newPatchDict);
-                        }
-                    }
-                }
-            }
-            else
-            {
-                const PtrList<entry> patchEntries(dict.lookup("newPatchNames"));
-
-                forAll(patchEntries, entryI)
-                {
-                    const word& pName = patchEntries[entryI].keyword();
-                    dictionary patchDict(patchEntries[entryI].dict());
-
-                    std::map<word, wordList>::const_iterator it =
-                        patchesFromPatch.find(pName);
-
-                    if( it == patchesFromPatch.end() )
-                        continue;
-
-                    const wordList& newNames = it->second;
-
-                    forAll(newNames, i)
-                        newPatchesDict.add(newNames[i], patchDict, true);
-                }
-
-                std::map<word, wordList>::const_iterator it;
-                for(it=patchesFromPatch.begin();it!=patchesFromPatch.end();++it)
-                {
-                    const word& pName = it->first;
-                    const wordList& newNames = it->second;
-
-                    if( newPatchesDict.found(pName) )
-                        continue;
-
-                    //- rename all newly created patches
-                    //- with the original name
-                    forAll(newNames, i)
-                    {
-                        dictionary newPatchDict;
-
-                        newPatchDict.add("newName", it->first);
-                        std::map<word, word>::const_iterator tIter =
-                            patchTypes.find(it->first);
-                        newPatchDict.add("type", tIter->second);
-
-                        newPatchesDict.add(newNames[i], newPatchDict);
-                    }
-                }
-            }
+            continue;
         }
         else
         {
-            //- newPatchNames is not used
-            dictionary& newPatchesDict = newDict.subDict("newPatchNames");
-
-            std::map<word, wordList>::const_iterator it;
-            for(it=patchesFromPatch.begin();it!=patchesFromPatch.end();++it)
-            {
-                const wordList& newPatchNames = it->second;
-
-                forAll(newPatchNames, i)
-                {
-                    const word& pName = newPatchNames[i];
-                    dictionary newPatchDict;
-                    newPatchDict.add("newName", it->first);
-                    std::map<word, word>::const_iterator tIter =
-                        patchTypes.find(it->first);
-                    newPatchDict.add("type", tIter->second);
-
-                    newPatchesDict.add(pName, newPatchDict);
-                }
-            }
+            newPatchDict.add("newName", pName);
+            // ("patch" is what a surface without types gives, an STL: it gets defaultType, as in renameBoundaryPatches.
+            // Without that such a wall was no wall for the search for narrow gaps, nor in the finished mesh)
+            word type(patchTypes.find(pName)->second);
+            if( type == "patch" && newDict.found("defaultType") ) type = word(newDict.lookup("defaultType"));
+            newPatchDict.add("type", type);
         }
 
-        //- delete all previus entries from the dictionary
-        meshDict_.subDict("renameBoundary").clear();
-    }
-    else
-    {
-        //- create the dictionary if it has not existed before
-        dictionary& newPatchesDict = newDict.subDict("newPatchNames");
-
-        std::map<word, wordList>::const_iterator it;
-        for(it=patchesFromPatch.begin();it!=patchesFromPatch.end();++it)
-        {
-            const wordList& newPatchNames = it->second;
-
-            forAll(newPatchNames, i)
-            {
-                const word& pName = newPatchNames[i];
-                dictionary newPatchDict;
-                newPatchDict.add("newName", it->first);
-                std::map<word, word>::const_iterator tIter =
-                    patchTypes.find(it->first);
-                newPatchDict.add("type", tIter->second);
-
-                newPatchesDict.add(pName, newPatchDict);
-            }
-        }
+        forAll(newNames, i)
+            newPatchesDict.add(newNames[i], newPatchDict);
     }
 
     meshDict_.add("renameBoundary", newDict, true);

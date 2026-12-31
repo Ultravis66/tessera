@@ -8,9 +8,6 @@
 //        rollback with cell/face provenance (most of the file; changes the mesh)
 //   "CFMITCH V10F FINAL INTERNAL SKEW PROVENANCE" skew repair after refinement
 //        (changes the mesh despite the name)
-//   "CFMitch V3.3 -- exact OpenFOAM face-geometry parity diagnostic"
-//        OpenFOAM-style geometry for comparison (read only), followed by a
-//        stage without its own banner that splits faces (decomposeMeshFaces)
 // boundaryLayerRefinementStep()   workflow step: snap, then refBoundaryLayers
 // ===========================================================================
 
@@ -49,6 +46,7 @@ Description
 
 #include "cartesianMeshGeneratorHelpers.H"
 #include "gapFill.H"
+#include "meshQualitySettings.H"
 #include "layerCellRows.H"
 #include <map>
 
@@ -312,6 +310,11 @@ refLayers.setNeutralLayerScaleAtMeshPoint
 
             bool         valid;
             PreRefBLMeshSnapshot() : valid(false) {}
+            ~PreRefBLMeshSnapshot()
+            {
+                forgetInnerLists(faces);
+                forgetInnerLists(cells);
+            }
         };
 
         auto takePreRefBLSnapshot =
@@ -319,17 +322,7 @@ refLayers.setNeutralLayerScaleAtMeshPoint
         {
             Info << "Pre-refBL snapshot: saving mesh state" << endl;
 
-            const pointFieldPMG& mp = mesh_.points();
-            snap.points.setSize(mp.size());
-            forAll(mp, pI) snap.points[pI] = mp[pI];
-
-            const faceListPMG& mf = mesh_.faces();
-            snap.faces.setSize(mf.size());
-            forAll(mf, fI) snap.faces[fI] = mf[fI];
-
-            const cellListPMG& mc = mesh_.cells();
-            snap.cells.setSize(mc.size());
-            forAll(mc, cI) snap.cells[cI] = mc[cI];
+            copyMeshLists(mesh_.points(), mesh_.faces(), mesh_.cells(), snap.points, snap.faces, snap.cells);
 
             const PtrList<boundaryPatch>& bnd = mesh_.boundaries();
             snap.patchNames.setSize(bnd.size());
@@ -482,9 +475,11 @@ refLayers.setNeutralLayerScaleAtMeshPoint
             Info << "Pre-refBL snapshot: restoring mesh state" << endl;
 
             polyMeshGenModifier meshModifier(mesh_);
-            meshModifier.pointsAccess() = snap.points;
-            meshModifier.facesAccess()  = snap.faces;
-            meshModifier.cellsAccess()  = snap.cells;
+            copyMeshLists
+            (
+                snap.points, snap.faces, snap.cells,
+                meshModifier.pointsAccess(), meshModifier.facesAccess(), meshModifier.cellsAccess()
+            );
 
             PtrList<boundaryPatch>& bnd = meshModifier.boundariesAccess();
             if( bnd.size() != snap.patchNames.size() )
@@ -577,6 +572,11 @@ refLayers.setNeutralLayerScaleAtMeshPoint
         //- Declared at this scope (not inside the block below) because the
         //- raw-population report in the acceptance gate is two scopes deeper.
         label  q0NNeg = 0, q0NBelowVS = 0;
+        // (a split made again starts from the very same mesh: it has been
+        // measured, and only the two-pass repair asks for the numbers)
+        const bool splitAgain =
+            blSplitAttempt_ > 0 || blSplitHadValid_ || blSplitNoMore_ || blSplitPlain_ || blSplitLocal_;
+        if( doAutoRepair || !splitAgain )
         {
             labelHashSet q0Neg, q0Bad;
             polyMeshGenChecks::checkCellVolumes(mesh_, false, &q0Neg);
@@ -597,9 +597,12 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                  << (preRefBLSnap.valid ? "yes" : "no") << endl;
         }
 
-        CFMitchOFHardQuality q0OFHard;
-        evaluateOpenFOAMHardQuality(mesh_, q0OFHard, true);
-        printOpenFOAMCandidateQuality("Q0", q0OFHard);
+        if( doAutoRepair || !splitAgain )
+        {
+            CFMitchOFHardQuality q0OFHard;
+            evaluateOpenFOAMHardQuality(mesh_, q0OFHard, true);
+            printOpenFOAMCandidateQuality("Q0", q0OFHard);
+        }
 
         //- Function-scope mirror of the inner twoPassAccepted flag, so the
         //- blPoints_ harvest below (two scopes shallower) can tell whether
@@ -660,11 +663,15 @@ refLayers.setNeutralLayerScaleAtMeshPoint
             Map<label> caps;
             for (const gapFill::entry& e : fills)
             {
+                // Applying both the keeper and the loser cap to the same
+                // patch makes the result depend on which side is visited last.
+                if( e.from == e.to ) continue;
                 scalarField g;
                 const scalar limit =
                     gapFill::resolve(octreePtr_->surface(), e, searchRadius, g);
                 if( limit <= 0 )
                     continue;
+                const scalar reach = e.maxGap > 0 ? limit : 1.5*limit;
                 const label nInt = mesh_.nInternalFaces();
                 auto patchStart = [&](const word& name) -> label
                 {
@@ -679,7 +686,7 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                 {
                     const label start = patchStart(e.to);
                     const labelList across =
-                        gapFill::cellsAcross(mesh_, e.to, e.from, 1.5*limit);
+                        gapFill::cellsAcross(mesh_, e.to, e.from, reach);
                     label n = 0;
                     forAll(across, i)
                         if( across[i] >= 0 ) { caps.set(start + i - nInt, 1); ++n; }
@@ -690,7 +697,7 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                 if( start < 0 )
                     continue;
                 const labelList across =
-                    gapFill::cellsAcross(mesh_, e.from, e.to, 1.5*limit);
+                    gapFill::cellsAcross(mesh_, e.from, e.to, reach);
                 label nGap = 0, nOver = 0, cMin = labelMax, cMax = 0;
                 std::map<label, label> hist;
                 forAll(across, i)
@@ -771,8 +778,20 @@ refLayers.setNeutralLayerScaleAtMeshPoint
         // (preRefBLAutoRepair has its own two-pass repair of the split, tuned
         // on the snapped coarse Rotor 37 case: with it the split is left as
         // it was. Leaving cells whole there made that case worse: one face
-        // above the skewness limit after four passes, where it passed.)
-        refLayers.setCheckChildren(!(blSplitPlain_ || doAutoRepair));
+        // above the skewness limit after four passes, where it passed. With cut
+        // cells the check is made all the same: the repair of a finished
+        // cut-cell mesh joins a whole folded cell to its neighbour.)
+        const bool cutCells = cutCellMesher::enabled(meshDict_);
+        refLayers.setCheckChildren(!(blSplitPlain_ || (doAutoRepair && !cutCells)), cutCells);
+        // (the first time only: with other cells whole there are others with such sides, and there is no end to it)
+        if( !cutCells && blSplitAttempt_ == 0 )
+        {
+            const meshQualitySettings quality(meshDict_);
+            if( quality.active ) refLayers.setMaxSideSkewness(quality.targetMaxSkewness);
+        }
+        // (fewer layers in gaps too narrow for those asked for)
+        if( blFaceLayerLimit_.size() )
+            refLayers.setQualityMaxLayersAtFaces(blFaceLayerLimit_);
         // (layer cells an earlier attempt found it could not split)
         if( blSplitKeepWhole_.size() )
             refLayers.setQualityMaxLayersAtFaces(blSplitKeepWhole_);
@@ -866,7 +885,7 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                     Info<< "Layer split: " << nNew << " layer cells stay"
                         << " whole (" << label(turned.size()) << " of which"
                         << " a cell cut from them would be turned inside"
-                        << " out, the others at " << label(rejected.size())
+                        << " out or skewed, the others at " << label(rejected.size())
                         << " cells that came out not closed); the split is"
                         << " made again" << endl;
                     nPointsBeforeBL_ = mesh_.points().size();
@@ -993,6 +1012,30 @@ refLayers.setNeutralLayerScaleAtMeshPoint
             labelHashSet negative;
             polyMeshGenChecks::checkCellVolumes(mesh_, false, &negative);
             const labelList& base = refLayers.cellToBaseBndFace();
+            // A few of them, here and there, are often put right by small moves of their points. That takes a second; to make the
+            // split again takes as long as the split did (propeller of 15 million cells: 19 s, for 21 of its layer cells).
+            if( !cutCellMesher::enabled(meshDict_) && !blSplitNoMore_ && !doAutoRepair )
+            {
+                const meshQualitySettings asked(meshDict_);
+                CFMitchOFHardQuality now;
+                evaluateOpenFOAMHardQualityNow(mesh_, now, false, nullptr, true, asked.targetMaxSkewness);
+                labelHashSet faces(200), bad(negative);
+                polyMeshGenChecks::checkFacePyramids(mesh_, false, -SMALL, &faces);
+                for( const auto& s : now.fanSkewValues ) faces.insert(s.first);
+                const labelList& own = mesh_.owner();
+                const labelList& nei = mesh_.neighbour();
+                forAllConstIter(labelHashSet, faces, it)
+                {
+                    bad.insert(own[it.key()]);
+                    if( it.key() < nei.size() && nei[it.key()] >= 0 ) bad.insert(nei[it.key()]);
+                }
+                if( asked.active && bad.size() && bad.size() <= 1000 )
+                {
+                    polishCells(bad, asked.targetMaxSkewness);
+                    negative.clear();
+                    polyMeshGenChecks::checkCellVolumes(mesh_, false, &negative);
+                }
+            }
             label nNew = 0;
             // (the cells left whole that gave this split, which was valid:
             // gone back to if the next attempt is rejected)
@@ -1036,6 +1079,44 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                     }
                 }
             }
+            // ... and those with a side skewed too much, where one is further off than the smoothing of the points mends or the
+            // split is made again in any case. (Cells with layers on two of their faces are not judged by their sides before the
+            // split. A propeller had 166 such sides, one of 46, along the trailing edge at one blade tip, and 44 of them were
+            // left when all repairs were done.)
+            label nSkewed = 0;
+            const meshQualitySettings quality(meshDict_);
+            if( quality.active && !cutCellMesher::enabled(meshDict_) && !blSplitNoMore_ && !doAutoRepair && blSplitAttempt_ < 3 )
+            {
+                CFMitchOFHardQuality now;
+                evaluateOpenFOAMHardQualityNow(mesh_, now, false, nullptr, true, quality.targetMaxSkewness);
+                const labelList& own = mesh_.owner();
+                const labelList& nei = mesh_.neighbour();
+                labelHashSet from;
+                scalar worst = 0;
+                for( const auto& s : now.fanSkewValues )
+                {
+                    const label faceI = s.first;
+                    // (not the last cell of the layers with the grid beyond it, whose points are smoothed next)
+                    const label beside = faceI < nei.size() ? nei[faceI] : own[faceI];
+                    if( own[faceI] >= base.size() || base[own[faceI]] < 0 || beside >= base.size() || base[beside] < 0 ) continue;
+                    bool thin = false;
+                    for( label side = 0; side < 2; ++side )
+                    {
+                        const label cellI = side == 0 ? own[faceI] : (faceI < nei.size() ? nei[faceI] : label(-1));
+                        if( cellI < 0 || cellI >= base.size() || base[cellI] < 0 || blSplitKeepWhole_.found(base[cellI]) ) continue;
+                        from.insert(base[cellI]);
+                        thin = true;
+                    }
+                    if( !thin ) continue;
+                    ++nSkewed;
+                    worst = Foam::max(worst, s.second);
+                }
+                if( nNew || worst > 2*quality.targetMaxSkewness )
+                {
+                    forAllConstIter(labelHashSet, from, it) if( blSplitKeepWhole_.insert(it.key(), 1) ) ++nNew;
+                }
+                else nSkewed = 0;
+            }
             if( blSplitNoMore_ || doAutoRepair )
                 blSplitKeepWhole_ = gaveThisSplit;
             else if( nNew > 0 && blSplitAttempt_ < 3 && preRefBLSnap.valid )
@@ -1045,7 +1126,16 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                 Info<< "Layer split: " << label(negative.size())
                     << " cells with a negative volume and "
                     << label(wrongSide.size()) << " faces on the wrong side"
-                    << " of their cell, cut from " << nNew << " layer cells;"
+                    << " of their cell";
+                if( wrongSide.size() )
+                {
+                    const face& f = mesh_.faces()[wrongSide.toc()[0]];
+                    point at(vector::zero);
+                    forAll(f, pI) at += mesh_.points()[f[pI]];
+                    Info<< " (one at " << point(at/f.size()) << ")";
+                }
+                if( nSkewed ) Info<< ", " << nSkewed << " skewed more than " << quality.targetMaxSkewness;
+                Info<< ", cut from " << nNew << " layer cells;"
                     << " those layer cells stay whole and the split is made"
                     << " again" << endl;
                 if( !restorePreRefBLSnapshot(preRefBLSnap) )
@@ -1120,6 +1210,7 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                     const PtrList<boundaryPatch>& bnd = mesh_.boundaries();
                     forAll(bnd, p)
                     {
+                        if( !blcovBasePatchTotF[p] ) continue;
                         const scalar fpct = blcovBasePatchTotF[p] > 0
                           ? 100.0*builtF[p]/blcovBasePatchTotF[p] : 0.0;
                         const scalar apct = blcovBasePatchTotA[p] > SMALL
@@ -1282,436 +1373,6 @@ refLayers.setNeutralLayerScaleAtMeshPoint
                                 == "constraintPlanner" ? &q1Probe : nullptr
                         );
                         printOpenFOAMCandidateQuality("Q1", q1OFHard);
-
-                        // -------------------------------------------------
-                        // CFMitch V5.1b -- Q1 advanced-quality provenance.
-                        //
-                        // Classify Foundation-style FV failures using the
-                        // stable post-refBL cell -> original base bfI map.
-                        //
-                        // This is report-only and changes no acceptance gate.
-                        // -------------------------------------------------
-                        {
-                            const labelList& q1Own = mesh_.owner();
-                            const labelList& q1Nei = mesh_.neighbour();
-
-                            const label nPatches =
-                                mesh_.boundaries().size();
-
-                            auto q1BaseFace =
-                            [&]
-                            (
-                                const label cellI
-                            ) -> label
-                            {
-                                if
-                                (
-                                    cellI >= 0
-                                 && cellI < label(prov.size())
-                                )
-                                    return prov[cellI];
-
-                                return -1;
-                            };
-
-                            auto q1Patch =
-                            [&]
-                            (
-                                const label bfI
-                            ) -> label
-                            {
-                                if
-                                (
-                                    bfI >= 0
-                                 && bfI <
-                                    label(blcovBaseFacePatch.size())
-                                )
-                                    return blcovBaseFacePatch[bfI];
-
-                                return -1;
-                            };
-
-                            // Face classification buckets:
-                            //
-                            //   0 nonBL <-> nonBL
-                            //   1 BL    <-> nonBL
-                            //   2 BL    <-> BL, same base bfI
-                            //   3 BL    <-> BL, same patch, different bfI
-                            //   4 BL    <-> BL, different/unknown patch
-                            auto classifyQ1Face =
-                            [&]
-                            (
-                                const label faceI
-                            ) -> label
-                            {
-                                if
-                                (
-                                    faceI < 0
-                                 || faceI >= label(q1Own.size())
-                                 || faceI >= label(q1Nei.size())
-                                )
-                                    return 4;
-
-                                const label ownCell =
-                                    q1Own[faceI];
-
-                                const label neiCell =
-                                    q1Nei[faceI];
-
-                                const label ownBf =
-                                    q1BaseFace(ownCell);
-
-                                const label neiBf =
-                                    q1BaseFace(neiCell);
-
-                                const bool ownBL = ownBf >= 0;
-                                const bool neiBL = neiBf >= 0;
-
-                                if( !ownBL && !neiBL )
-                                    return 0;
-
-                                if( ownBL != neiBL )
-                                    return 1;
-
-                                if( ownBf == neiBf )
-                                    return 2;
-
-                                const label ownPatch =
-                                    q1Patch(ownBf);
-
-                                const label neiPatch =
-                                    q1Patch(neiBf);
-
-                                if
-                                (
-                                    ownPatch >= 0
-                                 && ownPatch == neiPatch
-                                )
-                                    return 3;
-
-                                return 4;
-                            };
-
-                            FixedList<label, 5>
-                                weightClass(label(0));
-
-                            FixedList<label, 5>
-                                ratioClass(label(0));
-
-                            FixedList<label, 5>
-                                faceTetClass(label(0));
-
-                            forAllConstIter
-                            (
-                                labelHashSet,
-                                q1OFHard.smallWeightFaceSet,
-                                q1WIt
-                            )
-                            {
-                                ++weightClass
-                                [
-                                    classifyQ1Face(q1WIt.key())
-                                ];
-                            }
-
-                            forAllConstIter
-                            (
-                                labelHashSet,
-                                q1OFHard.smallVolRatioFaceSet,
-                                q1RIt
-                            )
-                            {
-                                ++ratioClass
-                                [
-                                    classifyQ1Face(q1RIt.key())
-                                ];
-                            }
-
-                            forAllConstIter
-                            (
-                                labelHashSet,
-                                q1OFHard.badFaceTetFaceSet,
-                                q1TIt
-                            )
-                            {
-                                ++faceTetClass
-                                [
-                                    classifyQ1Face(q1TIt.key())
-                                ];
-                            }
-
-                            label q1DetBL = 0;
-                            label q1DetNonBL = 0;
-                            label q1DetUnknownPatch = 0;
-
-                            labelList q1DetByPatch
-                            (
-                                nPatches,
-                                0
-                            );
-
-                            forAllConstIter
-                            (
-                                labelHashSet,
-                                q1OFHard.smallDeterminantCellSet,
-                                q1DIt
-                            )
-                            {
-                                const label cellI =
-                                    q1DIt.key();
-
-                                const label bfI =
-                                    q1BaseFace(cellI);
-
-                                if( bfI < 0 )
-                                {
-                                    ++q1DetNonBL;
-                                    continue;
-                                }
-
-                                ++q1DetBL;
-
-                                const label patchI =
-                                    q1Patch(bfI);
-
-                                if
-                                (
-                                    patchI >= 0
-                                 && patchI < nPatches
-                                )
-                                {
-                                    ++q1DetByPatch[patchI];
-                                }
-                                else
-                                {
-                                    ++q1DetUnknownPatch;
-                                }
-                            }
-
-                            Info
-                                << "CFMITCH V5.1b Q1 FACE PROVENANCE:"
-                                << " metric=weight"
-                                << " total="
-                                << q1OFHard.smallWeightFaceSet.size()
-                                << " nonBL_nonBL="
-                                << weightClass[0]
-                                << " BL_nonBL="
-                                << weightClass[1]
-                                << " BL_BL_sameBase="
-                                << weightClass[2]
-                                << " BL_BL_samePatchDiffBase="
-                                << weightClass[3]
-                                << " BL_BL_diffPatch="
-                                << weightClass[4]
-                                << endl;
-
-                            Info
-                                << "CFMITCH V5.1b Q1 FACE PROVENANCE:"
-                                << " metric=volRatio"
-                                << " total="
-                                << q1OFHard.smallVolRatioFaceSet.size()
-                                << " nonBL_nonBL="
-                                << ratioClass[0]
-                                << " BL_nonBL="
-                                << ratioClass[1]
-                                << " BL_BL_sameBase="
-                                << ratioClass[2]
-                                << " BL_BL_samePatchDiffBase="
-                                << ratioClass[3]
-                                << " BL_BL_diffPatch="
-                                << ratioClass[4]
-                                << endl;
-
-                            Info
-                                << "CFMITCH V5.1c Q1 FACE PROVENANCE:"
-                                << " metric=faceTet"
-                                << " errorEvents="
-                                << q1OFHard.faceTetErrorEvents
-                                << " uniqueFaces="
-                                << q1OFHard.badFaceTetFaceSet.size()
-                                << " nonBL_nonBL="
-                                << faceTetClass[0]
-                                << " BL_nonBL="
-                                << faceTetClass[1]
-                                << " BL_BL_sameBase="
-                                << faceTetClass[2]
-                                << " BL_BL_samePatchDiffBase="
-                                << faceTetClass[3]
-                                << " BL_BL_diffPatch="
-                                << faceTetClass[4]
-                                << endl;
-
-                            Info
-                                << "CFMITCH V5.1b Q1 CELL PROVENANCE:"
-                                << " metric=determinant"
-                                << " total="
-                                << q1OFHard.smallDeterminantCellSet.size()
-                                << " BL=" << q1DetBL
-                                << " nonBL=" << q1DetNonBL
-                                << " unknownPatch="
-                                << q1DetUnknownPatch
-                                << endl;
-
-                            const PtrList<boundaryPatch>& q1Bnd =
-                                mesh_.boundaries();
-
-                            forAll(q1DetByPatch, patchI)
-                            {
-                                if( q1DetByPatch[patchI] == 0 )
-                                    continue;
-
-                                Info
-                                    << "CFMITCH V5.1b Q1 DET PATCH:"
-                                    << " patch="
-                                    << q1Bnd[patchI].patchName()
-                                    << " count="
-                                    << q1DetByPatch[patchI]
-                                    << endl;
-                            }
-
-                            // Print a bounded sample of the actual failing
-                            // faces/cells for later geometric inspection.
-                            label q1Printed = 0;
-
-                            forAllConstIter
-                            (
-                                labelHashSet,
-                                q1OFHard.smallWeightFaceSet,
-                                q1WIt
-                            )
-                            {
-                                if( q1Printed >= 20 )
-                                    break;
-
-                                const label faceI = q1WIt.key();
-                                const label ownCell = q1Own[faceI];
-                                const label neiCell = q1Nei[faceI];
-                                const label ownBf =
-                                    q1BaseFace(ownCell);
-                                const label neiBf =
-                                    q1BaseFace(neiCell);
-
-                                DiagInfo
-                                    << "CFMITCH V5.1b Q1 BAD WEIGHT:"
-                                    << " face=" << faceI
-                                    << " own=" << ownCell
-                                    << " nei=" << neiCell
-                                    << " ownBf=" << ownBf
-                                    << " neiBf=" << neiBf
-                                    << " ownPatch="
-                                    << q1Patch(ownBf)
-                                    << " neiPatch="
-                                    << q1Patch(neiBf)
-                                    << endl;
-
-                                ++q1Printed;
-                            }
-
-                            q1Printed = 0;
-
-                            forAllConstIter
-                            (
-                                labelHashSet,
-                                q1OFHard.smallVolRatioFaceSet,
-                                q1RIt
-                            )
-                            {
-                                if( q1Printed >= 20 )
-                                    break;
-
-                                const label faceI = q1RIt.key();
-                                const label ownCell = q1Own[faceI];
-                                const label neiCell = q1Nei[faceI];
-                                const label ownBf =
-                                    q1BaseFace(ownCell);
-                                const label neiBf =
-                                    q1BaseFace(neiCell);
-
-                                DiagInfo
-                                    << "CFMITCH V5.1b Q1 BAD VOLRATIO:"
-                                    << " face=" << faceI
-                                    << " own=" << ownCell
-                                    << " nei=" << neiCell
-                                    << " ownBf=" << ownBf
-                                    << " neiBf=" << neiBf
-                                    << " ownPatch="
-                                    << q1Patch(ownBf)
-                                    << " neiPatch="
-                                    << q1Patch(neiBf)
-                                    << endl;
-
-                                ++q1Printed;
-                            }
-
-                            q1Printed = 0;
-
-                            forAllConstIter
-                            (
-                                labelHashSet,
-                                q1OFHard.badFaceTetFaceSet,
-                                q1TIt
-                            )
-                            {
-                                if( q1Printed >= 20 )
-                                    break;
-
-                                const label faceI = q1TIt.key();
-                                const label ownCell = q1Own[faceI];
-
-                                const label neiCell =
-                                    faceI < label(q1Nei.size())
-                                  ? q1Nei[faceI]
-                                  : -1;
-
-                                const label ownBf =
-                                    q1BaseFace(ownCell);
-
-                                const label neiBf =
-                                    q1BaseFace(neiCell);
-
-                                DiagInfo
-                                    << "CFMITCH V5.1c Q1 BAD FACETET:"
-                                    << " face=" << faceI
-                                    << " own=" << ownCell
-                                    << " nei=" << neiCell
-                                    << " ownBf=" << ownBf
-                                    << " neiBf=" << neiBf
-                                    << " ownPatch="
-                                    << q1Patch(ownBf)
-                                    << " neiPatch="
-                                    << q1Patch(neiBf)
-                                    << endl;
-
-                                ++q1Printed;
-                            }
-
-                            q1Printed = 0;
-
-                            forAllConstIter
-                            (
-                                labelHashSet,
-                                q1OFHard.smallDeterminantCellSet,
-                                q1DIt
-                            )
-                            {
-                                if( q1Printed >= 20 )
-                                    break;
-
-                                const label cellI = q1DIt.key();
-                                const label bfI =
-                                    q1BaseFace(cellI);
-
-                                DiagInfo
-                                    << "CFMITCH V5.1b Q1 BAD DET:"
-                                    << " cell=" << cellI
-                                    << " bfI=" << bfI
-                                    << " patch="
-                                    << q1Patch(bfI)
-                                    << endl;
-
-                                ++q1Printed;
-                            }
-                        }
 
                         // Preserve Q1 negative/near-zero cell identity and
                         // BL provenance across the Q1 -> Q0 rollback.  Cell
@@ -2802,6 +2463,9 @@ refLayers2.setNeutralLayerScaleAtMeshPoint
                             }
 
                             nPointsBeforeBL_ = mesh_.points().size();
+                            // (the layer cells the first split left whole)
+                            if( blSplitKeepWhole_.size() )
+                                refLayers2.setQualityMaxLayersAtFaces(blSplitKeepWhole_);
                             refLayers2.refineLayers();
 
                             const bool pass2RefinementValid =
@@ -3797,17 +3461,15 @@ refLayers2.setNeutralLayerScaleAtMeshPoint
                                      << endl;
                             }
 
-                            //- Phase 1: effectively zero tolerance. Deltas
-                            //- are logged below so a scale-aware floor can
-                            //- be chosen from measured data rather than
-                            //- guessed before this path has ever run.
-                            //- NOTE: no special case needed for
-                            //- q1NegMag == 0 -- the count term already
-                            //- forces q2NegVol == 0 when q1NegVol == 0.
-                            const scalar volTolAbs = 0.0;
-                            const scalar volTolRel = 0.0;
+                            //- The negative volume may grow by a tenth of what it
+                            //- was: the same three folded cells made it 0.018 per
+                            //- cent larger, and a split with 138 bad faces for 833
+                            //- was given up. (None where it was none: the count
+                            //- already asks for that.)
+                            const scalar volTolRel = 0.1;
+                            const scalar volTolAbs = volTolRel*Foam::max(scalar(0), -q1MinCellVol);
                             const scalar negMagTol =
-                                volTolAbs + volTolRel*q1NegMag;
+                                volTolRel*q1NegMag;
 
                             const bool negCountOK =
                                 pass2NegVol.size() <= pass1NegVol.size();
@@ -4426,6 +4088,9 @@ PreRefBLMeshSnapshot pass2BestSnap;
                                         nPointsBeforeBL_ =
                                             mesh_.points().size();
 
+                                        // (the layer cells the first split left whole)
+                                        if( blSplitKeepWhole_.size() )
+                                            refLayersAdaptive.setQualityMaxLayersAtFaces(blSplitKeepWhole_);
                                         refLayersAdaptive.refineLayers();
 
                                         const bool adaptiveValid =
@@ -5298,6 +4963,9 @@ PreRefBLMeshSnapshot pass2BestSnap;
                                             nPointsBeforeBL_ =
                                                 mesh_.points().size();
 
+                                            // (the layer cells the first split left whole)
+                                            if( blSplitKeepWhole_.size() )
+                                                refLayersOFHard.setQualityMaxLayersAtFaces(blSplitKeepWhole_);
                                             refLayersOFHard.refineLayers();
 
                                             const bool v34Valid =
@@ -5958,6 +5626,9 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
                                     nPointsBeforeBL_ =
                                         mesh_.points().size();
 
+                                    // (the layer cells the first split left whole)
+                                    if( blSplitKeepWhole_.size() )
+                                        refLayers3.setQualityMaxLayersAtFaces(blSplitKeepWhole_);
                                     refLayers3.refineLayers();
 
                                     const bool pass3RefinementValid =
@@ -6542,6 +6213,9 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
                                                     nPointsBeforeBL_ =
                                                         mesh_.points().size();
 
+                                                    // (the layer cells the first split left whole)
+                                                    if( blSplitKeepWhole_.size() )
+                                                        refLayers5.setQualityMaxLayersAtFaces(blSplitKeepWhole_);
                                                     refLayers5.refineLayers();
 
                                                     const bool q5Valid =
@@ -7154,6 +6828,9 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
                                                     nPointsBeforeBL_ =
                                                         mesh_.points().size();
 
+                                                    // (the layer cells the first split left whole)
+                                                    if( blSplitKeepWhole_.size() )
+                                                        refLayers4.setQualityMaxLayersAtFaces(blSplitKeepWhole_);
                                                     refLayers4.refineLayers();
 
                                                     const bool
@@ -7486,9 +7163,9 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
                  << blPoints_.size() << " points)" << endl;
 
         {
-            mesh_.clearAddressingData();
+            if( doAutoRepair || Pstream::parRun() ) mesh_.clearAddressingData();
             const bool hadUnusedBefore =
-                polyMeshGenChecks::checkPoints(mesh_, false);
+                Pstream::parRun() ? polyMeshGenChecks::checkPoints(mesh_, false) : hasUnusedPoints(mesh_);
             if( hadUnusedBefore )
             {
                 labelHashSet negBefore;
@@ -8061,6 +7738,16 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
                      << gate2PeriodicBadFaces.size()
                      << endl;
 
+                // (with cells of negative volume the optimiser cannot be used:
+                // no point would move, and the ten checks of the whole mesh
+                // before and after, the list of locked points and the way back
+                // would all be for nothing)
+                if( badCells.size() > 0 )
+                    Info << "Gate2 local repair: skipped -- "
+                         << badCells.size()
+                         << " negVol cells present, optimizer unsafe" << endl;
+                else
+                {
                 // Gate 2 final repair pass. This is intentionally motion-only:
                 // snapshot points, attempt a local low-quality optimization,
                 // then accept only if bad pyramids improve and no hard quality
@@ -8362,52 +8049,14 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
 
                     mesh_.clearAddressingData();
                 }
+                }
             }
 
-            if( hasNegVol || hasBadPyramids || hasNonOrtho )
-            {
-                const meshSurfaceEngine mse(mesh_);
-                const labelList& bFaceOwner = mse.faceOwners();
-                const faceList::subList& bFaces = mse.boundaryFaces();
-                const label nBndFaces = bFaces.size();
-                const label nInternalFaces = mesh_.nInternalFaces();
-
-                labelHashSet rollbackBndFaces;
-
-                forAllConstIter(labelHashSet, badCells, it)
-                {
-                    const label cellI = it.key();
-                    for(label bfI=0; bfI<nBndFaces; ++bfI)
-                        if( bFaceOwner[bfI] == cellI )
-                            rollbackBndFaces.insert(bfI);
-                }
-
-                forAllConstIter(labelHashSet, badPyramidFaces, it)
-                {
-                    const label faceI = it.key();
-                    if( faceI >= nInternalFaces )
-                        rollbackBndFaces.insert(faceI - nInternalFaces);
-                }
-
-                forAllConstIter(labelHashSet, nonOrthoFaces, it)
-                {
-                    const label faceI = it.key();
-                    if( faceI >= nInternalFaces )
-                        rollbackBndFaces.insert(faceI - nInternalFaces);
-                }
-
-                Info << "  Rollback candidates: "
-                     << rollbackBndFaces.size()
-                     << " boundary faces would be targeted" << endl;
-            }
-            else
+            if( !(hasNegVol || hasBadPyramids || hasNonOrtho) )
             {
                 Info << "  All gates passed - no rollback needed" << endl;
             }
         }
-
-        meshOptimizer mOpt(mesh_);
-        mOpt.lockPoints(blPoints_);
 
         // BL_UNTANGLE_TRANSACTION
         //
@@ -8422,7 +8071,9 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
         // If negVol cells already exist, untangleBoundaryLayer() internally
         // skips point optimisation.  Preserve that existing behaviour
         // without paying for a redundant full transaction.
-        mesh_.clearAddressingData();
+        // Nor is anything done to a mesh whose cells are all closed and the right way round: of 147 such calls over the 93
+        // shapes of the regression 142 were taken back, and a skewed face or two is what reduceSkewness mends, there
+        // alone. (On a propeller of 15 million cells: 13 s of 160.)
 
         labelHashSet blUntangleNegBefore;
         polyMeshGenChecks::checkCellVolumes
@@ -8432,20 +8083,40 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
             &blUntangleNegBefore
         );
 
-        if( blUntangleNegBefore.size() > 0 )
+        const auto nothingWrong = [this]()
+        {
+            labelHashSet pyramids, open;
+            polyMeshGenChecks::checkFacePyramids(mesh_, false, -SMALL, &pyramids);
+            if( pyramids.size() ) return false;
+            polyMeshGenChecks::checkClosedCells(mesh_, false, 0.5, &open);
+            return open.empty();
+        };
+
+        if( !blUntangleNegBefore.size() && !Pstream::parRun() && nothingWrong() )
+        {
+            Info<< "BL_UNTANGLE_TRANSACTION not needed: no cell or face on the wrong side" << endl;
+        }
+        else if( blUntangleNegBefore.size() > 0 )
         {
             Info
                 << "BL_UNTANGLE_TRANSACTION skipped: incoming negVol="
                 << blUntangleNegBefore.size()
-                << " (untangleBoundaryLayer will perform no point motion)"
+                << " (untangleBoundaryLayer would perform no point motion)"
                 << endl;
 
-
-            mOpt.untangleBoundaryLayer();
-
+            // (nothing to do then, unless it is asked to stop the program)
+            if
+            (
+                meshDict_.isDict("boundaryLayers")
+             && !meshDict_.subDict("boundaryLayers").lookupOrDefault<Switch>("untangleLayers", true)
+            )
+                meshOptimizer(mesh_).untangleBoundaryLayer();
         }
         else
         {
+            meshOptimizer mOpt(mesh_);
+            mOpt.lockPoints(blPoints_);
+
             const pointField blUntanglePointsBefore = mesh_.points().snapshot();
 
 
@@ -8739,515 +8410,6 @@ refLayers3.setNeutralLayerScaleAtMeshPoint
             }
         }
 
-        // =========================================================
-        // CFMitch V3.3 -- exact OpenFOAM face-geometry parity diagnostic
-        //
-        // polyMeshGenAddressing intentionally uses positive surrogate
-        // pyramid weights for its construction-time cell centres.  That
-        // keeps intermediate defective cells finite and prevents the
-        // centroid overflow/SIGFPE failure previously observed here.
-        //
-        // OpenFOAM primitiveMesh::makeCellCentresAndVols(), however,
-        // preserves SIGNED face-pyramid contributions.  checkMesh then
-        // evaluates pyramid orientation, non-orthogonality and skewness
-        // from those signed-reconstruction cell centres.
-        //
-        // Therefore construction centres must NOT be used as CFMitch's
-        // eventual solver-readiness contract.
-        //
-        // This block is DIAGNOSTIC ONLY.  It constructs temporary
-        // OpenFOAM-style face centres, face areas, and cell centres, then
-        // evaluates stock primitiveMesh geometry formulas without modifying
-        // mesh_, its addressing,
-        // topology, points, BL constraints, or candidate acceptance.
-        //
-        // NOTE: this first parity stage reproduces primitiveMesh geometry.
-        // OpenFOAM polyMeshCheck additionally supplies neighbour cell
-        // centres on coupled boundary patches.  Internal-face parity and
-        // uncoupled-boundary skewness are exact targets here; any residual
-        // difference isolated to coupled faces will be handled separately.
-        // =========================================================
-        {
-            const labelList& ofOwn = mesh_.owner();
-            const labelList& ofNei = mesh_.neighbour();
-
-            const faceListPMG& ofFaces = mesh_.faces();
-            const pointFieldPMG& ofPoints = mesh_.points();
-
-            // Reconstruct face geometry directly from points and faces
-            // using OpenFOAM 13 face::areaAndCentre().  In particular,
-            // non-triangular face centres use signed area projected onto
-            // the face unit normal, not cfMesh's triangle-area magnitudes.
-            //
-            // Do not use cached polyMeshGenAddressing face geometry here:
-            // this is an independent solver-parity representation.
-            vectorField ofFaceCtrs(ofFaces.size(), vector::zero);
-            vectorField ofFaceAreas(ofFaces.size(), vector::zero);
-
-            forAll(ofFaces, faceI)
-            {
-                const face& f = ofFaces[faceI];
-                const label nPoints = f.size();
-
-                // Exact triangle branch from face::areaAndCentre().
-                if( nPoints == 3 )
-                {
-                    const point& p0 = ofPoints[f[0]];
-                    const point& p1 = ofPoints[f[1]];
-                    const point& p2 = ofPoints[f[2]];
-
-                    ofFaceAreas[faceI] =
-                        (1.0/2.0)*((p1 - p0)^(p2 - p0));
-
-                    ofFaceCtrs[faceI] =
-                        (1.0/3.0)*(p0 + p1 + p2);
-                }
-                else
-                {
-                    // Estimate the centre as the arithmetic point average.
-                    point pAvg = vector::zero;
-
-                    for(label pointI=0; pointI<nPoints; ++pointI)
-                    {
-                        pAvg += ofPoints[f[pointI]];
-                    }
-
-                    pAvg /= nPoints;
-
-                    // Sum fan-triangle area vectors and construct the same
-                    // face unit normal used by OpenFOAM.
-                    vector sumA = vector::zero;
-
-                    for(label pointI=0; pointI<nPoints; ++pointI)
-                    {
-                        const point& p0 = ofPoints[f[pointI]];
-                        const point& p1 =
-                            ofPoints[f.nextLabel(pointI)];
-
-                        const vector a = (p1 - p0)^(pAvg - p0);
-                        sumA += a;
-                    }
-
-                    const vector sumAHat = normalised(sumA);
-
-                    // OpenFOAM weights triangle centres by signed area
-                    // projected onto the face normal.  This is the critical
-                    // difference from cfMesh's mag(a) weighting.
-                    scalar sumAn = 0.0;
-                    vector sumAnc = vector::zero;
-
-                    for(label pointI=0; pointI<nPoints; ++pointI)
-                    {
-                        const point& p0 = ofPoints[f[pointI]];
-                        const point& p1 =
-                            ofPoints[f.nextLabel(pointI)];
-
-                        const vector a = (p1 - p0)^(pAvg - p0);
-                        const vector c = p0 + p1 + pAvg;
-                        const scalar an = a & sumAHat;
-
-                        sumAn += an;
-                        sumAnc += an*c;
-                    }
-
-                    ofFaceAreas[faceI] = (1.0/2.0)*sumA;
-
-                    if( sumAn > vSmall )
-                    {
-                        ofFaceCtrs[faceI] =
-                            (1.0/3.0)*sumAnc/sumAn;
-                    }
-                    else
-                    {
-                        ofFaceCtrs[faceI] = pAvg;
-                    }
-                }
-            }
-
-            const label ofNCells = mesh_.cells().size();
-            const label ofNInternalFaces = mesh_.nInternalFaces();
-
-            // -----------------------------------------------------
-            // 1. OpenFOAM primitiveMesh::makeCellCentresAndVols()
-            // -----------------------------------------------------
-
-            vectorField ofCEst(ofNCells, vector::zero);
-            labelList ofNCellFaces(ofNCells, 0);
-
-            forAll(ofOwn, faceI)
-            {
-                const label cellI = ofOwn[faceI];
-
-                ofCEst[cellI] += ofFaceCtrs[faceI];
-                ++ofNCellFaces[cellI];
-            }
-
-            for(label faceI=0; faceI<ofNInternalFaces; ++faceI)
-            {
-                const label cellI = ofNei[faceI];
-
-                ofCEst[cellI] += ofFaceCtrs[faceI];
-                ++ofNCellFaces[cellI];
-            }
-
-            label ofZeroFaceCells = 0;
-
-            forAll(ofCEst, cellI)
-            {
-                if( ofNCellFaces[cellI] > 0 )
-                {
-                    ofCEst[cellI] /= ofNCellFaces[cellI];
-                }
-                else
-                {
-                    ++ofZeroFaceCells;
-                }
-            }
-
-            vectorField ofCellCtrs(ofNCells, vector::zero);
-            scalarField ofCellVol3(ofNCells, 0.0);
-
-            forAll(ofOwn, faceI)
-            {
-                const label cellI = ofOwn[faceI];
-
-                const scalar pyr3Vol =
-                    ofFaceAreas[faceI]
-                  & (ofFaceCtrs[faceI] - ofCEst[cellI]);
-
-                const vector pc =
-                    (3.0/4.0)*ofFaceCtrs[faceI]
-                  + (1.0/4.0)*ofCEst[cellI];
-
-                ofCellCtrs[cellI] += pyr3Vol*pc;
-                ofCellVol3[cellI] += pyr3Vol;
-            }
-
-            for(label faceI=0; faceI<ofNInternalFaces; ++faceI)
-            {
-                const label cellI = ofNei[faceI];
-
-                const scalar pyr3Vol =
-                    ofFaceAreas[faceI]
-                  & (ofCEst[cellI] - ofFaceCtrs[faceI]);
-
-                const vector pc =
-                    (3.0/4.0)*ofFaceCtrs[faceI]
-                  + (1.0/4.0)*ofCEst[cellI];
-
-                ofCellCtrs[cellI] += pyr3Vol*pc;
-                ofCellVol3[cellI] += pyr3Vol;
-            }
-
-            label ofCentreFallbackCells = 0;
-            label ofSignedNegVolCells = 0;
-            scalar ofMinSignedVol = VGREAT;
-
-            forAll(ofCellCtrs, cellI)
-            {
-                if( Foam::mag(ofCellVol3[cellI]) > VSMALL )
-                {
-                    ofCellCtrs[cellI] /= ofCellVol3[cellI];
-                }
-                else
-                {
-                    ofCellCtrs[cellI] = ofCEst[cellI];
-                    ++ofCentreFallbackCells;
-                }
-
-                const scalar cellVol = ofCellVol3[cellI]/3.0;
-
-                ofMinSignedVol =
-                    Foam::min(ofMinSignedVol, cellVol);
-
-                if( cellVol < 0.0 )
-                    ++ofSignedNegVolCells;
-            }
-
-            // Quantify how different the construction centre field is
-            // from the OpenFOAM signed-reconstruction centre field.
-            const vectorField& cfmitchConstructionCtrs =
-                mesh_.addressingData().cellCentres();
-
-            scalar ofMaxCentreDelta = 0.0;
-            label ofMaxCentreDeltaCell = -1;
-
-            forAll(ofCellCtrs, cellI)
-            {
-                const scalar d =
-                    mag
-                    (
-                        ofCellCtrs[cellI]
-                      - cfmitchConstructionCtrs[cellI]
-                    );
-
-                if( d > ofMaxCentreDelta )
-                {
-                    ofMaxCentreDelta = d;
-                    ofMaxCentreDeltaCell = cellI;
-                }
-            }
-
-            // -----------------------------------------------------
-            // 2. Stock primitiveMesh pyramid-orientation formula
-            //
-            // checkMesh calls:
-            //
-            //     checkFacePyramids(..., -small, ...)
-            //
-            // Owner value is:
-            //
-            //     -pyramidPointFaceRef(face, ownerCc).mag(points)
-            //
-            // Neighbour value is the positive-sign version.
-            // -----------------------------------------------------
-
-            labelHashSet ofBadPyramidFaces;
-            label ofPyramidErrors = 0;
-
-            forAll(ofFaces, faceI)
-            {
-                const scalar ownPyrVol =
-                    -pyramidPointFaceRef
-                    (
-                        ofFaces[faceI],
-                        ofCellCtrs[ofOwn[faceI]]
-                    ).mag(ofPoints);
-
-                if( ownPyrVol < -SMALL )
-                {
-                    ofBadPyramidFaces.insert(faceI);
-                    ++ofPyramidErrors;
-                }
-
-                if( faceI < ofNInternalFaces )
-                {
-                    const scalar neiPyrVol =
-                        pyramidPointFaceRef
-                        (
-                            ofFaces[faceI],
-                            ofCellCtrs[ofNei[faceI]]
-                        ).mag(ofPoints);
-
-                    if( neiPyrVol < -SMALL )
-                    {
-                        ofBadPyramidFaces.insert(faceI);
-                        ++ofPyramidErrors;
-                    }
-                }
-            }
-
-            // -----------------------------------------------------
-            // 3. Stock primitiveMesh internal-face orthogonality
-            //
-            //     (d & Sf)/(mag(d)*mag(Sf) + rootVSmall)
-            //
-            // checkMesh threshold is 70 degrees.
-            // ortho <= small is the >90-degree error branch.
-            // -----------------------------------------------------
-
-            const scalar ofRootVSmall = Foam::sqrt(VSMALL);
-
-            const scalar ofNonOrthThreshold =
-                Foam::cos(70.0*M_PI/180.0);
-
-            labelHashSet ofNonOrthoFaces;
-            label ofSevereNonOrth = 0;
-            label ofErrorNonOrth = 0;
-
-            scalar ofMinOrtho = VGREAT;
-
-            for(label faceI=0; faceI<ofNInternalFaces; ++faceI)
-            {
-                const vector d =
-                    ofCellCtrs[ofNei[faceI]]
-                  - ofCellCtrs[ofOwn[faceI]];
-
-                const vector& sA = ofFaceAreas[faceI];
-
-                const scalar ortho =
-                    (d & sA)
-                  / (mag(d)*mag(sA) + ofRootVSmall);
-
-                ofMinOrtho = Foam::min(ofMinOrtho, ortho);
-
-                if( ortho < ofNonOrthThreshold )
-                {
-                    ofNonOrthoFaces.insert(faceI);
-
-                    if( ortho > SMALL )
-                        ++ofSevereNonOrth;
-                    else
-                        ++ofErrorNonOrth;
-                }
-            }
-
-            scalar ofMaxNonOrth = 0.0;
-
-            if( ofNInternalFaces > 0 )
-            {
-                const scalar clamped =
-                    Foam::min
-                    (
-                        scalar(1.0),
-                        Foam::max(scalar(-1.0), ofMinOrtho)
-                    );
-
-                ofMaxNonOrth =
-                    Foam::acos(clamped)*180.0/M_PI;
-            }
-
-            // -----------------------------------------------------
-            // 4. Stock primitiveMesh face skewness formula.
-            //
-            // Internal faces use owner+neighbour centres.
-            // Boundary faces use the stock mirror-cell-equivalent
-            // boundaryFaceSkewness formula.
-            //
-            // polyMeshCheck later replaces coupled-boundary values using
-            // neighbour cell centres.  Therefore any remaining difference
-            // after this diagnostic should be isolated to coupled patches.
-            // -----------------------------------------------------
-
-            const scalar ofSkewThreshold = 4.0;
-
-            labelHashSet ofSkewFaces;
-            scalar ofMaxSkew = 0.0;
-
-            forAll(ofFaces, faceI)
-            {
-                scalar skew = 0.0;
-
-                if( faceI < ofNInternalFaces )
-                {
-                    const point& ownCc =
-                        ofCellCtrs[ofOwn[faceI]];
-
-                    const point& neiCc =
-                        ofCellCtrs[ofNei[faceI]];
-
-                    const vector Cpf =
-                        ofFaceCtrs[faceI] - ownCc;
-
-                    const vector d = neiCc - ownCc;
-
-                    const vector sv =
-                        Cpf
-                      - (
-                            (ofFaceAreas[faceI] & Cpf)
-                          / (
-                                (ofFaceAreas[faceI] & d)
-                              + ofRootVSmall
-                            )
-                        )*d;
-
-                    const vector svHat =
-                        sv/(mag(sv) + ofRootVSmall);
-
-                    scalar fd =
-                        0.2*mag(d) + ofRootVSmall;
-
-                    const face& f = ofFaces[faceI];
-
-                    forAll(f, pI)
-                    {
-                        fd =
-                            Foam::max
-                            (
-                                fd,
-                                Foam::mag
-                                (
-                                    svHat
-                                  & (
-                                        ofPoints[f[pI]]
-                                      - ofFaceCtrs[faceI]
-                                    )
-                                )
-                            );
-                    }
-
-                    skew = mag(sv)/fd;
-                }
-                else
-                {
-                    const point& ownCc =
-                        ofCellCtrs[ofOwn[faceI]];
-
-                    const vector Cpf =
-                        ofFaceCtrs[faceI] - ownCc;
-
-                    vector normal = ofFaceAreas[faceI];
-
-                    normal /=
-                        mag(normal) + ofRootVSmall;
-
-                    const vector d =
-                        normal*(normal & Cpf);
-
-                    const vector sv =
-                        Cpf
-                      - (
-                            (ofFaceAreas[faceI] & Cpf)
-                          / (
-                                (ofFaceAreas[faceI] & d)
-                              + ofRootVSmall
-                            )
-                        )*d;
-
-                    const vector svHat =
-                        sv/(mag(sv) + ofRootVSmall);
-
-                    scalar fd =
-                        0.4*mag(d) + ofRootVSmall;
-
-                    const face& f = ofFaces[faceI];
-
-                    forAll(f, pI)
-                    {
-                        fd =
-                            Foam::max
-                            (
-                                fd,
-                                Foam::mag
-                                (
-                                    svHat
-                                  & (
-                                        ofPoints[f[pI]]
-                                      - ofFaceCtrs[faceI]
-                                    )
-                                )
-                            );
-                    }
-
-                    skew = mag(sv)/fd;
-                }
-
-                ofMaxSkew = Foam::max(ofMaxSkew, skew);
-
-                if( skew > ofSkewThreshold )
-                    ofSkewFaces.insert(faceI);
-            }
-
-            Info
-                << "CFMITCH OF_PRIMITIVE_PARITY:"
-                << " zeroFaceCells=" << ofZeroFaceCells
-                << " centreFallbackCells=" << ofCentreFallbackCells
-                << " signedNegVol=" << ofSignedNegVolCells
-                << " minSignedVol=" << ofMinSignedVol
-                << " maxCentreDelta=" << ofMaxCentreDelta
-                << " maxCentreDeltaCell=" << ofMaxCentreDeltaCell
-                << " pyramidErrors=" << ofPyramidErrors
-                << " pyramidFaces=" << ofBadPyramidFaces.size()
-                << " internalSevereNonOrth=" << ofSevereNonOrth
-                << " internalNonOrthErrors=" << ofErrorNonOrth
-                << " internalNonOrthFaces=" << ofNonOrthoFaces.size()
-                << " internalMaxNonOrth=" << ofMaxNonOrth
-                << " primitiveSkewFaces=" << ofSkewFaces.size()
-                << " primitiveMaxSkew=" << ofMaxSkew
-                << endl;
-        }
-
-
         // (the V5.1e two-prism column-cap experiment, cfmitchV51eFaceFan, was removed)
 
 
@@ -9287,7 +8449,7 @@ void cartesianMeshGenerator::boundaryLayerRefinementStep()
                 // left a cell turned inside out)
                 {
                     layerCellRows rows(mesh_, meshDict_);
-                    rows.setLayerScale(blLayerScaleAtWallPoint_);
+                    rows.setLayerScale(blLayerScaleAtWallPoint_, blScaledForSharpEdge_);
                     rows.apply();
                     // (the patches whose sheet cannot carry the layers asked
                     // for: fewer are made. Not with preRefBLAutoRepair, whose
@@ -9300,6 +8462,7 @@ void cartesianMeshGenerator::boundaryLayerRefinementStep()
                             "preRefBLAutoRepair",
                             false
                         );
+                    blFaceLayerLimit_ = rows.faceLayerLimit();
                     const labelList& limit = rows.patchLayerLimit();
                     if( !autoRepair )
                         forAll(limit, patchI)
@@ -9317,12 +8480,13 @@ void cartesianMeshGenerator::boundaryLayerRefinementStep()
                 refBoundaryLayers();
 
 
-                mesh_.clearAddressingData();
-                CFMitchOFHardQuality postRefBLOF;
-                evaluateOpenFOAMHardQuality(mesh_, postRefBLOF);
-                printOpenFOAMCandidateQuality("POST_REFBL", postRefBLOF);
-
-
+                if( diagnosticLog::verbose() )
+                {
+                    mesh_.clearAddressingData();
+                    CFMitchOFHardQuality postRefBLOF;
+                    evaluateOpenFOAMHardQuality(mesh_, postRefBLOF);
+                    printOpenFOAMCandidateQuality("POST_REFBL", postRefBLOF);
+                }
             }
 }
 

@@ -455,6 +455,48 @@ void meshOctreeModifier::refineSelectedBoxes
     surface.edgeFacets();
     surface.edges();
 
+    //- boxes with many triangles first, one at a time, each with its
+    //- triangles shared among the threads (refineCube). In the loop below
+    //- a box is refined by one thread, and at the first levels of a large
+    //- surface a few boxes hold all its triangles.
+    # ifdef USE_OMP
+    if( !octree_.isQuadtree() )
+    {
+        forAll(leaves, leafI)
+        {
+            const meshOctreeCube& oc = *leaves[leafI];
+
+            if
+            (
+                refineBox[leafI] && oc.hasContainedElements()
+             && oc.slotPtr()->containedTriangles_.sizeOfRow
+                (
+                    oc.containedElements()
+                ) > 10000
+            )
+                leaves[leafI]->refineCube
+                (
+                    surface,
+                    rootBox,
+                    &octree_.dataSlots_[0]
+                );
+        }
+    }
+    # endif
+
+    //- A box is refined by any thread: it reads the box's triangles in the
+    //- slot of the thread that made the box, while that thread adds to the
+    //- same lists. Their tables may not be replaced meanwhile (once in 8
+    //- million triangles of a slot): room for all that can come.
+    if( octree_.dataSlots_.size() > 1 )
+        meshOctreeSlot::reserveForRefinement
+        (
+            octree_.dataSlots_,
+            leaves,
+            [&](const label leafI)
+            { return refineBox[leafI] && leaves[leafI]->isLeaf(); }
+        );
+
     # ifdef USE_OMP
     # pragma omp parallel num_threads(octree_.dataSlots_.size())
     # endif
@@ -472,7 +514,7 @@ void meshOctreeModifier::refineSelectedBoxes
             # endif
             forAll(leaves, leafI)
             {
-                if( refineBox[leafI] )
+                if( refineBox[leafI] && leaves[leafI]->isLeaf() )
                     leaves[leafI]->refineCube(surface, rootBox, slotPtr);
             }
         }

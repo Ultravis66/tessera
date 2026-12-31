@@ -494,7 +494,10 @@ class OrbitControls extends EventDispatcher {
 
 		function getZoomScale( delta ) {
 
-			const normalized_delta = Math.abs( delta ) / ( 100 * ( window.devicePixelRatio | 0 ) );
+			// Tessera: r160 divided by ( devicePixelRatio | 0 ), which is 0 when the page is zoomed out below 100 %
+			// (or Windows scales it below 1): one wheel step then set the distance to zero or to infinity. This is
+			// the form three.js uses from r162, with one event limited to three ordinary wheel steps.
+			const normalized_delta = Math.min( Math.abs( delta * 0.01 ), 3 );
 			return Math.pow( 0.95, scope.zoomSpeed * normalized_delta );
 
 		}

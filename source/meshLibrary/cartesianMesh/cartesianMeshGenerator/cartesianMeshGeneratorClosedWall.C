@@ -146,14 +146,14 @@ bool cartesianMeshGenerator::assessClosedWall
         const label r = findIndex(names, part);
         if( r < 0 ) throw std::runtime_error("Surface preprocessing lost a selected region.");
         selected[r] = true;
-        const auto mapped = cutPatchDestinations_.find(part);
-        destinations.insert(mapped == cutPatchDestinations_.end() ? part : mapped());
+        const auto mapped = patchDestinations_.find(part);
+        destinations.insert(mapped == patchDestinations_.end() ? part : mapped());
     }
     forAll(names, r)
     {
         if( selected[r] ) continue;
-        const auto mapped = cutPatchDestinations_.find(names[r]);
-        const word& dest = mapped == cutPatchDestinations_.end() ? names[r] : mapped();
+        const auto mapped = patchDestinations_.find(names[r]);
+        const word& dest = mapped == patchDestinations_.end() ? names[r] : mapped();
         if( destinations.found(dest) )
             throw std::runtime_error("Closed-wall recovery requires a destination separate from unrelated regions.");
     }

@@ -25,6 +25,7 @@ License
 \*---------------------------------------------------------------------------*/
 
 #include "sharpEdgeFaceSplitter.H"
+#include "parallelLists.H"
 #include "polyMeshGenModifier.H"
 #include "polyMeshGenAddressing.H"
 #include "meshOctree.H"
@@ -116,13 +117,42 @@ label sharpEdgeFaceSplitter::split
     const scalar maxHalfAngle = std::atan(2.5/targetSkewness);
     const scalar cosMinTurn = std::cos(M_PI - 2*maxHalfAngle);
 
-    // Boundary edges -> the two boundary faces using them
-    std::map<edgeKey, std::vector<label>> edgeFaces;
-    for(label faceI = nInternal; faceI < faces.size(); ++faceI)
+    // Boundary edges with the boundary faces using them, in the order of their
+    // points: in groups of points next to each other, sorted by themselves
+    struct edgeOf
     {
-        const face& f = faces[faceI];
-        forAll(f, i)
-            edgeFaces[key(f[i], f.nextLabel(i))].push_back(faceI);
+        label a, b, faceI;
+        bool operator<(const edgeOf& e) const { return a != e.a ? a < e.a : b != e.b ? b < e.b : faceI < e.faceI; }
+    };
+    std::vector<edgeOf> edgeFaces;
+    gatherInOrder<edgeOf>(faces.size() - nInternal, edgeFaces, [&](const label i, std::vector<edgeOf>& mine)
+    {
+        const face& f = faces[nInternal + i];
+        forAll(f, k)
+        {
+            const edgeKey e = key(f[k], f.nextLabel(k));
+            mine.push_back(edgeOf{e.first, e.second, nInternal + i});
+        }
+    });
+    {
+        const label nGroups = 256;
+        const long long nPoints = Foam::max(label(points.size()), label(1));
+        std::vector<std::vector<label>> inGroup;
+        listByGroup(edgeFaces.size(), nGroups, inGroup, [&](const label i) { return label(edgeFaces[i].a*(long long)(nGroups)/nPoints); });
+        std::vector<edgeOf> sorted(edgeFaces.size());
+        std::vector<label> start(nGroups + 1, 0);
+        for(label g = 0; g < nGroups; ++g)
+            start[g + 1] = start[g] + label(inGroup[g].size());
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(edgeFaces.size())) schedule(dynamic, 1)
+        # endif
+        for(label g = 0; g < nGroups; ++g)
+        {
+            forAll(inGroup[g], i)
+                sorted[start[g] + i] = edgeFaces[inGroup[g][i]];
+            std::sort(sorted.begin() + start[g], sorted.begin() + start[g + 1]);
+        }
+        edgeFaces.swap(sorted);
     }
 
     // Newell area vector and point average. (face::area(points) with a
@@ -156,27 +186,39 @@ label sharpEdgeFaceSplitter::split
     label nLayeredEdges = 0, nSharp = 0, nConvex = 0, nFolded = 0;
     scalar minDot = 2;
     point minDotAt = vector::zero;
-    for(const auto& ef : edgeFaces)
+    // (the edges between two layered faces, with how far these turn: all but
+    // a few turn less than the rest of this is for)
+    struct layeredEdge { label at; scalar dot; };
+    std::vector<layeredEdge> layered;
+    gatherInOrder<layeredEdge>(edgeFaces.size(), layered, [&](const label i, std::vector<layeredEdge>& mine)
     {
-        if( ef.second.size() != 2 )
-            continue;
-        const label fA = ef.second[0], fB = ef.second[1];
+        const edgeOf& e = edgeFaces[i];
+        const auto same = [&](const label j) { return j >= 0 && j < label(edgeFaces.size()) && edgeFaces[j].a == e.a && edgeFaces[j].b == e.b; };
+        if( same(i - 1) || !same(i + 1) || same(i + 2) )
+            return;
+        const label fA = e.faceI, fB = edgeFaces[i + 1].faceI;
         if
         (
             !layeredPatches.found(mesh_.faceIsInPatch(fA))
          || !layeredPatches.found(mesh_.faceIsInPatch(fB))
         )
-            continue;
+            return;
+        mine.push_back(layeredEdge{i, unitNormal(fA) & unitNormal(fB)});
+    });
+    for(const layeredEdge& le : layered)
+    {
+        const label fA = edgeFaces[le.at].faceI, fB = edgeFaces[le.at + 1].faceI;
+        const edgeKey crease(edgeFaces[le.at].a, edgeFaces[le.at].b);
         ++nLayeredEdges;
+        if( le.dot < minDot )
+        {
+            minDot = le.dot;
+            minDotAt = 0.5*(points[crease.first] + points[crease.second]);
+        }
+        if( le.dot > cosMinTurn )
+            continue;
 
         const vector nA = unitNormal(fA), nB = unitNormal(fB);
-        if( (nA & nB) < minDot )
-        {
-            minDot = nA & nB;
-            minDotAt = 0.5*(points[ef.first.first] + points[ef.first.second]);
-        }
-        if( (nA & nB) > cosMinTurn )
-            continue;
         ++nSharp;
 
         // convex for the wall: B bends away from the domain (normals point out)
@@ -201,7 +243,7 @@ label sharpEdgeFaceSplitter::split
             ++nFolded;
             continue;
         }
-        splitAt[chosen] = ef.first;
+        splitAt[chosen] = crease;
         halfAngleAt[chosen] = halfAngle;
     }
 
@@ -310,12 +352,20 @@ label sharpEdgeFaceSplitter::split
     };
 
     faceListPMG& facesAccess = modifier.facesAccess();
+    // (the points at the split edges: few faces have two of them)
+    rawList<char> atSplit;
+    fillList(atSplit, pts.size(), char(0));
+    for(const auto& ep : edgePoints)
+        atSplit[ep.first.first] = atSplit[ep.first.second] = 1;
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nInternal)) schedule(static)
+    # endif
     for(label faceI = 0; faceI < nInternal; ++faceI)
     {
         const face& f = facesAccess[faceI];
         bool touched = false;
         forAll(f, i)
-            if( edgePoints.count(key(f[i], f.nextLabel(i))) )
+            if( atSplit[f[i]] && atSplit[f.nextLabel(i)] && edgePoints.count(key(f[i], f.nextLabel(i))) )
                 touched = true;
         if( touched )
             facesAccess[faceI] = withEdgePoints(f);

@@ -153,6 +153,8 @@ def validate(d, schema):
     cut = d.get('cutCell')
     cut_enabled = on('cutCell', 'enabled')
     offset_layers = bl.get('boundaryLayerArchitecture') == 'offsetLayers'
+    # (written as no: offset layers on a snapped mesh, made as the constraint planner makes them, each patch as it asks)
+    snapped_offset = offset_layers and isinstance(cut, dict) and cut.get('enabled') is not None and not cut_enabled
     if bl.get('boundaryLayerArchitecture') == 'legacy':
         # the original cfMesh layers: no cut cells, and only the original settings are read
         if cut_enabled:
@@ -171,13 +173,9 @@ def validate(d, schema):
                 'legacy reads only the original cfMesh layer settings; these have no effect: '
                 + ', '.join(ignored))
     if offset_layers:
-        value = cut.get('enabled') if isinstance(cut, dict) else None
-        if value in (False, 0) or (isinstance(value, str) and value in FALSE_WORDS):
-            add('warning', '/cutCell', 'enabled',
-                'Offset layers requires cut cells and will use them with this switch off.')
-        if not on('meshQuality', 'enabled', default=True):
+        if not on('meshQuality', 'enabled', default=True) and not snapped_offset:
             add('warning', '/boundaryLayers', 'boundaryLayerArchitecture',
-                'offsetLayers is built on cut cells, which need the quality loop (meshQuality enabled true)')
+                'offsetLayers needs the quality loop (meshQuality enabled true)')
         # a total thickness (targetLayerThickness) on any layered patch makes the mesher find one
         # ratio for all of them, and gives a patch with a target its first cell when none is set
         specs = []
@@ -199,7 +197,7 @@ def validate(d, schema):
                 target = positive(v.get('targetLayerThickness', glob[3]))
                 any_target = any_target or target
                 specs.append((n, v.get('thicknessRatio', glob[1])))
-                if not target and not v.get('maxFirstLayerThickness', glob[2]):
+                if not target and not v.get('maxFirstLayerThickness', glob[2]) and not (snapped_offset and n == 1):
                     add('error', '/boundaryLayers/patchBoundaryLayers/' + name, 'maxFirstLayerThickness',
                         'offsetLayers needs the first cell height of every layered patch '
                         '(or a total thickness, targetLayerThickness)')
@@ -207,11 +205,13 @@ def validate(d, schema):
             target = positive(glob[3])
             any_target = any_target or target
             specs.append((glob[0], glob[1]))
-            if not target and not glob[2]:
+            if not target and not glob[2] and not (snapped_offset and glob[0] == 1):
                 add('error', '/boundaryLayers', 'maxFirstLayerThickness',
                     'offsetLayers needs the first cell height (maxFirstLayerThickness) '
                     'or a total thickness (targetLayerThickness)')
-        if any_target:
+        if snapped_offset:
+            pass
+        elif any_target:
             if len({n for n, _ in specs}) > 1:
                 add('error', '/boundaryLayers', 'nLayers',
                     'offsetLayers needs the same nLayers on every layered patch')
@@ -219,13 +219,48 @@ def validate(d, schema):
             add('error', '/boundaryLayers', 'nLayers',
                 'offsetLayers needs the same nLayers and thicknessRatio on every layered patch')
 
+    # Imported settings can bypass the GUI's prerequisites. Match the
+    # builders without mutating a saved dictionary or changing old defaults.
+    method = 'constraintPlanner' if snapped_offset else bl.get('boundaryLayerArchitecture', 'legacyEnhanced')
+    if method in ('constraintPlanner', 'legacyEnhanced'):
+        if not on('boundaryLayers', 'preRefBLAutoRepair'):
+            for key in ('heightFirstQualityRepair', 'compareSheetRecovery'):
+                if on('boundaryLayers', key):
+                    add('warning', '/boundaryLayers', key,
+                        'requires preRefBLAutoRepair. Select an automatic retry in Setup.')
+        elif on('boundaryLayers', 'compareSheetRecovery'):
+            if cut_enabled and not on('cutCell', 'wallCheck', default=True):
+                add('warning', '/boundaryLayers', 'compareSheetRecovery',
+                    'comparison on cut-cell sheets requires cutCell/wallCheck')
+            mq = d.get('meshQuality') if isinstance(d.get('meshQuality'), dict) else {}
+            wf = d.get('workflowControls') if isinstance(d.get('workflowControls'), dict) else {}
+            if (not on('meshQuality', 'enabled', default=True) or mq.get('maxRefinementPasses') == 0
+                    or wf.get('stopAfter') or on('workflowControls', 'restartFromLatestStep')
+                    or (isinstance(cut, dict) and cut.get('recoverClosedWall'))):
+                add('warning', '/boundaryLayers', 'compareSheetRecovery',
+                    'comparison needs a complete quality run and an unused pass without closed-wall recovery')
+        if on('boundaryLayers', 'preserveFirstLayer'):
+            add('warning', '/boundaryLayers', 'preserveFirstLayer', 'applies only to offsetLayers with cut cells')
+        if method != 'constraintPlanner' and on('boundaryLayers', 'cfmitchV10KCrossPatchLayerSync'):
+            add('warning', '/boundaryLayers', 'cfmitchV10KCrossPatchLayerSync',
+                'cross-patch synchronisation requires constraintPlanner')
+        if on('boundaryLayers', 'useHardBLBLCapVertexInsertion') and not (
+                on('boundaryLayers', 'useHardBLBLCapCells') and on('boundaryLayers', 'useHardBLBLReducedCells')):
+            add('warning', '/boundaryLayers', 'useHardBLBLCapVertexInsertion',
+                'requires both useHardBLBLCapCells and useHardBLBLReducedCells')
+    elif offset_layers:
+        for key in ('preRefBLAutoRepair', 'heightFirstQualityRepair', 'compareSheetRecovery',
+                    'repairLayerRows', 'cfmitchV52aFrontCensus', 'cfmitchV52bApplyFrontCaps'):
+            if on('boundaryLayers', key):
+                add('warning', '/boundaryLayers', key, 'applies only to legacyEnhanced or constraintPlanner')
+
     if cut_enabled or offset_layers:
         if not offset_layers and not on('meshQuality', 'enabled', default=True):
             add('warning', '/cutCell', 'enabled',
                 'cut cells need the quality loop (meshQuality enabled true): a few cells at '
                 'patch junctions are only cured by its local refinement, so checkMesh can fail without it')
         if on('boundaryLayers', 'optimiseLayerBuffer'):
-            add('warning', '/boundaryLayers', 'optimiseLayerBuffer', 'is not used with cut cells')
+            add('warning', '/boundaryLayers', 'optimiseLayerBuffer', 'is not used with cut cells or offset layers')
     return findings
 
 

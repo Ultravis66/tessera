@@ -19,16 +19,23 @@ computed by OpenFOAM on demand (ensure()) and written into the result folder lik
 
 VTK reads the case (vtkOpenFOAMReader); values are smooth point values.
 """
+import ctypes
+import gc
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import threading
 from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / 'solver'))
+from fieldnames import AXES, TENSOR, parts as name_parts  # noqa: E402
 
 TIME_DIR = re.compile(r'^\d+(\.\d+)?([eE][+-]?\d+)?$')
 
@@ -36,10 +43,13 @@ LABELS = {
     'p': ('Pressure', 'Pa'), 'U': ('Velocity', 'm/s'), 'T': ('Temperature', 'K'), 'k': ('Turbulent kinetic energy', 'm2/s2'),
     'omega': ('Specific dissipation rate', '1/s'), 'epsilon': ('Dissipation rate', 'm2/s3'), 'nut': ('Eddy viscosity', 'm2/s'),
     'nuTilda': ('Modified eddy viscosity', 'm2/s'), 'alphat': ('Turbulent thermal diffusivity', 'kg/(m s)'),
+    'gammaInt': ('Intermittency (0 laminar, 1 turbulent)', '-'), 'ReThetat': ('Transition onset Reynolds number', '-'),
+    'kt': ('Turbulent kinetic energy (k-kL-omega)', 'm2/s2'), 'kl': ('Laminar kinetic energy', 'm2/s2'),
+    'rDeltaT': ('Reciprocal of the local time step', '1/s'),
     'yPlus': ('Wall y+', '-'), 'Q': ('Q criterion', '1/s2'), 'Lambda2': ('Lambda-2 criterion', '1/s2'),
     'vorticity': ('Vorticity', '1/s'), 'wallShearStress': ('Wall shear stress', 'Pa'),
     'pTotal': ('Total pressure', 'Pa'), 'Ma': ('Mach number', '-'), 'Cp': ('Pressure coefficient', '-'),
-    'rho': ('Density', 'kg/m3'), 'p_rgh': ('Pressure less the hydrostatic part (p_rgh)', 'Pa'), 'thermo:mu': ('Dynamic viscosity', 'Pa s'), 'thermo:psi': ('Compressibility', 's2/m2'),
+    'rho': ('Density', 'kg/m3'), 'p_rgh': ('Pressure minus hydrostatic head (p_rgh)', 'Pa'), 'thermo:mu': ('Dynamic viscosity', 'Pa s'), 'thermo:psi': ('Compressibility', 's2/m2'),
 }
 # fields OpenFOAM computes on request: function name, needs the solver's models
 ON_DEMAND = {'Q': ('Q', False), 'Lambda2': ('Lambda2', False), 'vorticity': ('vorticity', False),
@@ -145,8 +155,16 @@ def run_foam(case, bashrc, command, log):
 _foam_lock = threading.Lock()
 
 
+def time_word(time):
+    """A time as it goes into a command and a path: a number and nothing else."""
+    if not re.fullmatch(r'[0-9]+(\.[0-9]*)?([eE][+-]?[0-9]+)?', str(time)):
+        raise PostError('not a saved time: %r' % str(time)[:60])
+    return str(time)
+
+
 def join_time(case, time, bashrc):
     """Join one saved time of a parallel run (reconstructPar) so it can be read."""
+    time = time_word(time)
     with _foam_lock:
         if time in time_dirs(case):
             return
@@ -168,11 +186,11 @@ def fluid_region_of(case):
 
 def ensure(case, time, fields, bashrc, solver):
     """Have OpenFOAM compute the on-demand fields that are not in the result folder yet."""
-    top = Path(case)
+    top, time = Path(case), time_word(time)
     case = segment_view(top, time) or top              # (a time of an earlier part: computed on its own mesh)
     fr = fluid_region_of(top)
     at = case / time / fr if fr else case / time                # (a named fluid region keeps its fields in <time>/<region>)
-    region = ' -region %s' % fr if fr else ''
+    region = ' -region %s' % shlex.quote(fr) if fr else ''
     need = [f for f in fields if f in ON_DEMAND and not (at / f).exists()]
     if not need:
         return []
@@ -208,6 +226,18 @@ def coupled_patches(case):
         return []
     return [m.group(1) for m in re.finditer(r'([A-Za-z_][\w.+-]*)\s*\{([^{}]*)\}', text)
             if re.search(r'\btype\s+nonConformal\w*\s*;', m.group(2))]
+
+
+def flat_sides(case):
+    """The front and back of meshes one cell thick (empty, wedge), as the views name them (<solid>:<patch> of a solid region):
+    nothing is solved there, so nothing is averaged over them."""
+    out = set()
+    for f in [Path(case) / 'constant' / 'polyMesh' / 'boundary'] + sorted((Path(case) / 'constant').glob('*/polyMesh/boundary')):
+        region = '' if f.parent.parent.name == 'constant' else f.parent.parent.name + ':'
+        for m in re.finditer(r'([A-Za-z_][\w.+-]*)\s*\{([^{}]*)\}', f.read_text(errors='replace') if f.exists() else ''):
+            if re.search(r'\btype\s+(empty|wedge)\s*;', m.group(2)):
+                out.add(region + m.group(1))
+    return out
 
 
 def patch_entry_spans(raw):
@@ -360,7 +390,7 @@ class Data:
         for i in range(r.GetNumberOfPatchArrays()):
             r.SetPatchArrayStatus(r.GetPatchArrayName(i), 1)
         for i in range(r.GetNumberOfCellArrays()):
-            r.SetCellArrayStatus(r.GetCellArrayName(i), 1)
+            r.SetCellArrayStatus(r.GetCellArrayName(i), 0 if ':ddt' in r.GetCellArrayName(i) else 1)      # (not the helper fields of the Crank-Nicolson scheme)
         r.UpdateTimeStep(float(time))
         r.Update()
         self.grid, self.patches = None, OrderedDict()
@@ -411,6 +441,18 @@ class Data:
             self.grid = unnamed['grid']
         if self.grid is None:
             raise PostError('no volume mesh could be read for time %s' % time)
+        # one fluid whose fields carry the name of its phase (a dense bed of particles: U.air): shown as U, k, ...
+        phases = [n[2:] for n in self.arrays() if n.startswith('U.')]
+        if len(phases) == 1 and 'U' not in self.arrays():
+            for block in [self.grid] + list(self.patches.values()):
+                pd = block.GetPointData()
+                for i in range(pd.GetNumberOfArrays()):
+                    n = pd.GetArrayName(i) or ''
+                    if n.endswith('.' + phases[0]) and not n.startswith('alpha.'):
+                        pd.GetArray(i).SetName(n[:-len(phases[0]) - 1])
+        # the points of a sliding interface: values from the cells on both sides, not those stored on the patch
+        import couples
+        couples.mend(self.grid, self.patches, folder)
         self.lock = threading.Lock()
 
     def arrays(self):
@@ -422,9 +464,31 @@ class Data:
         return [[b[0], b[2], b[4]], [b[1], b[3], b[5]]]
 
 
+def free_memory():
+    """The memory still free, as a share of the machine's; None where the system does not say."""
+    try:
+        with open('/proc/meminfo') as f:
+            m = {line.split(':')[0]: int(line.split()[1]) for line in f}
+        return m['MemAvailable'] / m['MemTotal']
+    except (OSError, KeyError, ValueError, IndexError):
+        return None
+
+
+def give_back():
+    """What was let go goes back to the system: the C library would keep it for this program."""
+    gc.collect()
+    try:
+        ctypes.CDLL('libc.so.6').malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
 class DataCache:
+    """The results last looked at, read once. One of 14 million cells takes about 7 GB, so what is held goes before
+    another one is read when less than half of the machine's memory is free (a solver runs, or several were opened)."""
+
     def __init__(self, keep=2):
-        self.keep, self.items, self.lock = keep, OrderedDict(), threading.Lock()
+        self.keep, self.items, self.lock, self.reading = keep, OrderedDict(), threading.Lock(), threading.Lock()
 
     def stamp(self, case, time):
         seg = segment_of(case, time)
@@ -438,21 +502,44 @@ class DataCache:
 
     def get(self, case, time):
         key = (str(case), time, self.stamp(case, time))
+        d = self.held(key)
+        if d is None:
+            with self.reading:                      # (two layers asking for the same results: read once, not twice)
+                d = self.held(key)
+                if d is None:
+                    self.make_room(key)
+                    d = Data(case, time)
+                    with self.lock:
+                        self.items[key] = d
+                        while len(self.items) > self.keep:
+                            self.items.popitem(last=False)
+        return d
+
+    def held(self, key):
         with self.lock:
             if key in self.items:
                 self.items.move_to_end(key)
                 return self.items[key]
-        d = Data(case, time)
+        return None
+
+    def make_room(self, key):
+        """Lets go of what the results about to be read replace, and of others while memory is short."""
+        self.let_go([k for k in self.items if k[:2] == key[:2]])
+        while self.items and (free_memory() or 1.0) < 0.5:
+            self.let_go([next(iter(self.items))])
+
+    def let_go(self, keys):
         with self.lock:
-            self.items[key] = d
-            while len(self.items) > self.keep:
-                self.items.popitem(last=False)
-        return d
+            gone = [self.items.pop(k) for k in keys if k in self.items]
+        if gone:
+            gone.clear()
+            give_back()
 
     def drop(self, case):
-        with self.lock:
-            for k in [k for k in self.items if k[0] == str(case)]:
-                del self.items[k]
+        self.let_go([k for k in self.items if k[0] == str(case)])
+
+    def clear(self):
+        self.let_go(list(self.items))
 
 
 _DATA = DataCache()
@@ -480,12 +567,39 @@ class Physics:
         # a liquid with energy (constant density): pressure in Pa as for a gas, but a gauge level
         self.liquid = self.compressible and ph.get('densityLaw', 'perfectGas') == 'constant'
         self.pref = 101325.0 if self.compressible and not self.liquid else 0.0
-        if model and case:
-            import sys
+        self.labels, self.shown = {}, {}
+        self.others = {}            # two fluids: {fraction of fluid 2: fraction of fluid 1}; only the second is a field
+        self.mixture = False        # fluids of different laws in one flow: no Mach number or total pressure of one gas
+        # a case kept as it is (tools/solver/casefiles.py): nobody gave a density or reference values. The pressure is
+        # shown as it is in the file, in the unit that says, and nothing is derived from it.
+        self.kept = bool((model or {}).get('keep')) and case is not None
+        if self.kept:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'solver'))
+            import casefiles
+            self.solver = casefiles.describe(case)['solver'] or 'incompressibleFluid'
+            self.compressible, self.liquid, self.vof, self.rho, self.pref = False, False, False, 1.0, 0.0
+            if casefiles.pressure_in_pascal(case) is False:
+                self.labels = {'p': ('Kinematic pressure (p/rho)', 'm2/s2'), 'p_rgh': ('Kinematic pressure minus hydrostatic head (p_rgh/rho)', 'm2/s2'),
+                               'wallShearStress': ('Kinematic wall shear stress (tau/rho)', 'm2/s2')}
+        elif model and case:
             sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'solver'))
             import setup
-            self.Uref = setup.Ctx(case, model).reference_speed()
+            ctx = setup.Ctx(case, model)
+            self.Uref = ctx.reference_speed()
             ini = model.get('initial', {})
+            if ctx.active:
+                # a module of tools/solver/physics: names and units of its fields; and, for a flow of its own, the
+                # solver and what its pressure means
+                self.labels = setup.px.gather(ctx, 'results')
+                self.shown = setup.px.ask(ctx, 'shown') or {}
+            if ctx.physics:
+                self.solver, self.compressible, self.rho = ctx.solver, ctx.compressible, ctx.rho
+                self.liquid = ctx.compressible and not ctx.absolute
+                self.vof = ctx.pascal and not ctx.compressible
+                self.pref = 101325.0 if ctx.absolute else 0.0
+                self.mixture = ctx.compressible and bool(getattr(ctx, 'vof', False))
+            if getattr(ctx, 'vof', False):
+                self.others = {'alpha.' + ctx.phase2: ctx.alpha}
             self.Tref = float(ini.get('T', 288.15))
             if self.compressible and not self.liquid and float(ini.get('p', 0)) > 0:
                 self.pref = float(ini['p'])
@@ -500,14 +614,17 @@ def catalog(data, phys):
         out.append({'id': fid, 'label': label, 'unit': unit, 'group': group})
 
     def named(name):
-        return LABELS.get(name, (name, ''))
+        return phys.labels.get(name) or LABELS.get(name, (name, ''))
 
-    order = ['p', 'U', 'T'] + sorted(n for n in arrays if n not in ('p', 'U', 'T'))
+    named_first = ['p', 'U', 'T'] + [n for n in phys.labels if n not in ('p', 'U', 'T')]        # (the phases of a flow in its order)
+    order = named_first + sorted(n for n in arrays if n not in named_first)
+    first, hide = phys.shown.get('first'), phys.shown.get('hide', ())         # (a kind of physics says what to begin with)
+    order = [n for n in ([first] if first else []) + [n for n in order if n != first] if n not in hide]
     for name in order:
         if name not in arrays:
             continue
         label, unit = named(name)
-        if name.startswith('alpha.') and name != 'alphat':
+        if name.startswith('alpha.') and name not in phys.labels:
             label, unit = 'Phase fraction of %s (1: all %s)' % (name[6:], name[6:]), '-'
         if arrays[name] == 1:
             add(name, label, unit, 'solution')
@@ -515,10 +632,16 @@ def catalog(data, phys):
             add(name, label + ' magnitude', unit, 'solution')
             for c in 'xyz':
                 add('%s:%s' % (name, c), '%s %s' % (label, c), unit, 'solution')
-    if 'p' in arrays and 'U' in arrays:
+        elif arrays[name] == 6 and name in phys.labels:         # (a stress: xx, yy, ...)
+            for c in TENSOR:
+                add('%s:%s' % (name, c), '%s %s' % (label, c), unit, 'solution')
+    if 'p' in arrays and 'U' in arrays and not phys.kept:
         add('pTotal', 'Total pressure', 'Pa', 'derived')
         add('Cp', 'Pressure coefficient', '-', 'derived')
-    if phys.compressible and 'T' in arrays and 'U' in arrays:
+    for name, of in phys.others.items():
+        if name not in arrays and of in arrays:
+            add(name, 'Phase fraction of %s (1: all %s)' % (name[6:], name[6:]), '-', 'derived')
+    if phys.compressible and not phys.mixture and 'T' in arrays and 'U' in arrays:
         add('Ma', 'Mach number', '-', 'derived')
         if 'p' in arrays and 'rho' not in arrays:
             add('rho', 'Density', 'kg/m3', 'derived')
@@ -538,9 +661,22 @@ def values(pd, fid, phys):
 
     def raw(name):
         a = pd.GetArray(name)
+        if a is None and name in phys.others:
+            return 1.0 - raw(phys.others[name])
         if a is None:
             raise PostError('field %s is not in these results' % name)
         v = vtk_to_numpy(a).astype(np.float64)
+        across = phys.shown.get('freeAcross')
+        if across is not None and name in ('sigma', 'sigmaEq') and pd.GetArray('sigma') is not None:
+            # a thin sheet: no stress through its thickness, and the von Mises stress without it
+            s = vtk_to_numpy(pd.GetArray('sigma')).astype(np.float64)
+            for c in ('xx', 'yy', 'zz', 'xy', 'yz', 'xz'):
+                if 'xyz'[across] in c:
+                    s[:, TENSOR.index(c)] = 0.0
+            if name == 'sigma':
+                return s
+            xx, yy, zz, xy, yz, xz = s.T
+            return np.sqrt(np.maximum(0.5 * ((xx - yy) ** 2 + (yy - zz) ** 2 + (zz - xx) ** 2) + 3.0 * (xy ** 2 + yz ** 2 + xz ** 2), 0.0))
         # an incompressible solver stores stresses divided by density
         return v * phys.rho if name == 'wallShearStress' and not phys.compressible and not phys.vof else v
 
@@ -550,9 +686,9 @@ def values(pd, fid, phys):
     def pressure():
         return raw('p') * (1.0 if phys.compressible or phys.vof else phys.rho)
 
-    if ':' in fid:
-        name, c = fid.split(':')
-        return raw(name)[:, 'xyz'.index(c)]
+    name, c = name_parts(fid)
+    if c:
+        return raw(name)[:, (TENSOR if c in TENSOR else AXES).index(c)]
     if fid == 'p':
         return pressure()
     if fid == 'Ma':
@@ -560,15 +696,15 @@ def values(pd, fid, phys):
     if fid == 'rho' and pd.GetArray('rho') is None:
         return raw('p') / np.maximum(phys.R * raw('T'), 1e-30)
     if fid == 'pTotal':
-        if phys.compressible and not phys.liquid:
+        if phys.compressible and not phys.liquid and not phys.mixture:
             m2 = speed() ** 2 / np.maximum(phys.gamma * phys.R * raw('T'), 1e-30)
             g = phys.gamma
             return raw('p') * (1.0 + 0.5 * (g - 1.0) * m2) ** (g / (g - 1.0))
-        if phys.vof and pd.GetArray('rho') is not None:
+        if (phys.vof or phys.mixture) and pd.GetArray('rho') is not None:
             return pressure() + 0.5 * raw('rho') * speed() ** 2        # the density of the mixture in each cell
         return pressure() + 0.5 * phys.rho * speed() ** 2
     if fid == 'Cp':
-        if phys.compressible and not phys.liquid:
+        if phys.compressible and not phys.liquid and not phys.mixture:
             rho_ref = phys.pref / (phys.R * phys.Tref)
         else:
             rho_ref = phys.rho
@@ -590,10 +726,27 @@ def b64(a, dtype):
     return base64.b64encode(np.ascontiguousarray(a, dtype=dtype).tobytes()).decode()
 
 
+def moved(surface, phys):
+    """The surface with its points moved by a field of the result, enlarged (the deformed shape of a loaded solid), where
+    the setup asks for it; else as it is."""
+    by, times = phys.shown.get('moveBy'), phys.shown.get('enlarge') or 0
+    a = surface.GetPointData().GetArray(by) if by and times else None
+    if a is None:
+        return surface
+    from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
+    import vtk
+    out, pts = surface.NewInstance(), vtk.vtkPoints()
+    out.ShallowCopy(surface)
+    pts.SetData(numpy_to_vtk(vtk_to_numpy(surface.GetPoints().GetData()) + times * vtk_to_numpy(a), deep=1))
+    out.SetPoints(pts)
+    return out
+
+
 def tri_payload(pd_surface, fid, phys, outline=False):
     """Triangles of a vtkPolyData with one scalar per point."""
     import vtk
     from vtk.util.numpy_support import vtk_to_numpy
+    pd_surface = moved(pd_surface, phys)
     tri = vtk.vtkTriangleFilter()
     tri.SetInputData(pd_surface)
     tri.PassVertsOff()
@@ -626,6 +779,34 @@ def tri_payload(pd_surface, fid, phys, outline=False):
     return out
 
 
+def mesh_edges(surface):
+    """The edges of the polygons of a cut, each once: (points, pairs of point numbers). Where every cell cut is one
+    polygon these are the mesh lines in the plane, the finer cells of a refined mesh with their hanging points too."""
+    from vtk.util.numpy_support import vtk_to_numpy
+    none = np.zeros((0, 3)), np.zeros((0, 2), np.int64)
+    if surface is None or surface.GetNumberOfPolys() == 0:
+        return none
+    polys = surface.GetPolys()
+    at = vtk_to_numpy(polys.GetOffsetsArray()).astype(np.int64)
+    a = vtk_to_numpy(polys.GetConnectivityArray()).astype(np.int64)
+    at = at[np.r_[True, np.diff(at) > 0]]                   # (no empty polygons)
+    if len(at) < 2:
+        return none
+    b = np.roll(a, -1)
+    b[at[1:] - 1] = a[at[:-1]]                              # (the last corner of each goes back to its first)
+    n = surface.GetNumberOfPoints()
+    one = np.unique(np.minimum(a, b) * n + np.maximum(a, b))
+    pairs = np.stack([one // n, one % n], 1)
+    used, pairs = np.unique(pairs[pairs[:, 0] != pairs[:, 1]], return_inverse=True)
+    return vtk_to_numpy(surface.GetPoints().GetData())[used].astype(np.float64), pairs.reshape(-1, 2)
+
+
+def mesh_lines(surface, phys):
+    """The mesh lines of a cut for the Results tab, to go with its triangles."""
+    pts, pairs = mesh_edges(moved(surface, phys) if surface is not None and surface.GetNumberOfPoints() else surface)
+    return {'linePositions': b64(pts, np.float32), 'lines': b64(pairs, np.uint32), 'lineCount': int(len(pairs))}
+
+
 def line_payload(pts, segments, s):
     finite = s[np.isfinite(s)] if len(s) else s
     return {'kind': 'line', 'positions': b64(pts, np.float32), 'index': b64(segments, np.uint32), 'scalars': b64(np.nan_to_num(s), np.float32),
@@ -652,7 +833,8 @@ def info(case, model=None, time=None):
         d = _data(case, use)
         phys = Physics(model, case)
         out['fields'] = catalog(d, phys)
-        out['patches'] = [{'name': n, 'faces': int(ds.GetNumberOfCells())} for n, ds in d.patches.items()]
+        sides = flat_sides(case)
+        out['patches'] = [dict({'name': n, 'faces': int(ds.GetNumberOfCells())}, **({'flat': True} if n in sides else {})) for n, ds in d.patches.items()]
         out['bounds'] = d.bounds()
     return out
 
@@ -718,29 +900,56 @@ def plane_of(origin, normal):
     return pl
 
 
-def cut_plane(d, origin, normal):
+def cut_plane(d, origin, normal, polygons=False):
+    """The volume mesh cut by a plane: triangles, or one polygon for each cell cut (for the mesh lines)."""
+    return cut_grid(d.grid, origin, normal, polygons)
+
+
+def cut_grid(grid, origin, normal, polygons=False):
     import vtk
+    plane = plane_of(origin, normal)
+    if polygons:
+        # a plane that lies exactly in faces of the mesh (halfway through a flat mesh whose cells were split) gives edges
+        # of the cells on both sides, one over the other: it is moved a millionth of the mesh towards its middle, the lines back
+        b = np.array(grid.GetBounds()).reshape(3, 2)
+        n, o = np.array(plane.GetNormal()), np.array(plane.GetOrigin())
+        off = 1e-6 * np.linalg.norm(b[:, 1] - b[:, 0]) * (1.0 if (b.mean(1) - o) @ n >= 0 else -1.0)
+        plane.SetOrigin(*(o + off * n))
     cut = vtk.vtkCutter()
-    cut.SetInputData(d.grid)
-    cut.SetCutFunction(plane_of(origin, normal))
+    cut.SetInputData(grid)
+    cut.SetCutFunction(plane)
+    cut.SetGenerateTriangles(0 if polygons else 1)
     cut.Update()
-    return cut.GetOutput()
+    out = cut.GetOutput()
+    if polygons and out.GetNumberOfPoints():
+        from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
+        pts = vtk.vtkPoints()
+        pts.SetData(numpy_to_vtk(vtk_to_numpy(out.GetPoints().GetData()).astype(np.float64) - off * n, deep=1))
+        out.SetPoints(pts)
+    return out
+
+
+def plane_lines(case, time, fid, origin, normal, model=None):
+    """The mesh lines of a plane cut (mesh_lines), from a cut of their own: the colours stay as they are without them."""
+    d, phys = _data(case, time), Physics(model, case)
+    return mesh_lines(cut_all(d, fid, origin, normal, polygons=True), phys)
 
 
 def slice(case, time, fid, origin, normal, model=None):
     d, phys = _data(case, time), Physics(model, case)
-    cut = cut_plane(d, origin, normal)
+    return tri_payload(cut_all(d, fid, origin, normal), fid, phys)
+
+
+def cut_all(d, fid, origin, normal, polygons=False):
+    """The cut through the fluid; for the temperature through the solids beside it too."""
+    cut = cut_plane(d, origin, normal, polygons)
     if d.regions and fid == 'T':
         # temperature runs on through the solid: the cut through every region, as one surface
         import vtk
         both = vtk.vtkAppendPolyData()
         for grid in [d.grid] + list(d.regions.values()):
-            c = vtk.vtkCutter()
-            c.SetInputData(grid)
-            c.SetCutFunction(plane_of(origin, normal))
-            c.Update()
             piece = vtk.vtkPolyData()
-            piece.ShallowCopy(c.GetOutput())
+            piece.ShallowCopy(cut_grid(grid, origin, normal, polygons))
             keep = piece.GetPointData().GetArray('T')
             if keep is None:
                 continue
@@ -751,11 +960,132 @@ def slice(case, time, fid, origin, normal, model=None):
             both.AddInputData(piece)
         both.Update()
         cut = both.GetOutput()
-    return tri_payload(cut, fid, phys)
+    return cut
 
 
-def iso_surface(d, of, value, phys):
-    """The iso-surface of field 'of' at 'value' through a loaded time (vtkPolyData), and the values of 'of'."""
+def wall_faces(d):
+    """The wall faces of a loaded time: a search tree of their middles, their unit normals and their sizes (the
+    distance from the middle to the farthest corner). Kept with the time. None without walls."""
+    from scipy.spatial import cKDTree
+    from vtk.util.numpy_support import vtk_to_numpy
+    if not hasattr(d, 'walls'):
+        text = (d.case / 'constant' / 'polyMesh' / 'boundary').read_bytes().decode('latin-1')
+        names = {m.group(1) for m in re.finditer(r'([^\s{}()]+)\s*\{([^{}]*)\}', text) if re.search(r'\btype\s+wall\s*;', m.group(2))}
+        middles, normals, sizes = [], [], []
+        for name, pd in d.patches.items():
+            if name not in names or not pd.GetNumberOfPolys():
+                continue
+            P = vtk_to_numpy(pd.GetPoints().GetData()).astype(float)
+            off = vtk_to_numpy(pd.GetPolys().GetOffsetsArray())
+            conn = vtk_to_numpy(pd.GetPolys().GetConnectivityArray())
+            n = np.diff(off)
+            at, face = off[:-1], np.repeat(np.arange(len(n)), n)
+            c = np.add.reduceat(P[conn], at) / n[:, None]
+            r = P[conn] - c[face]
+            after = np.arange(len(conn)) + 1
+            after[off[1:] - 1] = at                                     # the next corner round the same face
+            s = np.add.reduceat(np.cross(r, r[after]), at)
+            middles.append(c)
+            normals.append(s / np.maximum(np.linalg.norm(s, axis=1), 1e-300)[:, None])
+            sizes.append(np.maximum.reduceat(np.linalg.norm(r, axis=1), at))
+        d.walls = (cKDTree(np.concatenate(middles)), np.concatenate(normals), np.concatenate(sizes)) if middles else None
+    return d.walls
+
+
+def near_wall(d, X, off):
+    """Which of the places X lie nearer to a wall than 'off': the height over the nearest wall face, and never less
+    than the distance to its middle takes away from the face's size (beside an edge the height alone says nothing)."""
+    walls = wall_faces(d)
+    if walls is None or not len(X):
+        return np.zeros(len(X), bool)
+    tree, normal, size = walls
+    far, i = tree.query(X, workers=-1, distance_upper_bound=off + float(size.max()))
+    out = np.zeros(len(X), bool)
+    k = np.flatnonzero(np.isfinite(far))
+    i = i[k]
+    height = np.abs(np.einsum('ij,ij->i', X[k] - tree.data[i], normal[i]))
+    out[k] = np.maximum(height, far[k] - size[i]) < off
+    return out
+
+
+def crossed(d, s, value, off_walls=0.0):
+    """The cells the level 'value' of the point values s passes through, as a grid of their own (the values of the
+    points come along). Only they can hold a piece of the iso-surface: the rest of the mesh is not looked at.
+    off_walls: leave out the cells nearer to a wall than this (m)."""
+    import vtk
+    from vtk.util.numpy_support import vtk_to_numpy
+    grid, n, cells = d.grid, d.grid.GetNumberOfCells(), d.grid.GetCells()
+    if n == 0 or cells is None:
+        return grid
+    at = vtk_to_numpy(cells.GetOffsetsArray())
+    if len(at) != n + 1 or (at[1:] == at[:-1]).any():          # (a cell without points: leave it to VTK)
+        return grid
+    conn = vtk_to_numpy(cells.GetConnectivityArray())
+    ids = np.flatnonzero(np.logical_or.reduceat((s >= value)[conn], at[:-1]) & np.logical_or.reduceat((s <= value)[conn], at[:-1]))
+    if off_walls > 0 and len(ids):
+        lens = (at[ids + 1] - at[ids]).astype(np.int64)
+        start = np.cumsum(lens) - lens
+        corners = conn[np.arange(lens.sum()) - np.repeat(start, lens) + np.repeat(at[ids], lens)]
+        P = vtk_to_numpy(grid.GetPoints().GetData())
+        ids = ids[~near_wall(d, np.add.reduceat(P[corners].astype(float), start) / lens[:, None], off_walls)]
+    if len(ids) == 0:
+        return vtk.vtkUnstructuredGrid()
+    if len(ids) > n // 2:
+        return grid
+    wanted = vtk.vtkIdList()
+    wanted.SetNumberOfIds(len(ids))
+    for k, i in enumerate(ids.tolist()):
+        wanted.SetId(k, i)
+    ex = vtk.vtkExtractCells()
+    ex.SetInputData(grid)
+    ex.SetCellList(wanted)
+    ex.Update()
+    return ex.GetOutput()
+
+
+def joined(pd):
+    """A surface whose faces share the corners that lie at the same place (to the last digit); faces that shrink to
+    a line by it are dropped. By sorting: the time does not depend on where the points lie."""
+    import vtk
+    from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray, vtk_to_numpy
+    if not pd.GetNumberOfPoints() or not pd.GetNumberOfPolys():
+        return vtk.vtkPolyData()
+    P = vtk_to_numpy(pd.GetPoints().GetData())
+    Q = P + P.dtype.type(0)                                        # (-0 and 0 are the same place)
+    order = np.lexsort((Q[:, 2], Q[:, 1], Q[:, 0]))
+    Q = Q[order]
+    new = np.ones(len(Q), bool)
+    new[1:] = (Q[1:] != Q[:-1]).any(1)
+    to = np.empty(len(Q), np.int64)
+    to[order] = np.cumsum(new) - 1
+    first = order[new]
+    off = vtk_to_numpy(pd.GetPolys().GetOffsetsArray()).astype(np.int64)
+    conn = to[vtk_to_numpy(pd.GetPolys().GetConnectivityArray())]
+    if len(conn) == 3 * (len(off) - 1):
+        tri = conn.reshape(-1, 3)
+        conn = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 2] != tri[:, 0])].ravel()
+        off = np.arange(0, len(conn) + 1, 3)
+    out = vtk.vtkPolyData()
+    points = vtk.vtkPoints()
+    points.SetData(numpy_to_vtk(np.ascontiguousarray(P[first]), deep=True))
+    out.SetPoints(points)
+    polys = vtk.vtkCellArray()
+    polys.SetData(numpy_to_vtkIdTypeArray(np.ascontiguousarray(off, np.int64), deep=True),
+                  numpy_to_vtkIdTypeArray(np.ascontiguousarray(conn, np.int64), deep=True))
+    out.SetPolys(polys)
+    for i in range(pd.GetPointData().GetNumberOfArrays()):
+        a = pd.GetPointData().GetArray(i)
+        if a is None:
+            continue
+        b = numpy_to_vtk(np.ascontiguousarray(vtk_to_numpy(a)[first]), deep=True)
+        b.SetName(a.GetName())
+        out.GetPointData().AddArray(b)
+    return out
+
+
+def iso_surface(d, of, value, phys, off_walls=0.0):
+    """The iso-surface of field 'of' at 'value' through a loaded time (vtkPolyData), and the values of 'of'.
+    off_walls: without the part nearer to a wall than this (m)."""
     import vtk
     from vtk.util.numpy_support import numpy_to_vtk
     with d.lock:
@@ -763,22 +1093,26 @@ def iso_surface(d, of, value, phys):
         arr = numpy_to_vtk(np.ascontiguousarray(s), deep=True)
         arr.SetName('__iso')
         d.grid.GetPointData().AddArray(arr)
-        c = vtk.vtkContourFilter()
-        c.SetInputData(d.grid)
-        c.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS, '__iso')
-        c.SetValue(0, float(value))
-        c.ComputeNormalsOff()
-        c.Update()
-        out = vtk.vtkPolyData()
-        out.DeepCopy(c.GetOutput())
-        d.grid.GetPointData().RemoveArray('__iso')
+        try:
+            c = vtk.vtkContourFilter()
+            c.SetInputData(crossed(d, s, float(value), float(off_walls or 0.0)))
+            c.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS, '__iso')
+            c.SetValue(0, float(value))
+            c.ComputeNormalsOff()
+            # the corners the faces share are joined afterwards: joined on the way, they are searched in boxes made
+            # for the whole domain, and a surface that fills a few of them only takes minutes
+            c.SetLocator(vtk.vtkNonMergingPointLocator())
+            c.Update()
+            out = joined(c.GetOutput())
+        finally:
+            d.grid.GetPointData().RemoveArray('__iso')
     return out, s
 
 
-def iso(case, time, of, value, fid, model=None):
+def iso(case, time, of, value, fid, model=None, off_walls=0.0):
     """Iso-surface of field 'of' at 'value', carrying field 'fid'."""
     d, phys = _data(case, time), Physics(model, case)
-    out, s = iso_surface(d, of, value, phys)
+    out, s = iso_surface(d, of, value, phys, off_walls)
     p = tri_payload(out, fid, phys)
     finite = s[np.isfinite(s)]
     p['isoRange'] = [float(finite.min()), float(finite.max())] if len(finite) else None
@@ -867,13 +1201,21 @@ def seed_points(d, seed, n):
     return a[None, :] + np.linspace(0, 1, n)[:, None] * (b - a)[None, :]
 
 
+def velocity_name(pd, fid):
+    """The velocity that arrows and streamlines follow: U; where each phase has its own, that of the phase shown (fid)."""
+    names = [pd.GetArrayName(i) for i in range(pd.GetNumberOfArrays())]
+    own = 'U.' + name_parts(fid)[0].partition('.')[2]
+    return next((n for n in ['U', own] + sorted(n for n in names if n and n.startswith('U.')) if n in names), None)
+
+
 def streamlines(case, time, fid, seed, n=100, model=None):
     import vtk
     from vtk.util.numpy_support import vtk_to_numpy, numpy_to_vtk
     d, phys = _data(case, time), Physics(model, case)
-    if d.grid.GetPointData().GetArray('U') is None:
+    velocity = velocity_name(d.grid.GetPointData(), fid)
+    if velocity is None:
         raise PostError('these results have no velocity field')
-    pts = seed_points(d, seed, n)
+    pts = seed_points(d, seed, n) if fid != PATH_TIME or not seed.get('patch') else spread_points(d, seed['patch'], n)
     vp = vtk.vtkPoints()
     vp.SetData(numpy_to_vtk(np.ascontiguousarray(pts), deep=True))
     seeds = vtk.vtkPolyData()
@@ -881,7 +1223,7 @@ def streamlines(case, time, fid, seed, n=100, model=None):
     b = d.bounds()
     size = float(np.linalg.norm(np.array(b[1]) - np.array(b[0])))
     with d.lock:
-        d.grid.GetPointData().SetActiveVectors('U')
+        d.grid.GetPointData().SetActiveVectors(velocity)
         st = vtk.vtkStreamTracer()
         st.SetInputData(d.grid)
         st.SetSourceData(seeds)
@@ -898,8 +1240,9 @@ def streamlines(case, time, fid, seed, n=100, model=None):
     if out.GetNumberOfPoints() == 0:
         return line_payload(np.zeros((0, 3)), np.zeros((0, 2), int), np.zeros(0))
     p = vtk_to_numpy(out.GetPoints().GetData())
-    s = values(out.GetPointData(), fid, phys)
-    segs = []
+    clock = vtk_to_numpy(out.GetPointData().GetArray('IntegrationTime')).astype(np.float64)
+    s = np.zeros(len(p)) if fid == PATH_TIME else values(out.GetPointData(), fid, phys)
+    segs, paths = [], []
     lines = out.GetLines()
     lines.InitTraversal()
     ids = vtk.vtkIdList()
@@ -908,8 +1251,60 @@ def streamlines(case, time, fid, seed, n=100, model=None):
         a = np.array([ids.GetId(i) for i in range(m)])
         if m > 1:
             segs.append(np.stack([a[:-1], a[1:]], axis=1))
+            paths.append(a)
     segs = np.concatenate(segs) if segs else np.zeros((0, 2), int)
-    return line_payload(p, segs, s)
+    if fid == PATH_TIME:
+        for a in path_groups(paths, clock, p):
+            begin = min(clock[i].min() for i in a)
+            for i in a:
+                s[i] = clock[i] - begin
+    return dict(line_payload(p, segs, s), residence=residence(paths, clock, p, vtk_to_numpy(out.GetPointData().GetArray('U'))))
+
+
+def spread_points(d, patch, n):
+    """Points spread over a patch by area (the same ones each time), a hair inside: for times that are to be averaged."""
+    import vtk
+    from vtk.util.numpy_support import vtk_to_numpy
+    if patch not in d.patches:
+        raise PostError('no patch named %s' % patch)
+    t = vtk.vtkTriangleFilter()
+    t.SetInputData(d.patches[patch])
+    t.Update()
+    P = vtk_to_numpy(t.GetOutput().GetPoints().GetData()).astype(float)
+    tri = vtk_to_numpy(t.GetOutput().GetPolys().GetData()).reshape(-1, 4)[:, 1:]
+    a, b, c = P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]]
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    rng = np.random.default_rng(1)
+    i = rng.choice(len(tri), size=max(2, min(int(n), 2000)), p=area / area.sum())
+    r1, r2 = np.sqrt(rng.random(len(i)))[:, None], rng.random(len(i))[:, None]
+    x = (1 - r1) * a[i] + r1 * (1 - r2) * b[i] + r1 * r2 * c[i]
+    lo, hi = (np.array(q) for q in d.bounds())
+    inwards = (lo + hi) / 2 - x
+    return x + inwards / np.maximum(np.linalg.norm(inwards, axis=1, keepdims=True), 1e-30) * np.linalg.norm(hi - lo) * 1e-3
+
+
+PATH_TIME = 'pathTime'                      # streamlines coloured by the time a particle of the fluid has been under way
+
+
+def path_groups(paths, clock, p):
+    """The two halves of each line (upstream and downstream of its start) together: they share their first point."""
+    at = {}
+    for a in paths:
+        at.setdefault(tuple(np.round(p[a[0]], 12)), []).append(a)
+    return list(at.values())
+
+
+def residence(paths, clock, p, U):
+    """How long the fluid is under way along the lines: shortest, longest and the mean, each line counting with the speed
+    at its start (lines started evenly over an inlet then count as the flow does)."""
+    t, w = [], []
+    for g in path_groups(paths, clock, p):
+        t.append(max(clock[a].max() for a in g) - min(clock[a].min() for a in g))
+        w.append(float(np.linalg.norm(U[g[0][0]])))
+    if not t:
+        return None
+    t, w = np.array(t), np.maximum(np.array(w), 1e-300)
+    return {'lines': len(t), 'shortest': float(t.min()), 'longest': float(t.max()), 'mean': float((t * w).sum() / w.sum())}
 
 
 def vectors(case, time, fid, origin, normal, n=1500, scale=1.0, model=None):
@@ -921,10 +1316,11 @@ def vectors(case, time, fid, origin, normal, n=1500, scale=1.0, model=None):
 def arrows(cut, fid, normal, n, scale, phys):
     """Arrows of the velocity on a plane cut (vtkPolyData with U and the colouring field at its points)."""
     from vtk.util.numpy_support import vtk_to_numpy
-    if cut.GetNumberOfPoints() == 0 or cut.GetPointData().GetArray('U') is None:
+    velocity = velocity_name(cut.GetPointData(), fid)
+    if cut.GetNumberOfPoints() == 0 or velocity is None:
         return line_payload(np.zeros((0, 3)), np.zeros((0, 2), int), np.zeros(0))
     pts = vtk_to_numpy(cut.GetPoints().GetData()).astype(float)
-    U = vtk_to_numpy(cut.GetPointData().GetArray('U')).astype(float)
+    U = vtk_to_numpy(cut.GetPointData().GetArray(velocity)).astype(float)
     s = values(cut.GetPointData(), fid, phys)
     n = max(10, min(int(n), 20000))
     # an even pick over the plane: one point per cell of a grid laid over it

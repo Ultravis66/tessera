@@ -238,7 +238,7 @@ def wall_checks(work):
     form = SETUP.form(d, model) if hasattr(SETUP, 'form') else None
     if form:
         keys = [f['path'] for b in form['boundaries'] if b['patch'] == 'cylinder' for f in b['fields']]
-        check('boundaries.cylinder.wallTreatment' in keys, 'the wall offers "Near-wall cells"')
+        check('boundaries.cylinder.wallTreatment' in keys, 'the wall offers "Near-wall treatment"')
     model = SETUP.set_value(d, model, 'boundaries.cylinder.wallTreatment', 'resolved')
     nut = SETUP.generate(d, model).get('0/nut', '')
     check(re.search(r'cylinder\s*\{[^}]*nutLowReWallFunction', nut) is not None, 'resolved: cylinder nut nutLowReWallFunction')
@@ -249,7 +249,7 @@ def wall_checks(work):
     check(re.search(r'cylinder\s*\{[^}]*nutUSpaldingWallFunction', nut) is not None, 'Spalart-Allmaras: Spalding wall function (its y+ is from the shear already)')
     if form:
         keys = [f['path'] for b in SETUP.form(d, model)['boundaries'] if b['patch'] == 'cylinder' for f in b['fields']]
-        check('boundaries.cylinder.wallTreatment' not in keys, 'Spalart-Allmaras: no "Near-wall cells" choice')
+        check('boundaries.cylinder.wallTreatment' not in keys, 'Spalart-Allmaras: no "Near-wall treatment" choice')
 
 
 def sajben_checks(runner, work):
@@ -322,7 +322,7 @@ def correctors_checks(work):
             model = SETUP.set_value(d, model, path, value)
         f = SETUP.generate(d, model)
         info = [x for s in SETUP.form(d, model)['sections'] if s['id'] == 'numerics' for x in s['fields']]
-        line = next((x['value'] for x in info if x.get('label') == 'From the mesh'), '')
+        line = next((x['value'] for x in info if x.get('label') == 'Automatic (mesh-based)'), '')
         helptext = next((x.get('help', '') for x in info if x.get('path') == 'numerics.nonOrthCorrectors'), '')
         return f['system/fvSolution'], f['system/fvSchemes'], line, helptext
 
@@ -332,16 +332,16 @@ def correctors_checks(work):
     tr, st, ps = [('physics.time', 'transient')], [('physics.time', 'steady')], [('physics.time', 'pseudo')]
     fvs, sch, line, helptext = files_at(41, tr)
     check(ncorr(fvs) == '1', 'transient, mesh 41 degrees: %s corrector(s) (before 2026-11-26: 0)' % ncorr(fvs))
-    check('1 corrector (a run marched in time gets at least one)' in line, 'the form says why: "%s"' % line)
-    check('marched in time' in helptext, 'the field\'s help names the rule')
+    check('1 corrector (at least one for a time-marching run)' in line, 'the form says why: "%s"' % line)
+    check('time-marching run' in helptext, 'the field\'s help names the rule')
     check(entry(block(sch, 'laplacianSchemes'), 'default') == 'Gauss linear corrected', 'the Laplacian stays the mesh\'s choice (corrected)')
     fvs_s, sch_s, line, _ = files_at(41, st)
     check(ncorr(fvs_s, 'SIMPLE') == '0', 'steady, the same mesh: %s corrector(s), as before' % ncorr(fvs_s, 'SIMPLE'))
-    check('0 correctors (none below 60 degrees in a steady run)' in line, 'the form: "%s"' % line)
+    check('0 correctors (none below 60 degrees for a steady run)' in line, 'the form: "%s"' % line)
     fvs, _, line, _ = files_at(41, ps)
     check(ncorr(fvs) == '1', 'pseudo-time marching, mesh 41 degrees: %s corrector(s) (one outer corrector per step; before: 0)' % ncorr(fvs))
     fvs, _, line, _ = files_at(41, tr + [('numerics.nonOrthCorrectors', 0)])
-    check(ncorr(fvs) == '0' and '(as given)' in line, 'transient with the user\'s 0: %s, "%s"' % (ncorr(fvs), line))
+    check(ncorr(fvs) == '0' and '(user-defined)' in line, 'transient with the user\'s 0: %s, "%s"' % (ncorr(fvs), line))
     fvs, _, _, _ = files_at(41, st + [('numerics.nonOrthCorrectors', 3)])
     check(ncorr(fvs, 'SIMPLE') == '3', 'steady with the user\'s 3: %s' % ncorr(fvs, 'SIMPLE'))
     fvs, _, line, _ = files_at(70, tr)

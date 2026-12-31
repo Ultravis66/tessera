@@ -42,6 +42,7 @@ SourceFiles
 #include "VRWGraph.H"
 #include "triangle.H"
 #include "Map.H"
+#include "parallelLists.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -112,6 +113,24 @@ class meshSurfaceEngine
 
         //- face centres
         mutable vectorField* faceCentresPtr_;
+
+        //- The boundary points in groups in which no two share a cell: the points of a group can be
+        //  moved at the same time, each move checked against the cells around its point.
+        //  (last: points that found no group, one at a time.) And the volumes of the cells kept
+        //  during one call that moves points.
+        struct pointsInGroups
+        {
+            enum { last = 63 };
+            std::vector<unsigned char> group;
+            std::vector<label> inCall;          // of each point: the call it was last moved in
+            rawList<label> volumeOf;            // of each cell: the call its volume is from
+            rawList<scalar> volume;
+            label call = 0;
+        };
+        mutable std::unique_ptr<pointsInGroups> pointsInGroupsPtr_;
+
+        //- what moved points touch: boundary faces, boundary points, faces of the mesh
+        mutable metOnce facesMet_, pointsMet_, meshFacesMet_;
 
     // Private data for parallel execution
 

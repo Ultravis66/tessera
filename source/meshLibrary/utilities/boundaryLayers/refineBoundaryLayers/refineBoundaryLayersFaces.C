@@ -33,6 +33,8 @@ Description
 #include "demandDrivenData.H"
 #include "FixedList.H"
 #include "helperFunctions.H"
+#include "parallelLists.H"
+#include "VRWGraphSMPModifier.H"
 
 //#define DEBUGLayer
 
@@ -51,7 +53,8 @@ void refineBoundaryLayers::refineFace
 (
     const face& f,
     const FixedList<label, 2>& nLayersInDirection,
-    DynList<DynList<label, 4>, 128>& newFaces
+    DynList<DynList<label, 4>, 128>& newFaces,
+    std::vector<point>* newPoints
 )
 {
     const face sourceQuadV39(f);
@@ -100,13 +103,18 @@ void refineBoundaryLayers::refineFace
 
     if( !splitMetaValid )
     {
-        static label nInvalidSplitMetaFaces = 0;
-        if( ++nInvalidSplitMetaFaces <= 20 )
-            WarningIn("void refineBoundaryLayers::refineFace")
-                << "Invalid split-edge metadata for face " << f
-                << " - leaving unrefined, marking refinement invalid"
-                << endl;
-        refinementValid_ = false;
+        # ifdef USE_OMP
+        # pragma omp critical(refineFaceWarning)
+        # endif
+        {
+            static label nInvalidSplitMetaFaces = 0;
+            if( ++nInvalidSplitMetaFaces <= 20 )
+                WarningIn("void refineBoundaryLayers::refineFace")
+                    << "Invalid split-edge metadata for face " << f
+                    << " - leaving unrefined, marking refinement invalid"
+                    << endl;
+            refinementValid_ = false;
+        }
         newFaces.setSize(1);
         newFaces[0] = f;
         return;
@@ -227,13 +235,18 @@ void refineBoundaryLayers::refineFace
         // No split direction found - transition zone face with mixed
         // layer topology. Leave face unrefined rather than crash.
         // The coarse single-layer cell is retained as-is.
-        static label nSkippedRefineFaces = 0;
-        if( ++nSkippedRefineFaces <= 20 )
-            WarningIn
-            (
-                "void refineBoundaryLayers::refineFace"
-            ) << "Cannot find split edges for face " << f
-              << " - leaving unrefined (transition zone)" << endl;
+        # ifdef USE_OMP
+        # pragma omp critical(refineFaceWarning)
+        # endif
+        {
+            static label nSkippedRefineFaces = 0;
+            if( ++nSkippedRefineFaces <= 20 )
+                WarningIn
+                (
+                    "void refineBoundaryLayers::refineFace"
+                ) << "Cannot find split edges for face " << f
+                  << " - leaving unrefined (transition zone)" << endl;
+        }
         newFaces.setSize(1);
         newFaces[0] = f;
         return;
@@ -316,13 +329,18 @@ void refineBoundaryLayers::refineFace
         }
         if( !dirEdgesValid )
         {
-            static label nInvalidDirEdgeFaces = 0;
-            if( ++nInvalidDirEdgeFaces <= 20 )
-                WarningIn("void refineBoundaryLayers::refineFace")
-                    << "Invalid directional split-edge indices for face "
-                    << f << " - leaving unrefined, marking refinement"
-                    << " invalid" << endl;
-            refinementValid_ = false;
+            # ifdef USE_OMP
+            # pragma omp critical(refineFaceWarning)
+            # endif
+            {
+                static label nInvalidDirEdgeFaces = 0;
+                if( ++nInvalidDirEdgeFaces <= 20 )
+                    WarningIn("void refineBoundaryLayers::refineFace")
+                        << "Invalid directional split-edge indices for face "
+                        << f << " - leaving unrefined, marking refinement"
+                        << " invalid" << endl;
+                refinementValid_ = false;
+            }
             newFaces.setSize(1);
             newFaces[0] = f;
             return;
@@ -435,8 +453,16 @@ void refineBoundaryLayers::refineFace
                 # endif
 
                 //- add the vertex to the mesh
-                facePoints[i][j] = points.size();
-                points.append(newP);
+                if( newPoints )
+                {
+                    facePoints[i][j] = points.size() + label(newPoints->size());
+                    newPoints->push_back(newP);
+                }
+                else
+                {
+                    facePoints[i][j] = points.size();
+                    points.append(newP);
+                }
             }
         }
     }
@@ -476,6 +502,9 @@ void refineBoundaryLayers::refineFace
          || splitEdgeI >= label(newVerticesForSplitEdge_.size())
         )
         {
+# ifdef USE_OMP
+# pragma omp atomic write
+# endif
             refinementValid_ = false;
 
             WarningIn
@@ -528,6 +557,9 @@ void refineBoundaryLayers::refineFace
          || fromRow == toRow
         )
         {
+# ifdef USE_OMP
+# pragma omp atomic write
+# endif
             refinementValid_ = false;
 
             WarningIn
@@ -549,8 +581,6 @@ void refineBoundaryLayers::refineFace
 
         const label step =
             toRow > fromRow ? 1 : -1;
-
-        label nAppended = 0;
 
         for
         (
@@ -582,45 +612,6 @@ void refineBoundaryLayers::refineFace
             )
             {
                 targetFace.append(pointI);
-                ++nAppended;
-            }
-        }
-
-        const label legacyWholeEdgeInterior =
-            Foam::max(label(0), rowSize-2);
-
-        const label nAvoided =
-            Foam::max
-            (
-                label(0),
-                legacyWholeEdgeInterior-nAppended
-            );
-
-        if( nAvoided > 0 )
-        {
-            static label nV39Reports = 0;
-            ++nV39Reports;
-
-            if( nV39Reports <= 50 )
-            {
-                Info
-                    << "CFMITCH V3.9 EDGE SEGMENT CONFORM:"
-                    << " splitEdgeI=" << splitEdgeI
-                    << " rowSize=" << rowSize
-                    << " fromRow=" << fromRow
-                    << " toRow=" << toRow
-                    << " appended=" << nAppended
-                    << " legacyWholeEdgeInterior="
-                    << legacyWholeEdgeInterior
-                    << " avoided=" << nAvoided
-                    << endl;
-            }
-            else if( nV39Reports == 51 )
-            {
-                Info
-                    << "CFMITCH V3.9 EDGE SEGMENT CONFORM:"
-                    << " further reports suppressed"
-                    << endl;
             }
         }
 
@@ -678,10 +669,6 @@ void refineBoundaryLayers::refineFace
                         facePoints[nLayersDir0][nLayersDir1]
                     );
 
-                    static label nPartialDirCase2Attempts = 0;
-                    const label partialAttemptI =
-                        ++nPartialDirCase2Attempts;
-
                     forAllRow(splitEdgesAtPoint_, pe.start(), peI)
                     {
                         const label seI =
@@ -692,32 +679,6 @@ void refineBoundaryLayers::refineFace
                             eLabel = seI;
                             break;
                         }
-                    }
-
-                    if( partialAttemptI <= 50 )
-                    {
-                        label nInterior = 0;
-                        if( eLabel >= 0 )
-                        {
-                            nInterior =
-                                Foam::max
-                                (
-                                    label(0),
-                                    newVerticesForSplitEdge_.
-                                        sizeOfRow(eLabel) - 2
-                                );
-                        }
-
-                        DiagInfo << "PARTIALDIR_CASE2"
-                             << " attempt=" << partialAttemptI
-                             << " dir0=" << dir0
-                             << " dir1=" << dir1
-                             << " nLayersDir0=" << nLayersDir0
-                             << " nLayersDir1=" << nLayersDir1
-                             << " edge=" << pe
-                             << " eLabel=" << eLabel
-                             << " insertedCandidates=" << nInterior
-                             << endl;
                     }
                 }
 
@@ -774,10 +735,6 @@ void refineBoundaryLayers::refineFace
                         facePoints[0][0]
                     );
 
-                    static label nPartialDirCase4Attempts = 0;
-                    const label partialAttemptI =
-                        ++nPartialDirCase4Attempts;
-
                     forAllRow(splitEdgesAtPoint_, pe.start(), peI)
                     {
                         const label seI =
@@ -788,32 +745,6 @@ void refineBoundaryLayers::refineFace
                             eLabel = seI;
                             break;
                         }
-                    }
-
-                    if( partialAttemptI <= 50 )
-                    {
-                        label nInterior = 0;
-                        if( eLabel >= 0 )
-                        {
-                            nInterior =
-                                Foam::max
-                                (
-                                    label(0),
-                                    newVerticesForSplitEdge_.
-                                        sizeOfRow(eLabel) - 2
-                                );
-                        }
-
-                        DiagInfo << "PARTIALDIR_CASE4"
-                             << " attempt=" << partialAttemptI
-                             << " dir0=" << dir0
-                             << " dir1=" << dir1
-                             << " nLayersDir0=" << nLayersDir0
-                             << " nLayersDir1=" << nLayersDir1
-                             << " edge=" << pe
-                             << " eLabel=" << eLabel
-                             << " insertedCandidates=" << nInterior
-                             << endl;
                     }
                 }
 
@@ -896,32 +827,6 @@ void refineBoundaryLayers::refineFace
 
                 if( compactFace.size() != f.size() )
                 {
-                    static label nV55PartialCollapseReports = 0;
-                    ++nV55PartialCollapseReports;
-
-                    if( nV55PartialCollapseReports <= 50 )
-                    {
-                        Info
-                            << "CFMITCH V5.5 PARTIAL FACE COLLAPSE:"
-                            << " dir0=" << dir0
-                            << " dir1=" << dir1
-                            << " nLayersDir0=" << nLayersDir0
-                            << " nLayersDir1=" << nLayersDir1
-                            << " before=" << f
-                            << " after=" << compactFace
-                            << endl;
-                    }
-                    else if
-                    (
-                        nV55PartialCollapseReports == 51
-                    )
-                    {
-                        Info
-                            << "CFMITCH V5.5 PARTIAL FACE COLLAPSE:"
-                            << " further reports suppressed"
-                            << endl;
-                    }
-
                     f = compactFace;
                 }
             }
@@ -933,10 +838,15 @@ void refineBoundaryLayers::refineFace
             // one such face in 200 000 cells, the layers of every wall left as one cell).
             if( f.size() < 3 )
             {
-                static label nLineFaces = 0;
-                if( ++nLineFaces <= 20 )
-                    Info<< "Layer split: a child face of no area (" << f.size()
-                        << " points left) is left out" << endl;
+                # ifdef USE_OMP
+                # pragma omp critical(refineFaceWarning)
+                # endif
+                {
+                    static label nLineFaces = 0;
+                    if( ++nLineFaces <= 20 )
+                        Info<< "Layer split: a child face of no area (" << f.size()
+                            << " points left) is left out" << endl;
+                }
                 continue;
             }
 
@@ -973,6 +883,9 @@ void refineBoundaryLayers::refineFace
 
             if( !generatedFaceValid )
             {
+# ifdef USE_OMP
+# pragma omp atomic write
+# endif
                 refinementValid_ = false;
 
                 WarningIn
@@ -1416,19 +1329,15 @@ void refineBoundaryLayers::generateNewFaces()
     // the neighbouring cell.  Keep the non-quad as a single polygon,
     // but insert the canonical split-edge vertices along every
     // affected perimeter edge.
-    label nNonQuadConformFaces = 0;
-    label nNonQuadChangedFaces = 0;
-    label nNonQuadInsertedVertices = 0;
-
     auto storeEdgeConformingNonQuadFace =
     [&]
     (
         const label faceI,
-        const face& oldFace
+        const face& oldFace,
+        DynList<DynList<label, 4>, 128>& newFaces
     )
     {
         DynList<label, 64> conformedFace;
-        label nInsertedThisFace = 0;
 
         // Append a point unless it would duplicate the immediately
         // preceding point.  This also makes the operation safe for
@@ -1487,6 +1396,9 @@ void refineBoundaryLayers::generateNewFaces()
                         label(newVerticesForSplitEdge_.size())
                     )
                     {
+# ifdef USE_OMP
+# pragma omp atomic write
+# endif
                         refinementValid_ = false;
 
                         WarningIn
@@ -1521,6 +1433,9 @@ void refineBoundaryLayers::generateNewFaces()
 
             if( nEdgePoints < 2 )
             {
+# ifdef USE_OMP
+# pragma omp atomic write
+# endif
                 refinementValid_ = false;
 
                 WarningIn
@@ -1549,9 +1464,6 @@ void refineBoundaryLayers::generateNewFaces()
                     ++pI
                 )
                 {
-                    const label oldSize =
-                        conformedFace.size();
-
                     appendConsecutiveUnique
                     (
                         newVerticesForSplitEdge_
@@ -1560,12 +1472,6 @@ void refineBoundaryLayers::generateNewFaces()
                             pI
                         )
                     );
-
-                    if( conformedFace.size() > oldSize )
-                    {
-                        ++nInsertedThisFace;
-                        ++nNonQuadInsertedVertices;
-                    }
                 }
             }
             else
@@ -1577,9 +1483,6 @@ void refineBoundaryLayers::generateNewFaces()
                     --pI
                 )
                 {
-                    const label oldSize =
-                        conformedFace.size();
-
                     appendConsecutiveUnique
                     (
                         newVerticesForSplitEdge_
@@ -1588,12 +1491,6 @@ void refineBoundaryLayers::generateNewFaces()
                             pI
                         )
                     );
-
-                    if( conformedFace.size() > oldSize )
-                    {
-                        ++nInsertedThisFace;
-                        ++nNonQuadInsertedVertices;
-                    }
                 }
             }
         }
@@ -1602,6 +1499,9 @@ void refineBoundaryLayers::generateNewFaces()
         // consecutive vertices.
         if( conformedFace.size() < 3 )
         {
+# ifdef USE_OMP
+# pragma omp atomic write
+# endif
             refinementValid_ = false;
 
             WarningIn
@@ -1617,38 +1517,13 @@ void refineBoundaryLayers::generateNewFaces()
             return false;
         }
 
-        facesFromFace_.append
-        (
-            faceI,
-            newFaces_.size()
-        );
-
-        newFaces_.appendList(conformedFace);
-
-        ++nNonQuadConformFaces;
-
-        if( nInsertedThisFace > 0 )
-        {
-            ++nNonQuadChangedFaces;
-
-            if( nNonQuadChangedFaces <= 50 )
-            {
-                Info << "NONQUAD_EDGE_CONFORM"
-                     << " face=" << faceI
-                     << " oldSize=" << oldFace.size()
-                     << " newSize=" << conformedFace.size()
-                     << " inserted=" << nInsertedThisFace
-                     << " oldPts=" << oldFace
-                     << " newPts=" << conformedFace
-                     << endl;
-            }
-        }
-
+        newFaces.setSize(1);
+        newFaces[0] = conformedFace;
         return true;
     };
 
-    //- split internal faces
-    for(label faceI=0;faceI<nInternalFaces;++faceI)
+    //- the faces made of an internal face
+    auto splitInternalFace = [&](const label faceI, DynList<DynList<label, 4>, 128>& newFacesForFace, std::vector<point>& newPoints) -> bool
     {
         const face& f = faces[faceI];
 
@@ -1657,10 +1532,7 @@ void refineBoundaryLayers::generateNewFaces()
         //- conform to every canonical split-edge chain.
         if( f.size() != 4 )
         {
-            if( !storeEdgeConformingNonQuadFace(faceI, f) )
-                return;
-
-            continue;
+            return storeEdgeConformingNonQuadFace(faceI, f, newFacesForFace);
         }
 
         //- check if there exist an edge of the face at the boundary
@@ -1710,35 +1582,14 @@ void refineBoundaryLayers::generateNewFaces()
             }
         }
 
-        //- refine the face
-        DynList<DynList<label, 4>, 128> newFacesForFace;
-        refineFace(f, nRefinementInDirection, newFacesForFace);
-
-        if( !refinementValid_ )
-            return;
-
-        //- store decomposed faces
-        forAll(newFacesForFace, fI)
-        {
-            facesFromFace_.append(faceI, newFaces_.size());
-            newFaces_.appendList(newFacesForFace[fI]);
-        }
-
-        # ifdef DEBUGLayer
-        Pout << "Internal face " << faceI << " with points " << f
-             << " is refined " << endl;
-        forAllRow(facesFromFace_, faceI, i)
-            Pout << "New face " << i << " is "
-                 << newFaces_[facesFromFace_(faceI, i)] << endl;
-        DynList<DynList<label> > tralala;
-        sortFacePoints(faceI, tralala);
-        # endif
-    }
+        refineFace(f, nRefinementInDirection, newFacesForFace, &newPoints);
+        return refinementValid_;
+    };
 
     //- refine boundary faces where needed
     //- it is required in locations where two or three layers intersect
     const label startingBoundaryFace = mesh_.boundaries()[0].patchStart();
-    forAll(bFaces, bfI)
+    auto splitBoundaryFace = [&](const label bfI, DynList<DynList<label, 4>, 128>& newFacesForFace, std::vector<point>& newPoints) -> bool
     {
         const face& bf = bFaces[bfI];
         const label faceI = startingBoundaryFace + bfI;
@@ -1748,10 +1599,7 @@ void refineBoundaryLayers::generateNewFaces()
         //- conform to every canonical split-edge chain.
         if( bf.size() != 4 )
         {
-            if( !storeEdgeConformingNonQuadFace(faceI, bf) )
-                return;
-
-            continue;
+            return storeEdgeConformingNonQuadFace(faceI, bf, newFacesForFace);
         }
 
         //- check whether this face shall be refined and in which directions
@@ -1779,16 +1627,14 @@ void refineBoundaryLayers::generateNewFaces()
              || neiFace >= label(facePatches.size())
              || neiFace >= label(nLayersAtBndFace_.size()) )
             {
-                refinementValid_ = false;
-                return;
+                return false;
             }
             const label neiPatch = facePatches[neiFace];
             const label currPatch = facePatches[bfI];
             if( neiPatch < 0 || neiPatch >= label(layerAtPatch_.size())
              || currPatch < 0 || currPatch >= label(layerAtPatch_.size()) )
             {
-                refinementValid_ = false;
-                return;
+                return false;
             }
 
             //- faces cannot be in the same layer
@@ -1818,27 +1664,81 @@ void refineBoundaryLayers::generateNewFaces()
             nRefinementInDirection[eI%2] = nLayersAtBndFace_[neiFace];
         }
 
-        //- refine the face
-        DynList<DynList<label, 4>, 128> newFacesForFace;
-        refineFace(bf, nRefinementInDirection, newFacesForFace);
+        refineFace(bf, nRefinementInDirection, newFacesForFace, &newPoints);
+        return refinementValid_;
+    };
 
-        if( !refinementValid_ )
-            return;
-
-        //- store the refined faces
-        forAll(newFacesForFace, fI)
+    //- The faces in blocks on all threads: how many each gives, with how many
+    //- points, and the points new in the middle of a face. Then every new face
+    //- and point has its place in the lists, the one it has with one thread.
+    const label nToSplit = nInternalFaces + bFaces.size(), blockSize = 2048;
+    const label nBlocks = (nToSplit + blockSize - 1)/blockSize;
+    std::vector<std::vector<label>> sizes(nBlocks), corners(nBlocks);
+    std::vector<std::vector<point>> inside(nBlocks);
+    pointFieldPMG& points = mesh_.points();
+    const label nPointsBefore = points.size();
+    labelLongList nFromFace(faces.size(), 0);
+    bool allSplit = true;
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nToSplit)) schedule(dynamic, 1) reduction(&& : allSplit)
+    # endif
+    for(label b=0;b<nBlocks;++b)
+        for(label i=b*blockSize;allSplit && i<Foam::min(nToSplit, (b + 1)*blockSize);++i)
         {
-            facesFromFace_.append(faceI, newFaces_.size());
-            newFaces_.appendList(newFacesForFace[fI]);
+            const bool internal = i < nInternalFaces;
+            DynList<DynList<label, 4>, 128> made;
+            if( !(internal ? splitInternalFace(i, made, inside[b]) : splitBoundaryFace(i - nInternalFaces, made, inside[b])) )
+            {
+                allSplit = false;
+                break;
+            }
+            nFromFace[internal ? i : startingBoundaryFace + i - nInternalFaces] = made.size();
+            forAll(made, fI)
+            {
+                sizes[b].push_back(made[fI].size());
+                forAll(made[fI], pI) corners[b].push_back(made[fI][pI]);
+            }
         }
+    if( !allSplit )
+    {
+        refinementValid_ = false;
+        return;
+    }
 
-        # ifdef DEBUGLayer
-        Pout << "Boundary face " << faceI << " with points " << bf
-             << " owner cell " << mesh_.owner()[faceI] << " is refined " << endl;
-        forAllRow(facesFromFace_, faceI, i)
-            Pout << "New face " << i << " is "
-                 << newFaces_[facesFromFace_(faceI, i)] << endl;
-        # endif
+    std::vector<label> firstOfBlock(nBlocks + 1, 0);
+    std::vector<label> pointsBefore(nBlocks + 1, 0);
+    for(label b=0;b<nBlocks;++b)
+    {
+        firstOfBlock[b + 1] = firstOfBlock[b] + sizes[b].size();
+        pointsBefore[b + 1] = pointsBefore[b] + inside[b].size();
+    }
+    points.setSize(nPointsBefore + pointsBefore[nBlocks]);
+    labelLongList nCorners(firstOfBlock[nBlocks]);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nToSplit)) schedule(dynamic, 1)
+    # endif
+    for(label b=0;b<nBlocks;++b)
+        for(size_t k=0;k<sizes[b].size();++k) nCorners[firstOfBlock[b] + k] = sizes[b][k];
+    VRWGraphSMPModifier(newFaces_).setSizeAndRowSize(nCorners);
+    VRWGraphSMPModifier(facesFromFace_).setSizeAndRowSize(nFromFace);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nToSplit)) schedule(dynamic, 1)
+    # endif
+    for(label b=0;b<nBlocks;++b)
+    {
+        label newFaceI = firstOfBlock[b], at = 0;
+        for(size_t k=0;k<sizes[b].size();++k)
+            for(label pI=0;pI<sizes[b][k];++pI, ++at)
+            {
+                const label c = corners[b][at];
+                newFaces_(firstOfBlock[b] + k, pI) = c < nPointsBefore ? c : c + pointsBefore[b];
+            }
+        for(size_t k=0;k<inside[b].size();++k) points[nPointsBefore + pointsBefore[b] + k] = inside[b][k];
+        for(label i=b*blockSize;i<Foam::min(nToSplit, (b + 1)*blockSize);++i)
+        {
+            const label faceI = i < nInternalFaces ? i : startingBoundaryFace + i - nInternalFaces;
+            for(label k=0;k<nFromFace[faceI];++k) facesFromFace_(faceI, k) = newFaceI++;
+        }
     }
 
     if( Pstream::parRun() )

@@ -146,67 +146,103 @@ bool cutCellMesher::cutLineData::splitAlongSharpEdges(const poly& loop, const la
     label nSharpHalf = 0;
     for( label i = 0; i < nNodes; ++i ) if( i >= n || !nb[i].empty() ) nSharpHalf += nb[i].size();
     std::vector<label> newPoints;
-    for( label start = 0; start < n; ++start )
+    auto trace = [&]() -> bool
     {
-        if( usedLoop[start] ) continue;
-        std::vector<label> nodes(1, start);
-        usedLoop[start] = 1;
-        label from = start, cur = (start + 1) % n;
-        bool alongLoop = true;
-        for( label step = 0; cur != start; ++step )
+        for( label start = 0; start < n; ++start )
         {
-            if( step > 4*nNodes + 8 ) return false;
-            nodes.push_back(cur);
-            label next;
-            bool nextAlongLoop;
-            if( cur < n )
+            if( usedLoop[start] ) continue;
+            std::vector<label> nodes(1, start);
+            usedLoop[start] = 1;
+            label from = start, cur = (start + 1) % n;
+            bool alongLoop = true;
+            for( label step = 0; cur != start; ++step )
             {
-                if( alongLoop && !nb[cur].empty() ) { next = nb[cur][0]; nextAlongLoop = false; }
+                if( step > 4*nNodes + 8 ) return false;
+                nodes.push_back(cur);
+                label next;
+                bool nextAlongLoop;
+                if( cur < n )
+                {
+                    if( alongLoop && !nb[cur].empty() ) { next = nb[cur][0]; nextAlongLoop = false; }
+                    else
+                    {
+                        if( usedLoop[cur] ) return false;
+                        usedLoop[cur] = 1;
+                        next = (cur + 1) % n;
+                        nextAlongLoop = true;
+                    }
+                }
                 else
                 {
-                    if( usedLoop[cur] ) return false;
-                    usedLoop[cur] = 1;
-                    next = (cur + 1) % n;
-                    nextAlongLoop = true;
+                    const std::vector<label>& r = nb[cur];
+                    const size_t k = std::find(r.begin(), r.end(), from) - r.begin();
+                    if( k == r.size() ) return false;
+                    next = r[(k + r.size() - 1) % r.size()];
+                    nextAlongLoop = false;
                 }
+                if( !nextAlongLoop && !usedSharp.insert(std::make_pair(cur, next)).second ) return false;
+                from = cur; cur = next; alongLoop = nextAlongLoop;
             }
-            else
+            if( nodes.size() < 3 ) return false;
+            poly q;
+            for( const label i : nodes )
             {
-                const std::vector<label>& r = nb[cur];
-                const size_t k = std::find(r.begin(), r.end(), from) - r.begin();
-                if( k == r.size() ) return false;
-                next = r[(k + r.size() - 1) % r.size()];
-                nextAlongLoop = false;
+                if( i < n ) { q.push_back(loop[i]); continue; }
+                // the surface's corner point: one mesh point, made once
+                const label sv = surfPointOfNode[i];
+                auto it = pointOfSurfacePoint.find(sv);
+                if( it == pointOfSurfacePoint.end() )
+                {
+                    it = pointOfSurfacePoint.emplace(sv, label(P.size())).first;
+                    P.push_back(sp[sv]);
+                    newPoints.push_back(sv);
+                }
+                q.push_back(it->second);
             }
-            if( !nextAlongLoop && !usedSharp.insert(std::make_pair(cur, next)).second ) return false;
-            from = cur; cur = next; alongLoop = nextAlongLoop;
+            out.push_back(q);
         }
-        if( nodes.size() < 3 ) return false;
-        poly q;
-        for( const label i : nodes )
-        {
-            if( i < n ) { q.push_back(loop[i]); continue; }
-            // the surface's corner point: one mesh point, made once
-            const label sv = surfPointOfNode[i];
-            auto it = pointOfSurfacePoint.find(sv);
-            if( it == pointOfSurfacePoint.end() )
-            {
-                it = pointOfSurfacePoint.emplace(sv, label(P.size())).first;
-                P.push_back(sp[sv]);
-                newPoints.push_back(sv);
-            }
-            q.push_back(it->second);
-        }
-        out.push_back(q);
-    }
+        return true;
+    };
+    if( !trace() ) return false;
     if( label(usedSharp.size()) != nSharpHalf )
     {
         // (the points made for this face stay unused)
         out.clear();
         return false;
     }
+    // No face passes a point twice. Where the surface's normal at a corner point looks the other way than
+    // the cut face (a corner between a wing and a fuselage, where concave and convex edges meet), the walk
+    // leaves the corner by the wrong edge each time, comes back to it by every edge and ends as one face
+    // through all of them: the faces of the three parts one after the other in one list, the corner in it
+    // three times. (CRM-HL: one such face in 51 million, "faces with invalid vertex labels" in the mesh
+    // check.) The edges at the corners the other way round then.
+    auto twice = [&]() -> bool
+    {
+        for( const poly& q : out )
+        {
+            poly srt(q);
+            std::sort(srt.begin(), srt.end());
+            if( std::adjacent_find(srt.begin(), srt.end()) != srt.end() ) return true;
+        }
+        return false;
+    };
+    if( twice() )
+    {
+        for( label i = n; i < nNodes; ++i ) std::reverse(nb[i].begin(), nb[i].end());
+        out.clear();
+        std::fill(usedLoop.begin(), usedLoop.end(), 0);
+        usedSharp.clear();
+        if( !trace() || label(usedSharp.size()) != nSharpHalf || twice() ) { out.clear(); return false; }
+    }
     nFeatureVertices += newPoints.size();
     return true;
+}
+
+bool cutCellMesher::cutLineData::splitsAt(const poly& loop) const
+{
+    for( const label p : loop )
+        if( (p < label(isJunction.size()) && isJunction[p]) || (!sharpEdgeOfPoint.empty() && sharpEdgeOfPoint.count(p)) ) return true;
+    return false;
 }
 
 // the cut face (loop) of cell cellI as one face per patch or flat part

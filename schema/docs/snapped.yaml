@@ -1,0 +1,73 @@
+# What the mesher does to the surface of a snapped mesh by itself
+"/ featureAngle":
+  label: Follow edges sharper than
+  tier: advanced
+  tab: General
+  type: scalar
+  units: deg
+  default: 45
+  summary: Snapped meshes of a surface that names no sharp edges (an STL) follow the edges that turn by more than this. 0 switches it off.
+  use: Leave at 45. Lower it for shallow creases that must stay sharp, set 0 to let the mesh round them off.
+  pros: A box from an STL keeps its corners. Without it a cube lost 15 percent of its wall area, on a mesh that passed every check.
+  cons: In a corner where walls meet at less than about 25 degrees whole cells do not fit, and the mesh says so. Use cut cells there.
+  typical: 30 to 60
+  help: >
+    A snapped mesh follows a sharp edge only where the surface file names it. An fms file does, an STL does not. The mesher
+    now looks for the edges itself where the surface has none: every edge at which the two triangles turn by more than this
+    angle, and the patches are divided there while the grid is made. The names of the patches in the mesh do not change. A
+    surface that this would part into more than 1000 pieces (a scan) is left as it is, with a line in the log. Cut cells
+    find the edges on their own and do not use this. Not used with boundaryLayerArchitecture legacy, unless you write it.
+"/ trimCrossingParts":
+  label: Trim parts that cross
+  tier: advanced
+  tab: General
+  type: bool
+  default: 'true'
+  summary: Where closed parts of the surface run through each other, a snapped mesh is made on their outside alone.
+  use: Leave it on. Set it to no if the surface has walls inside a part that the mesh must follow.
+  pros: A blade that sticks into its hub needs no boolean operation in the CAD. The mesh follows the line where the two meet.
+  cons: The triangles along that line are divided, in the mesher's copy only. Parts that are not closed are left alone.
+  typical: 'true'
+  help: >
+    The parts of the surface that are closed are looked for, and what lies inside another one is cut off along the line where
+    they cross. The same goes for a part that sticks out of the domain. Without it the points of a snapped mesh are drawn to
+    walls that no flow touches, and stand off the real ones. The log says how many triangles were cut, and run_summary.json
+    has crossingPartsCut and crossingPartsLeft. The surface file is not changed. Cut cells sort this out by themselves.
+"/ joinFacetIslands":
+  label: Join pieces no cell fits on
+  tier: advanced
+  tab: General
+  type: bool
+  default: 'true'
+  summary: Pieces of a wall between sharp edges that are narrower than the cells are meshed as part of the wall beside them.
+  use: Leave it on. Set it to no only if every small piece must keep its own edges, and give those pieces fine enough cells.
+  pros: A round edge drawn with coarse triangles (a blade's leading edge) is meshed as one wall, and layers fit on it.
+  cons: An edge of a piece narrower than three quarters of a cell is no longer followed. Finer cells there bring it back.
+  typical: 'true'
+  help: >
+    A snapped mesh follows every marked edge of the surface. Where a round edge is drawn with few long triangles, neighbours
+    meet at more than the angle that marks an edge, and the wall falls into many pieces smaller than a cell. The wall faces
+    were squashed between their corners, and layers failed there. Such a piece now belongs to the neighbour of the same
+    patch it has most of its border with. Edges of more than 60 degrees stay, except round slivers narrower than a tenth of
+    a cell. The names of the patches do not change and the surface file is not touched. The log says how many pieces were
+    joined, run_summary.json has facetIslandsJoined. Cut cells do not need this. Not used with boundaryLayerArchitecture
+    legacy, unless you write it.
+"/ joinRaggedPatches":
+  label: Join patches with a ragged border
+  tier: advanced
+  tab: General
+  type: bool
+  default: 'true'
+  summary: Patches of one wall whose border runs to and fro through the cells are meshed as one wall. Each gets its name back at the end.
+  use: Leave it on. Set it to no only if the mesh must follow such a border, and give it cells much smaller than its teeth.
+  pros: A smooth wall that was divided along its triangles is meshed as smooth as it is. No corners are made at the teeth of the border.
+  cons: The border between two such patches follows the cells, so the area of each is a little off. Their sum is not.
+  typical: 'true'
+  help: >
+    A snapped mesh puts a line of points on every border between two patches. Where a smooth wall was divided triangle by
+    triangle, the border is a staircase finer than the cells, no line of the mesh can follow it, and the wall faces beside it
+    are squashed. Such patches are joined while the mesh is made, and every wall face gets the name of the patch it lies on
+    at the end. Only patches with the same type and the same layer settings are joined, and only where the border is
+    smooth, not along a sharp edge. The log names the pairs, run_summary.json has their number as raggedBordersJoined. The
+    surface file is not touched. Cut cells do not need this. Not used with several processes (MPI) or
+    anisotropicSources, nor with boundaryLayerArchitecture legacy unless you write it.

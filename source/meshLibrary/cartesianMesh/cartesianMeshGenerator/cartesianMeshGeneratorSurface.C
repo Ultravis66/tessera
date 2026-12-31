@@ -120,6 +120,7 @@ void cartesianMeshGenerator::mapMeshToSurface()
 
     //- map mesh surface on the geometry surface
     coordinateStep("PROJECT_SURFACE",[&]{ mapper.mapVerticesOntoSurface(); });
+    tracePatchArea("projected");
 
     //- targeted repair of validity-rejected points before corner snap
     coordinateStep("PROJECT_REPAIR",[&]{ mapper.repairRejectedPoints(); });
@@ -172,6 +173,7 @@ void cartesianMeshGenerator::mapMeshToSurface()
         }
     }
     coordinateStep("PROJECT_FEATURES",[&]{ mapper.mapCornersAndEdges(); });
+    tracePatchArea("features");
 
     mapper.setTripleJunctionCornerFix(false);
 
@@ -186,6 +188,7 @@ void cartesianMeshGenerator::mapMeshToSurface()
     meshSurfaceOptimizer optimizer(mse, *octreePtr_);
     optimizer.enableTransactionalFeatureOptimization();
     coordinateStep("PROJECT_UNTANGLE",[&]{ optimizer.untangleSurface(); });
+    tracePatchArea("untangled");
 
 }
 
@@ -197,9 +200,21 @@ void cartesianMeshGenerator::extractPatches()
 
     Info << "Extracting edges" << endl;
     extractor.extractEdges();
+    extractor.improveNamedWallCoverage();
 
     extractor.updateMeshPatches();
 }
+
+void cartesianMeshGenerator::findLayerBorders()
+{
+    boundaryLayers blDetect(mesh_, meshDict_);
+    blDetect.detectBLNoBlTransitionEdges();
+    blNoBlEdgePoints_ = blDetect.blNoBlEdgePoints();
+    blNoBlPointPatch_ = blDetect.blNoBlPointPatch();
+    blNeutralEdgePoints_ = blDetect.blNeutralEdgePoints();
+    blNeutralPointPatch_ = blDetect.blNeutralPointPatch();
+}
+
 
 void cartesianMeshGenerator::mapEdgesAndCorners()
 {
@@ -220,14 +235,7 @@ void cartesianMeshGenerator::mapEdgesAndCorners()
     );
 
     // Stage 2: re-detect constraints on the POST-topology mesh.
-    boundaryLayers blDetect(mesh_, meshDict_);
-    blDetect.detectBLNoBlTransitionEdges();
-
-    blNoBlEdgePoints_ = blDetect.blNoBlEdgePoints();
-    blNoBlPointPatch_ = blDetect.blNoBlPointPatch();
-
-    blNeutralEdgePoints_ = blDetect.blNeutralEdgePoints();
-    blNeutralPointPatch_ = blDetect.blNeutralPointPatch();
+    findLayerBorders();
 
     Info << "mapEdgesAndCorners: refreshed post-topology constraints:"
          << " BL/no-BL=" << blNoBlEdgePoints_.size()
@@ -432,7 +440,8 @@ void cartesianMeshGenerator::snapSurfaceBeforeBLRefinement()
 
 void cartesianMeshGenerator::projectSurfaceAfterBackScaling()
 {
-    if( !meshDict_.found("anisotropicSources") )
+    // (a cut mesh went back right after the cut, with its walls on the surface)
+    if( !meshDict_.found("anisotropicSources") || cutCellMesher::enabled(meshDict_) )
         return;
 
     deleteDemandDrivenData(octreePtr_);
@@ -471,12 +480,7 @@ void cartesianMeshGenerator::edgeExtractionStep()
             // from generic nearest-surface projection.
             // Uses meshDict nLayersForPatch only -- no mesh modification.
             {
-                boundaryLayers blDetect(mesh_, meshDict_);
-                blDetect.detectBLNoBlTransitionEdges();
-                blNoBlEdgePoints_ = blDetect.blNoBlEdgePoints();
-                blNoBlPointPatch_ = blDetect.blNoBlPointPatch();
-                blNeutralEdgePoints_ = blDetect.blNeutralEdgePoints();
-                blNeutralPointPatch_ = blDetect.blNeutralPointPatch();
+                findLayerBorders();
                 Info << "Edge extraction: BL/no-BL interface points protected: "
                      << blNoBlEdgePoints_.size() << endl;
                 Info << "Edge extraction: BL/neutral interface points detected: "
@@ -484,9 +488,11 @@ void cartesianMeshGenerator::edgeExtractionStep()
             }
 
             mapEdgesAndCorners();
+            tracePatchArea("edges and corners");
 
 
             optimiseMeshSurface();
+            tracePatchArea("smoothing of the surface");
 
 
             // Step 1: snap corner points first (damped relaxation)
@@ -518,6 +524,7 @@ void cartesianMeshGenerator::edgeExtractionStep()
                 {
                 mapper.mapCorners(cornerPts);
                 }
+                tracePatchArea("corners");
 
 
             }
@@ -555,6 +562,9 @@ void cartesianMeshGenerator::edgeExtractionStep()
 
 
             }
+            tracePatchArea("points on edges");
+            // (with a point less the others have new numbers. A random shape crashed in the step after this one)
+            if( spreadCrowdedPoints() ) findLayerBorders();
 }
 
 

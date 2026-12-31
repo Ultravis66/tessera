@@ -1,0 +1,4 @@
+case,openfoam,path,method,threads,thicknessRatio,suspects,initial_alternatives,previous_failures,current_failures,previous_verdict,current_verdict,wall_damage,same_mesh
+bar_leaning_through_curved_boundary,14,cut,offsetLayers,4,1.1,22,0,0,0,PASS,PASS,0,True
+blade_leaning_sharp_corner,14,cut,offsetLayers,4,1.1,333,10,26,26,REVIEW(face-tets),REVIEW(face-tets),0,False
+cube_rotated_offset_layers,14,cut,offsetLayers,4,1.1,403,0,0,0,PASS,PASS,0,True

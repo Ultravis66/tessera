@@ -1,0 +1,4 @@
+solidMatrix.C
+porousConductionModels.C
+
+LIB = $(FOAM_USER_LIBBIN)/libporousConduction

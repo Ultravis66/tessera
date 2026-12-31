@@ -1,0 +1,7 @@
+FoamFile{version 2.0;format ascii;class dictionary;object meshDict;}
+surfaceFile "constant/geom.stl";
+maxCellSize 0.32;
+localRefinement{ blade { cellSize 0.04; } }
+boundaryLayers{ boundaryLayerArchitecture constraintPlanner; patchBoundaryLayers{ blade { nLayers 14; thicknessRatio 1.24; maxFirstLayerThickness 0.0012; } } }
+renameBoundary{ defaultType wall; newPatchNames{ outer{ newName outer; type patch; } } }
+cutCell{ enabled no; }

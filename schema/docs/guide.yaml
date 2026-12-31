@@ -63,7 +63,7 @@
 
 # ---- Boundary layers ---------------------------------------------------------------------------
 "/boundaryLayers boundaryLayerArchitecture":
-  use: Choose Legacy enhanced for internal flow and Constraint planner for coupled walls such as blades meeting a hub. Both accept an optional physical total thickness in 3D on snapped or cut meshes. Offset layers builds inward from an offset cut surface using the requested first height, growth and count.
+  use: Choose Legacy enhanced for internal flow and Constraint planner for coupled walls such as blades meeting a hub. Both accept an optional physical total thickness in 3D on snapped or cut meshes. Offset layers takes the first height, growth and count you ask for. It goes with Cut cell and builds inward from an offset cut surface.
   pros: Legacy enhanced and Constraint planner can resize a wall sheet to approach the specified thickness. Offset layers offers direct control over the nominal first height.
   cons: Clearance, sharp edges and quality repair can reduce layer coverage and height. Offset layers can thin thick stacks at sharp edges.
   typical: Legacy enhanced; Offset layers for external aerodynamics.
@@ -164,17 +164,18 @@
   use: Fine controls of optimiseLayer. Only read when optimiseLayer is on. Some showed no effect on the test geometries.
   typical: Defaults.
 "/boundaryLayers cfmitchV52aFrontCensus":
-  use: Leave off. A diagnostic - it counts, while the layers are split, the layer columns that cannot reach full depth.
-  cons: It took about 30 percent of each pass on coarse Rotor 37.
+  use: For a read-only census, disable row repair and front caps. The GUI keeps the row setting
+    independent when editing the census.
+  cons: Inspection adds time to each split.
   typical: Off.
 # ---- Cut cells -------------------------------------------------------------------------------
 "/ cutCell":
-  use: The settings of the cut-cell wall treatment. They also apply to Offset layers, which are built on it, even when Enabled is off.
+  use: The settings of the cut-cell wall treatment. They also apply to Offset layers, unless Enabled is written as no.
 "/cutCell enabled":
   use: When the snapped mesher cannot follow the geometry (cells turned inside out at thin or sharp features), or for compressible flow without boundary layers. With it on, cubes are sliced by the surface instead of being pulled onto it.
   pros: It always gives a mesh, sharp edges and thin parts included; the wall faces lie exactly on the geometry; eight default layers mesh around a sharp trailing edge where the snapped mesher fails.
   cons: 1.7 to 2.3 times the cells of the snapped mesh on the test shapes; irregular cells at the wall; default layers come out thinner (a quarter to a half of the wall cell).
-  typical: Off for snapping, on for geometry with sharp or thin features. Offset layers always uses cut cells.
+  typical: Off for snapping, on for geometry with sharp or thin features. With Offset layers it is on unless it is written as no.
 "/ rootBoxShift":
   use: Leave at its default. With cut cells or Offset layers it moves the grid a third of a cell so that no grid plane lies exactly in a flat boundary of the domain. Set 0 only if the mesh must be exactly symmetric about the centre of the geometry.
   pros: Flat inlets, outlets and symmetry planes come out flat (side-plane faces out of plane on the airfoil test - about 950 without, 0 to 2 with) and the worst skewness drops.
@@ -211,14 +212,14 @@
   cons: Off - a second flow region that is meant to be there is removed (the log says so, with a warning above 5 percent of the mesh).
   typical: no.
 "/cutCell cutThinParts":
-  use: Geometry with plates, fins or trailing edges thinner than the cells, meshed with cut cells and no boundary layers. Use together with recoverSharpEdges.
+  use: Geometry with plates, fins or trailing edges thinner than the cells, meshed with cut cells. Use together with recoverSharpEdges. The mesher switches it on itself when most of a part or a piece of it is missing from the mesh.
   pros: Thin parts stay in the mesh without refining down to their thickness; no extra cells, no measurable extra time.
-  cons: No effect with offset layers. Alone it leaves the rim of a thin part stepped.
+  cons: Alone it leaves the rim of a thin part stepped. The rim can end up to half a cell short.
   typical: yes together with recoverSharpEdges yes; default off.
 "/cutCell recoverSharpEdges":
   use: Bodies with sharp edges inside one patch (a box, a bracket, a blade exported as one surface), meshed with ordinary cut cells.
   pros: Edges and corners come out exact instead of chamfered one cell wide; Rotor 37 without layers passes at the first attempt.
-  cons: No effect with offset layers. Cells at an edge are split in two, most of them to a new point on a grid edge; more faces above 70 degrees non-orthogonality (airfoil 63 -> 428). On an airfoil the flow came out closer to the reference (Cl -4.2 -> -1.7 percent).
+  cons: With offset layers it acts on the walls that have none; the layers have their own treatment of edges. Cells at an edge are split in two, most of them to a new point on a grid edge; more faces above 70 degrees non-orthogonality (airfoil 63 -> 428). On an airfoil the flow came out closer to the reference (Cl -4.2 -> -1.7 percent).
   typical: On by default for ordinary cut cells. Set false to use straight cuts.
 "/cutCell minCellVolumeFraction":
   use: Compressible flow on cut cells without boundary layers. Cut cells smaller than this fraction of the grid cell they came from are merged with a neighbour, because a density-based solver takes its time step from the smallest cell.
@@ -273,8 +274,8 @@
   use: Leave on. It lets the repair merge three or more cells where merging two does not pass.
   typical: On.
 "/cutCell optimiseVolume":
-  use: Leave at the default. It smooths the interior of a cut mesh at the end with the wall points held. Boundary layers need it; without layers it is slow and changed nothing on Rotor 37.
-  typical: On with boundary layers, off without (the default does this).
+  use: The default is on when any cut-sheet patch requests layers and off without layered patches.
+  typical: Automatic. Offset layers use a different recovery path.
 "/cutCell slideLayersAtEndPlanes":
   use: Leave on. With cut cells and layers, a layer point that would cross a flat end plane (inlet, outlet, periodic) is slid into the plane instead of the layer step being collapsed there.
   typical: On.
@@ -298,9 +299,14 @@
   pros: More passes can remove the last bad faces.
   cons: Each pass costs a full mesh generation and adds cells.
   typical: 4.
+"/meshQuality faceTetPasses":
+  use: Extra passes for the last faces that fail the tetrahedron decomposition. Set it for a case with particles.
+  pros: Clears most of the few faces that the repairs in place leave.
+  cons: Each pass is a full mesh again, and the finer cells there make the layers beside them thinner.
+  typical: 0; 2 to 4 for particle tracking.
 "/meshQuality minRefinementCellSize":
   use: A floor on the cell size the loop may refine to, so it cannot run away at one bad spot.
-  typical: Default (maxCellSize / 256).
+  typical: Default (maxCellSize / 256, or a quarter of the smallest cellSize asked for if that is less; up to two levels finer only where a cut mesh still fails).
 "/meshQuality validityGate":
   use: Leave on. If the kept mesh still fails regular checkMesh it is repaired locally.
   typical: On.
@@ -316,7 +322,7 @@
 
 # ---- Patches ----------------------------------------------------------------------------------
 "/ renameBoundary":
-  use: To give the patches of the final mesh their names and OpenFOAM types. Needed with an .stl surface, which carries no types - without it every patch is "empty" and checkMesh fails.
+  use: To give the patches of the final mesh their names and OpenFOAM types. Needed with an .stl surface, which carries no types - without it every patch, a body as well, gets the type patch.
   typical: One entry per patch with its type (wall, patch, symmetry).
 "/renameBoundary newPatchNames":
   use: The list of patches to rename or retype.
@@ -327,7 +333,7 @@
 "/renameBoundary defaultName":
   use: A name for every patch not listed. Rarely needed.
 "/renameBoundary defaultType":
-  use: A type for every patch not listed, for example patch.
+  use: A type for every patch not listed, for example wall. Works with or without defaultName; without it the patches keep their names, and a type written in the surface file stays.
 
 # ---- Geometry ---------------------------------------------------------------------------------
 "/ surfaceFile":
@@ -548,7 +554,7 @@
   cons: Part of the Rotor37 switch set; do not change it alone on that case.
   typical: 0.5 in the Rotor37 set.
 "/boundaryLayers cfmitchV10KCrossPatchLayerSync":
-  use: Keeps the number of layers consistent where two layered patches meet, so no column changes count across the junction.
+  use: Requires Constraint planner. During ordinary sheet refinement this can reduce layer counts along eligible patch seams.
   cons: Part of the Rotor37 switch set; do not change it alone on that case.
   typical: On in the Rotor37 set.
 "/boundaryLayers cfmitchV11BProbeNormalRejected":
@@ -559,11 +565,13 @@
   pros: Fewer split faces on the periodic patches.
   cons: Part of the Rotor37 switch set; do not change it alone on that case.
 "/boundaryLayers cfmitchV52bApplyFrontCaps":
-  use: Limits the depth of layer columns that the front census finds unsafe. Switching it on also switches the census on.
-  cons: Off in the Rotor37 set (the census runs there, the caps do not). Untested elsewhere.
+  use: Also enables front inspection. The cap takes effect when the refiner replans the sheet.
+    Review the measured layer coverage.
+  cons: A cap can reduce wall resolution. Older dictionaries with this option enabled also run
+    row repair unless repairLayerRows is false.
   typical: Off.
 "/boundaryLayers cfmitchV57QuadFanEscape":
-  use: A repair for invalid layer faces - each is replaced by four triangles around its centre.
+  use: For eligible internal quads in regular layer columns. Applies to at most 2,048 faces per split in a single process, including threaded runs.
   cons: Adds triangular faces in the layers. Not part of the Rotor37 set; untested on the validation cases.
   typical: Off.
 "/boundaryLayers cfmitchV8NeutralSeamBackoff":
@@ -609,8 +617,8 @@
   use: In a gap, the most layers kept on that first ring.
   typical: 0 in the Rotor37 set.
 "/boundaryLayers heightFirstQualityRepair":
-  use: Where layer cells fail the quality check - try reducing layer heights around the failing points before anything more drastic.
-  cons: Not in the Rotor37 set; untested on the validation cases.
+  use: Requires preRefBLAutoRepair. In Setup choose Height first to enable both settings.
+  cons: Can reduce local layer thickness. Verify wall coverage and first-cell height.
 "/boundaryLayers heightFirstSeedScale":
   use: With heightFirstQualityRepair - the height scale at the failing points themselves.
 "/boundaryLayers heightFirstRing1Scale":
@@ -635,9 +643,10 @@
   use: The fraction of the remaining distance to the surface moved per pass.
   typical: 0.005 in the Rotor37 set.
 "/boundaryLayers preRefBLAutoRepair":
-  use: Repairs the single thick layer before it is split into the final layers, keeping a snapshot to fall back on.
-  pros: Faults are fixed while there is one cell per column, not fifteen.
-  cons: Part of the Rotor37 switch set; do not change it alone on that case.
+  use: Select the recovery strategy in Setup. The second attempt can use height-first repair
+    or the standard recovery plan.
+  pros: The mesher can recover the original sheet before changing the layer plan.
+  cons: Changes when cell quality is checked. The first split skips the early child checks. Keep the Rotor37 switch set together when reproducing its mesh.
   typical: On in the Rotor37 set.
 "/boundaryLayers tripleJunctionFaceRingExclusion":
   use: Where a blade meets hub or shroud at a periodic or layer-free patch - leaves layers off the ring of faces around that three-way junction.
@@ -664,7 +673,7 @@
 
 # ---- offset layers: gaps and columns --------------------------------------------------------------
 "/boundaryLayers maxGapFraction":
-  use: Offset layers on walls with a narrow gap between them - a blade tip under a casing, a seal, a thin slot. Leave it at the default; lower it to leave more room for cells in the middle of the gap.
+  use: Layers on walls with a narrow gap between them - a blade tip under a casing, a seal, a thin slot. It acts with Offset layers, and with Legacy enhanced or Constraint planner on walls with a total layer thickness. Leave it at the default; lower it to leave more room for cells in the middle of the gap.
   pros: The gap stays open. Without it a layer stack thicker than the gap closes it without a word (Rotor37 lost its whole tip clearance).
   cons: Inside the gap the layers are thinner than asked, so the first cell is too. Two parts of the same patch facing each other are not detected.
   typical: 0.33 (each wall's layers take a third); 0.25 when both walls are layered and the gap has few cells; 0 to switch off.
@@ -718,6 +727,16 @@
   pros: No layer cells a thousandth of their neighbours.
   cons: The merged columns are polyhedral.
   typical: 0.1; 0 to switch off.
+"/boundaryLayers retreatOneCellBelow":
+  use: Offset layers - leave at 0 unless a flow solver diverges in layer cells that the retreat squeezed (the mesher's log counts them and names this setting); then 1.5.
+  pros: No layer cells a tenth or a fiftieth as thick as asked beside full-size cells; the wall there keeps one cell about as high as the first layer asked for.
+  cons: No layer stack on those columns - in a narrow gap that can be a few per cent of a wall (4 % of the blade tip on Rotor 37).
+  typical: 0; 1.5 where squeezed layers stop a solver.
+"/boundaryLayers gradualRetraction":
+  use: Offset layers with a thin first layer (wall-resolved, y+ about 1) on a body with thin edges, tips or junctions - set 3 when the mesher's log counts many columns made as one cell without layers, or a flow solver diverges next to them.
+  pros: No cell without layers hundreds of times as high as the layer cells beside it away from sharp edges; far fewer faces above 70 degrees (propeller 14 448 to 373, Rotor 37 2204 to 1651); fewer quality passes, so the mesh is often made faster.
+  cons: The first cell is thicker than asked round the columns that fail (13 % of a propeller's wall with 3, 3 % with 8) - with wall functions or an all-y+ wall treatment that is harmless, for a strict y+ 1 everywhere use a larger value.
+  typical: 0 (off); 3, or 8 to keep more of the wall at the first layer asked for.
 "/boundaryLayers retreatClear":
   use: Offset layers - leave on. Set no only to get the meshes of the earlier retreat back.
   pros: No wall face stands off the surface through the layers by more than a fiftieth of their thickness where they failed, however they failed.

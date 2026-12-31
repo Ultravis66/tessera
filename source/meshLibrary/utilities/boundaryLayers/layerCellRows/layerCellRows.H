@@ -107,9 +107,17 @@ class layerCellRows
         //- (0 to 1, by the point's label; 1 where the point is not listed)
         const Map<scalar>* layerScale_;
 
+        //- the wall points taken down only for a sharp edge between two
+        //- walls with layers
+        const labelHashSet* scaledForEdge_;
+
         //- per patch: the number of layers the sheet can carry (the number
         //- asked for, or fewer); set by apply()
         labelList patchLayerLimit_;
+
+        //- by the number of a boundary face: the layers that fit there in a
+        //- gap between two walls, where fewer do than are asked for
+        Map<label> faceLayerLimit_;
 
     // Private member functions
 
@@ -144,10 +152,12 @@ public:
         //- boundaryLayers/layerCellRows, 1 if it is not given
         static label rowsAsked(const dictionary& meshDict);
 
-        //- the layer generator's scale at the wall points
-        void setLayerScale(const Map<scalar>& scale)
+        //- the layer generator's scale at the wall points, and those where
+        //- it is only for a sharp edge between two walls with layers
+        void setLayerScale(const Map<scalar>& scale, const labelHashSet& forEdge)
         {
             layerScale_ = &scale;
+            scaledForEdge_ = &forEdge;
         }
 
         //- per patch, the number of layers the sheet can carry (empty before
@@ -155,6 +165,13 @@ public:
         const labelList& patchLayerLimit() const
         {
             return patchLayerLimit_;
+        }
+
+        //- the layers of single wall faces (by their number on the
+        //- boundary) that stand in a gap too narrow for those asked for
+        const Map<label>& faceLayerLimit() const
+        {
+            return faceLayerLimit_;
         }
 
         //- Mend the sheet where it has left a cell turned inside out, then

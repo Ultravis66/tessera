@@ -137,6 +137,16 @@ void set(const std::string& key, const std::string& value)
     facts[key] = quote(value);
 }
 
+void setJson(const std::string& key, const std::string& value)
+{
+    facts[key] = value;
+}
+
+std::string quoted(const std::string& text)
+{
+    return quote(text);
+}
+
 void set(const std::string& key, const double value)
 {
     facts[key] = number(value);
@@ -189,6 +199,159 @@ void write(const std::string& casePath)
             os << ",\n     \"quality\": {\"layers\": " << (r.layers ? "true" : "false")
                << ", \"validityErrors\": " << r.validityErrors
                << ", \"faceTets\": " << r.faceTets
+               << ", \"reconstruction\": {\"before\": " << r.topologyInitial
+               << ", \"tested\": " << r.topologyTested
+               << ", \"dividedFaces\": " << r.dividedFaces
+               << ", \"cellJoins\": " << r.cellJoins
+               << ", \"connectedGroups\": " << r.connectedGroups
+               << ", \"collapsedEdges\": " << r.collapsedEdges
+               << ", \"separatedEdges\": " << r.separatedEdges
+               << ", \"neighbourStarts\": " << r.neighbourStarts
+               << ", \"columnRepairs\": " << r.columnRepairs
+               << ", \"columnCells\": " << r.columnCells
+               << ", \"collapsedColumns\": " << r.collapsedColumns
+               << ", \"restoredColumns\": " << r.restoredColumns
+               << ", \"restoredLayers\": " << r.restoredLayers
+               << ", \"restoredFaces\": " << r.restoredFaces
+               << ", \"pairedJoins\": " << r.pairedJoins
+               << ", \"retiledFaces\": " << r.retiledFaces
+               << ", \"optimizedFaces\": " << r.optimizedFaces
+               << ", \"irregularStarts\": " << r.irregularStarts
+               << ", \"irregularFits\": " << r.irregularFits
+               << ", \"adjustedWallPoints\": " << r.adjustedWallPoints
+               << ", \"irregularPanels\": " << r.irregularPanels
+               << ", \"irregularRegions\": " << r.irregularRegions
+               << ", \"irregularWalls\": " << r.irregularWalls
+               << ", \"irregularJoins\": " << r.irregularJoins
+               << ", \"balancedPanels\": " << r.balancedPanels
+               << ", \"thickenedFaces\": " << r.thickenedFaces
+               << ", \"slideFits\": " << r.slideFits
+               << ", \"panelFlips\": " << r.panelFlips
+               << ", \"cavityGroups\": " << r.cavityGroups
+               << ", \"cavityTrials\": " << r.cavityTrials
+               << ", \"weldedEdges\": " << r.weldedEdges
+               << ", \"flatTriangles\": " << r.flatTriangles
+               << ", \"junctionSites\": " << r.junctionSites
+               << ", \"planePoints\": " << r.planePoints
+               << ", \"straightPoints\": " << r.straightPoints
+               << ", \"straightRepairs\": " << r.straightRepairs
+               << ", \"adaptiveColumns\": " << r.adaptiveColumns
+               << ", \"refills\": " << r.refills
+               << ", \"refillCells\": " << r.refillCells
+               << ", \"refillFaces\": " << r.refillFaces
+               << ", \"refillTrials\": " << r.refillTrials
+               << ", \"clearanceSites\": " << r.clearanceSites
+               << ", \"clearanceTargets\": " << r.clearanceTargets
+               << ", \"wallTargetsMissed\": " << r.wallTargetsMissed
+               << ", \"coupledFits\": " << r.coupledFits
+               << ", \"coupledPoints\": " << r.coupledPoints
+               << ", \"wallSplits\": " << r.wallSplits
+               << ", \"jointTrials\": " << r.jointTrials
+               << ", \"regionalTrials\": " << r.regionalTrials
+               << ", \"surfaceSites\": " << r.surfaceSites
+               << ", \"surfaceTrials\": " << r.surfaceTrials
+               << ", \"surfaceRepairs\": " << r.surfaceRepairs
+               << ", \"rowTrials\": " << r.rowTrials
+               << ", \"regrownRows\": " << r.regrownRows
+               << ", \"rowPoints\": " << r.rowPoints
+               << ", \"regionalRepairs\": " << r.regionalRepairs
+               << ", \"regionalBands\": " << r.regionalBands
+               << ", \"regionalFaces\": " << r.regionalFaces
+               << ", \"hybridTrials\": " << r.hybridTrials
+               << ", \"sourceSites\": " << r.sourceSites
+               << ", \"sourceNoCut\": " << r.sourceNoCut
+               << ", \"sourceLayouts\": " << r.sourceLayouts
+               << ", \"sourceShape\": " << r.sourceShape
+               << ", \"sourceDistance\": " << r.sourceDistance
+               << ", \"sourceClearance\": " << r.sourceClearance
+               << ", \"sourceFits\": " << r.sourceFits
+               << ", \"sourceCreases\": " << r.sourceCreases
+               << ", \"sourceHubs\": " << r.sourceHubs
+               << ", \"foldedCandidates\": " << r.foldedCandidates
+               << ", \"foldedCaps\": " << r.foldedCaps
+               << ", \"sharedStrips\": " << r.sharedStrips
+               << ", \"sharedCandidates\": " << r.sharedCandidates
+               << ", \"sharedTrials\": " << r.sharedTrials
+               << ", \"sharedFanTrials\": " << r.sharedFanTrials
+               << ", \"sharedFanRepairs\": " << r.sharedFanRepairs
+               << ", \"sharedRepairedFaces\": " << r.sharedRepairedFaces
+               << ", \"sharedWorkers\": " << r.sharedWorkers
+               << ", \"sharedRejectSurface\": " << r.sharedRejectSurface
+               << ", \"sharedRejectCells\": " << r.sharedRejectCells
+               << ", \"sharedStaggeredCandidates\": " << r.sharedStaggeredCandidates
+               << ", \"sharedStaggered\": " << r.sharedStaggered
+               << ", \"chainCandidates\": " << r.chainCandidates
+               << ", \"chainTrials\": " << r.chainTrials
+               << ", \"chainRepairs\": " << r.chainRepairs
+               << ", \"chainRepairedFaces\": " << r.chainRepairedFaces
+               << ", \"chainStaggered\": " << r.chainStaggered
+               << ", \"chainRejectSurface\": " << r.chainRejectSurface
+               << ", \"chainRejectCells\": " << r.chainRejectCells
+               << ", \"chainWorkers\": " << r.chainWorkers
+               << ", \"frontCandidates\": " << r.frontCandidates
+               << ", \"frontTrials\": " << r.frontTrials
+               << ", \"frontRepairs\": " << r.frontRepairs
+               << ", \"frontRepairedFaces\": " << r.frontRepairedFaces
+               << ", \"frontMaxColumns\": " << r.frontMaxColumns
+               << ", \"frontColumns\": " << r.frontColumns
+               << ", \"frontDoubleTrials\": " << r.frontDoubleTrials
+               << ", \"frontDoubleRepairs\": " << r.frontDoubleRepairs
+               << ", \"frontSurfaceFits\": " << r.frontSurfaceFits
+               << ", \"frontWorkers\": " << r.frontWorkers
+               << ", \"frontRejectSurface\": " << r.frontRejectSurface
+               << ", \"frontRejectCells\": " << r.frontRejectCells
+               << ", \"volumeRejectedSurface\": " << r.volumeRejectedSurface
+               << ", \"volumeRejectedShellError\": " << r.volumeRejectedShellError
+               << ", \"volumeRejectedVolumeError\": " << r.volumeRejectedVolumeError
+               << ", \"volumeRejectedInvalid\": " << r.volumeRejectedInvalid
+               << ", \"volumeRejectedFaceTet\": " << r.volumeRejectedFaceTet
+               << ", \"volumeRejectedWeight\": " << r.volumeRejectedWeight
+               << ", \"volumeRejectedAngle\": " << r.volumeRejectedAngle
+               << ", \"volumeRejectedSkew\": " << r.volumeRejectedSkew
+               << ", \"volumeRejectedDepth\": " << r.volumeRejectedDepth
+               << ", \"volumeSites\": " << r.volumeSites
+               << ", \"volumeTrials\": " << r.volumeTrials
+               << ", \"volumeRepairs\": " << r.volumeRepairs
+               << ", \"volumeCells\": " << r.volumeCells
+               << ", \"volumeFaces\": " << r.volumeFaces
+               << ", \"volumeCrossings\": " << r.volumeCrossings
+               << ", \"unequalBands\": " << r.unequalBands
+               << ", \"coreSites\": " << r.coreSites
+               << ", \"coreTrials\": " << r.coreTrials
+               << ", \"coreRepairs\": " << r.coreRepairs
+               << ", \"coreCells\": " << r.coreCells
+               << ", \"coreFaces\": " << r.coreFaces
+               << ", \"hybridRepairs\": " << r.hybridRepairs
+               << ", \"hybridPyramids\": " << r.hybridPyramids
+               << ", \"hybridTets\": " << r.hybridTets
+               << ", \"hybridFaces\": " << r.hybridFaces
+               << ", \"jointRepairs\": " << r.jointRepairs
+               << ", \"jointWalls\": " << r.jointWalls
+               << ", \"jointInterfaces\": " << r.jointInterfaces
+               << ", \"jointPoints\": " << r.jointPoints
+               << ", \"jointMovedRepairs\": " << r.jointMovedRepairs
+               << ", \"jointMovedWalls\": " << r.jointMovedWalls
+               << ", \"deepWallOffsets\": " << r.deepWallOffsets
+               << ", \"multiTrials\": " << r.multiTrials
+               << ", \"multiRefills\": " << r.multiRefills
+               << ", \"multiParents\": " << r.multiParents
+               << ", \"multiCells\": " << r.multiCells
+               << ", \"multiFaces\": " << r.multiFaces
+               << ", \"maxSpacingRatio\": " << number(r.maxSpacingRatio)
+               << ", \"irregularSeconds\": " << number(r.irregularSeconds)
+               << ", \"restoreSeconds\": " << number(r.restoreSeconds)
+               << ", \"neighbourSeconds\": " << number(r.neighbourSeconds)
+               << ", \"stackStarts\": " << r.stackStarts
+               << ", \"stackTrials\": " << r.stackTrials
+               << ", \"stacks\": " << r.stacks
+               << ", \"stackCells\": " << r.stackCells
+               << ", \"sectors\": " << r.sectors
+               << ", \"panelStacks\": " << r.panelStacks
+               << ", \"stackFaces\": " << r.stackFaces
+               << ", \"stackSeconds\": " << number(r.stackSeconds)
+               << ", \"seconds\": " << number(r.tTopology) << "}"
+               << ", \"lowWeightFaces\": " << r.lowWeightFaces
+               << ", \"minWeight\": " << number(r.minWeight)
                << ", \"aboveTarget\": " << r.aboveTarget
                << ", \"maxSkew\": " << number(r.maxSkew)
                << ", \"worstAt\": [" << number(r.worstAt.x()) << ", "

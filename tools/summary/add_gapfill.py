@@ -35,6 +35,9 @@ def main():
         if not isinstance(entry, dict):
             continue
         patches = entry.get('patches') or []
+        if len(patches) != 2 or patches[0] == patches[1]:
+            results[name] = {'error': 'The written check needs two distinct patch names.'}
+            continue
         cells = int(entry.get('cellsAcrossGap', 6))
         out = case / ('gapcells_%s.json' % name)
         cmd = [exe, '-case', str(case), '-gapCells', str(out),
@@ -48,9 +51,10 @@ def main():
         reached = res.get('reached', 0)
         res['onTarget'] = int(hist.get(str(cells), 0))
         res['onTargetFraction'] = res['onTarget'] / reached if reached else 0.0
+        res['belowTarget'] = sum(n for k, n in hist.items() if int(k) < cells)
         results[name] = res
-        print('gapFill %s: %d/%d faces with %d cells across; histogram %s'
-              % (name, res['onTarget'], reached, cells, hist))
+        print('gapFill %s reached %d/%d faces, %d below target, %d exactly at %d cells, histogram %s'
+              % (name, reached, res['faces'], res['belowTarget'], res['onTarget'], cells, hist))
     path = case / 'run_summary.json'
     summary = json.loads(path.read_text()) if path.exists() else {}
     summary['gapFill'] = results

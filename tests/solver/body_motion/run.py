@@ -200,7 +200,7 @@ def main():
     check(kinds_ == ['axis', 'point'], 'one axis only (a pendulum, a flap): a point and an axis %s' % kinds_)
     _, _, errs_ = constraints([1, 1, 1, 1, 1, 0])
     check(any('two axes' in e for e in errs_), 'turning about two axes but not the third is refused with the reason')
-    for bad, word in ((('physics.bodyPatches', []), 'walls of the body'), (('physics.bodyMass', 0.0), 'mass'), (('physics.bodyOuter', 0.05), 'distance'),
+    for bad, word in ((('physics.bodyPatches', []), 'walls of the flow-driven body'), (('physics.bodyMass', 0.0), 'mass'), (('physics.bodyOuter', 0.05), 'distance'),
                       (('physics.bodyInertiaProducts', [0.9, 0.0, 0.0]), 'inertia matrix'), (('physics.time', 'steady'), 'transient')):
         e = [q_['message'] for q_ in S.problems(case, S.set_value(case, m, *bad)) if q_['level'] == 'error']
         check(any(word in x for x in e), 'refused: %s = %s (%s)' % (bad[0], bad[1], (e or ['no error'])[0][:70]))
@@ -226,7 +226,7 @@ def main():
     labels_b = {x.get('path'): x.get('label') for x in sect_b}
     check('physics.bodyAxes' in names_g and 'physics.bodyAxesX' not in names_g and all(k in names_b for k in ('physics.bodyAxesOrigin', 'physics.bodyAxesX', 'physics.bodyAxesY')),
           'the form asks for the axes (global or body-fixed); the body\'s coordinate system shows only when chosen')
-    check('body\'s x' in labels_b['physics.bodyFreeX'] and 'body\'s system' in labels_b['physics.bodyCentre'] and 'model' in labels_b['physics.bodyGravity'],
+    check('body-fixed' in labels_b['physics.bodyFreeX'] and 'body-fixed' in labels_b['physics.bodyCentre'] and 'model' in labels_b['physics.bodyGravity'],
           'and the labels then say which axes each value is in ("%s", "%s")' % (labels_b['physics.bodyFreeX'], labels_b['physics.bodyGravity']))
     dg, db = S.generate(case, mg)['constant/dynamicMeshDict'], S.generate(case, mb)['constant/dynamicMeshDict']
     check(np.allclose(numbers(entry(dg, 'centreOfMass')), [0.1, 0, 0]) and np.allclose(numbers(entry(dg, 'direction')), [0, 1, 0]) and np.allclose(numbers(entry(dg, 'axis')), [1, 0, 0]),
@@ -253,9 +253,9 @@ def main():
           'the starting velocity and rate of turning are along the body\'s axes (velocity %s)' % entry(db, 'velocity'))
     mw = S.set_value(case, S.set_value(case, mb, 'physics.bodyVelocity', [1.0, 1.0, 0.0]), 'physics.bodyAngularVelocity', [2.0, 0.0, 1.0])
     dw = S.generate(case, mw)['constant/dynamicMeshDict']
-    warned = [q_['message'] for q_ in S.problems(case, mw) if q_['level'] == 'warning' and 'left out' in q_['message']]
+    warned = [q_['message'] for q_ in S.problems(case, mw) if q_['level'] == 'warning' and 'is ignored' in q_['message']]
     check(len(warned) == 2 and np.allclose(numbers(entry(dw, 'velocity')), B @ [0, 1.0, 0]) and np.allclose(Q @ np.array(numbers(entry(dw, 'angularMomentum'))), B @ [2.0, 0, 0])
-          and not any('left out' in q_['message'] for q_ in S.problems(case, mb)),
+          and not any('is ignored' in q_['message'] for q_ in S.problems(case, mb)),
           'a start along a held direction or about a held axis is left out of the files, with a warning each')
     # one free axis that is not a principal axis of the body
     mh = m
@@ -301,7 +301,7 @@ def main():
     def band_of(mm):
         ctx_ = S.Ctx(case, mm)
         d_ = S.generate(case, mm)['constant/dynamicMeshDict']
-        info_ = [x['value'] for x in next(s_ for s_ in S.form(case, mm)['sections'] if s_['id'] == 'rotation')['fields'] if x.get('label') == 'Band drawn in']
+        info_ = [x['value'] for x in next(s_ for s_ in S.form(case, mm)['sections'] if s_['id'] == 'rotation')['fields'] if x.get('label') == 'Reduced deforming region']
         warn_ = [q['message'] for q in S.problems(case, mm) if q['where'] == 'physics.bodyOuter']
         lim_ = S.body_remesh_limits(ctx_.ph, S.body_band(ctx_))
         angles_.append(lim_[0])
@@ -314,7 +314,7 @@ def main():
           % (g and g['patch'], g and g['gap'], d0, t0))
     m5 = S.set_value(case, m, 'physics.bodyOuter', 0.5)
     b5, t5, d5, i5, w5 = band_of(m5)
-    check(b5['drawn'] and d5 == (0.1, 0.36) and abs(t5 - 0.13) < 1e-12 and len(i5) == 1 and 'drawn in to 0.36 m: boundary sides is 0.4 m from the body' in i5[0] and not w5,
+    check(b5['drawn'] and d5 == (0.1, 0.36) and abs(t5 - 0.13) < 1e-12 and len(i5) == 1 and 'reduced to 0.36 m: boundary sides is 0.4 m from the body' in i5[0] and not w5,
           'a band out to 0.5 m is drawn in to 0.9 of that gap (%s), the travel limit to half the band left (%.3g m); the form says "%s"' % (d5, t5, i5[0] if i5 else ''))
     check(abs(angles_[0] - 25.0) < 1e-12 and abs(angles_[1] - 25.0 * 0.26 / 0.4) < 1e-9,
           'the angle limit follows the band: %g degrees with the band clear, %.4g (25 x 0.26 / 0.4) drawn in: near a wall the mesh is made anew more often'
@@ -325,7 +325,7 @@ def main():
     check(abs(t5a - 0.05) < 1e-12 and abs(t5b - 0.13) < 1e-12 and abs(t0b - 0.5) < 1e-12,
           'a travel limit given: the smaller of it and half the band drawn in (0.05 -> %.3g, 0.5 -> %.3g m); with the band clear it stands as given (0.5 -> %.3g m)' % (t5a, t5b, t0b))
     b6, t6, d6, i6, _ = band_of(S.set_value(case, m5, 'physics.bodyInner', 0.3))
-    check(d6 == (0.18, 0.36) and abs(t6 - 0.09) < 1e-12 and '(the mesh moves with the body within 0.18 m)' in (i6[0] if i6 else ''),
+    check(d6 == (0.18, 0.36) and abs(t6 - 0.09) < 1e-12 and '(inner distance: 0.18 m)' in (i6[0] if i6 else ''),
           'an inner distance that would leave too little band is drawn in as well, to half the outer one (%s, travel limit %.3g m)' % (d6, t6))
     import remesh as RM
     check(RM.same_patches([('flap', 'wall'), ('inlet', 'patch'), ('nearWall', 'wall'), ('outlet', 'patch')],

@@ -1,0 +1,651 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+
+surfaceFile     "constant/triSurface/drivaer.fms";
+
+// Suggested from the geometry's size (diagonal 129.4; at least ten cells across its narrowest extent); refine in the Settings tab.
+maxCellSize      1.024;
+
+// Boundary layers: Settings tab -> Boundary layers -> patchBoundaryLayers, per patch.
+
+// Patch types guessed from the names (patch: inlet/outlet/farfield; wall: the rest)
+renameBoundary
+{
+    newPatchNames
+    {
+        Body_A_Pillar        { newName Body_A_Pillar; type wall; }
+        Body_Door_handles    { newName Body_Door_handles; type wall; }
+        Body_Fascia_front_1  { newName Body_Fascia_front_1; type wall; }
+        Body_Fascia_front_1_lower_lip { newName Body_Fascia_front_1_lower_lip; type wall; }
+        Body_Fascia_front_2  { newName Body_Fascia_front_2; type wall; }
+        Body_Fender          { newName Body_Fender; type wall; }
+        Body_Headlamps       { newName Body_Headlamps; type wall; }
+        Body_Hood            { newName Body_Hood; type wall; }
+        Body_Rear            { newName Body_Rear; type wall; }
+        Body_Rear_Access     { newName Body_Rear_Access; type wall; }
+        Body_Rocker          { newName Body_Rocker; type wall; }
+        Body_Roof            { newName Body_Roof; type wall; }
+        Body_Side            { newName Body_Side; type wall; }
+        Body_Window_front    { newName Body_Window_front; type wall; }
+        Body_Window_front_frame { newName Body_Window_front_frame; type wall; }
+        Body_Window_Side     { newName Body_Window_Side; type wall; }
+        Body_Window_side_frame { newName Body_Window_side_frame; type wall; }
+        Brake_Disc_front     { newName Brake_Disc_front; type wall; }
+        Brake_Disc_rear      { newName Brake_Disc_rear; type wall; }
+        Closed_Grill_Lower_Insert { newName Closed_Grill_Lower_Insert; type wall; }
+        Closed_Grill_Upper_Insert { newName Closed_Grill_Upper_Insert; type wall; }
+        CTRL_SURFACE_Outlet  { newName CTRL_SURFACE_Outlet; type wall; }
+        CTRL_SURFACE_Wheelhouse_LHS { newName CTRL_SURFACE_Wheelhouse_LHS; type wall; }
+        CTRL_SURFACE_Wheelshouse_RHS { newName CTRL_SURFACE_Wheelshouse_RHS; type wall; }
+        Engine_Undershield   { newName Engine_Undershield; type wall; }
+        Exhaust_System_1     { newName Exhaust_System_1; type wall; }
+        Exhaust_System_2     { newName Exhaust_System_2; type wall; }
+        Exhaust_System_3     { newName Exhaust_System_3; type wall; }
+        Mirrors_1            { newName Mirrors_1; type wall; }
+        Mirrors_2            { newName Mirrors_2; type wall; }
+        Notchback_B_Pillar   { newName Notchback_B_Pillar; type wall; }
+        Notchback_Body_side  { newName Notchback_Body_side; type wall; }
+        Notchback_C_Pillar   { newName Notchback_C_Pillar; type wall; }
+        Notchback_Roof       { newName Notchback_Roof; type wall; }
+        Notchback_Trunk      { newName Notchback_Trunk; type wall; }
+        Notchback_Window_rear { newName Notchback_Window_rear; type wall; }
+        Notchback_Window_rear_frame { newName Notchback_Window_rear_frame; type wall; }
+        Notchback_Window_side { newName Notchback_Window_side; type wall; }
+        Notchback_Window_side_frame { newName Notchback_Window_side_frame; type wall; }
+        OCDA_Detailed_Underbody { newName OCDA_Detailed_Underbody; type wall; }
+        Powertrain           { newName Powertrain; type wall; }
+        Rims_front           { newName Rims_front; type wall; }
+        Rims_rear            { newName Rims_rear; type wall; }
+        Tire_Plinth_front    { newName Tire_Plinth_front; type wall; }
+        Tire_Plinth_rear     { newName Tire_Plinth_rear; type wall; }
+        Tires_front          { newName Tires_front; type wall; }
+        Tires_rear           { newName Tires_rear; type wall; }
+        Wheel_Support_front_1 { newName Wheel_Support_front_1; type wall; }
+        Wheel_Support_front_2 { newName Wheel_Support_front_2; type wall; }
+        Wheel_Support_rear   { newName Wheel_Support_rear; type wall; }
+        inlet                { newName inlet; type patch; }
+        outlet               { newName outlet; type patch; }
+        sides                { newName sides; type symmetryPlane; }
+        top                  { newName top; type symmetryPlane; }
+        road                 { newName road; type wall; }
+    }
+}
+objectRefinements
+{
+    place_wheel1
+    {
+        type                    sphere;
+        centre                  ( 2.7292 -0.7827 -0.0272 );
+        radius                  0.03;
+        cellSize                0.00101;
+    }
+    place_wheel2
+    {
+        type                    sphere;
+        centre                  ( 2.7292 -0.7827 0.0271 );
+        radius                  0.03;
+        cellSize                0.00101;
+    }
+    place_wheel3
+    {
+        type                    sphere;
+        centre                  ( 2.7678 -0.7707 -0.0377 );
+        radius                  0.03;
+        cellSize                0.00101;
+    }
+    place_wheel4
+    {
+        type                    sphere;
+        centre                  ( 2.8479 -0.7867 -0.0429 );
+        radius                  0.03;
+        cellSize                0.00101;
+    }
+    place_wheel5
+    {
+        type                    sphere;
+        centre                  ( 2.8479 -0.7867 0.0429 );
+        radius                  0.03;
+        cellSize                0.00101;
+    }
+    place_wheel6
+    {
+        type                    sphere;
+        centre                  ( 2.8362 -0.7867 -0.0546 );
+        radius                  0.03;
+        cellSize                0.00101;
+    }
+    place_wheel7
+    {
+        type                    sphere;
+        centre                  ( 2.8362 -0.7867 0.0545 );
+        radius                  0.03;
+        cellSize                0.00101;
+    }
+    place_rim
+    {
+        type                    sphere;
+        centre                  ( 2.9088 0.8645 0.1865 );
+        radius                  0.03;
+        cellSize                0.00101;
+    }
+    place_front
+    {
+        type                    sphere;
+        centre                  ( -0.0446 -0.777 -0.044 );
+        radius                  0.03;
+        cellSize                0.00101;
+    }
+    place_powertrain
+    {
+        type                    sphere;
+        centre                  ( 0.7173 0.1137 -0.0574 );
+        radius                  0.04;
+        cellSize                0.00201;
+    }
+    place_underneath
+    {
+        type                    sphere;
+        centre                  ( 0.6794 -0.0507 -0.128 );
+        radius                  0.03;
+        cellSize                0.00201;
+    }
+    near_wake
+    {
+        type                    box;
+        centre                  ( 3.5 0.0 0.5 );
+        lengthX                 9.0;
+        lengthY                 2.4;
+        lengthZ                 1.7;
+        cellSize                0.0321;
+    }
+}
+boundaryLayers
+{
+    boundaryLayerArchitecture offsetLayers;
+    thicknessRatio          1.3;
+    maxFirstLayerThickness  0.00035;
+    patchBoundaryLayers
+    {
+        Body_A_Pillar
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        Body_Door_handles
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        Body_Fascia_front_1
+        {
+            nLayers                 8;
+        }
+        Body_Fascia_front_1_lower_lip
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        Body_Fascia_front_2
+        {
+            nLayers                 8;
+        }
+        Body_Fender
+        {
+            nLayers                 8;
+        }
+        Body_Headlamps
+        {
+            nLayers                 8;
+        }
+        Body_Hood
+        {
+            nLayers                 8;
+        }
+        Body_Rear
+        {
+            nLayers                 8;
+        }
+        Body_Rear_Access
+        {
+            nLayers                 8;
+        }
+        Body_Rocker
+        {
+            nLayers                 8;
+        }
+        Body_Roof
+        {
+            nLayers                 8;
+        }
+        Body_Side
+        {
+            nLayers                 8;
+        }
+        Body_Window_front
+        {
+            nLayers                 8;
+        }
+        Body_Window_front_frame
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        Body_Window_Side
+        {
+            nLayers                 8;
+        }
+        Body_Window_side_frame
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        Brake_Disc_front
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+        Brake_Disc_rear
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+        Closed_Grill_Lower_Insert
+        {
+            nLayers                 8;
+        }
+        Closed_Grill_Upper_Insert
+        {
+            nLayers                 8;
+        }
+        CTRL_SURFACE_Outlet
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+        CTRL_SURFACE_Wheelhouse_LHS
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+        CTRL_SURFACE_Wheelshouse_RHS
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+        Engine_Undershield
+        {
+            nLayers                 8;
+        }
+        Exhaust_System_1
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+        Exhaust_System_2
+        {
+            nLayers                 8;
+        }
+        Exhaust_System_3
+        {
+            nLayers                 8;
+        }
+        Mirrors_1
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        Mirrors_2
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        Notchback_B_Pillar
+        {
+            nLayers                 8;
+        }
+        Notchback_Body_side
+        {
+            nLayers                 8;
+        }
+        Notchback_C_Pillar
+        {
+            nLayers                 8;
+        }
+        Notchback_Roof
+        {
+            nLayers                 8;
+        }
+        Notchback_Trunk
+        {
+            nLayers                 8;
+        }
+        Notchback_Window_rear
+        {
+            nLayers                 8;
+        }
+        Notchback_Window_rear_frame
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        Notchback_Window_side
+        {
+            nLayers                 8;
+        }
+        Notchback_Window_side_frame
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        OCDA_Detailed_Underbody
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+        Powertrain
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+        Rims_front
+        {
+            nLayers                 8;
+        }
+        Rims_rear
+        {
+            nLayers                 8;
+        }
+        Tire_Plinth_front
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        Tire_Plinth_rear
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.00017;
+        }
+        Tires_front
+        {
+            nLayers                 8;
+        }
+        Tires_rear
+        {
+            nLayers                 8;
+        }
+        Wheel_Support_front_1
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+        Wheel_Support_front_2
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+        Wheel_Support_rear
+        {
+            nLayers                 8;
+            maxFirstLayerThickness  0.0007;
+        }
+    }
+}
+localRefinement
+{
+    Body_A_Pillar
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    Body_Door_handles
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    Body_Fascia_front_1
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Fascia_front_1_lower_lip
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    Body_Fascia_front_2
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Fender
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Headlamps
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Hood
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Rear
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Rear_Access
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Rocker
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Roof
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Side
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Window_front
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Window_front_frame
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    Body_Window_Side
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Body_Window_side_frame
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    Brake_Disc_front
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+    Brake_Disc_rear
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+    Closed_Grill_Lower_Insert
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Closed_Grill_Upper_Insert
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    CTRL_SURFACE_Outlet
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+    CTRL_SURFACE_Wheelhouse_LHS
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+    CTRL_SURFACE_Wheelshouse_RHS
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+    Engine_Undershield
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Exhaust_System_1
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+    Exhaust_System_2
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Exhaust_System_3
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Mirrors_1
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    Mirrors_2
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    Notchback_B_Pillar
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Notchback_Body_side
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Notchback_C_Pillar
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Notchback_Roof
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Notchback_Trunk
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Notchback_Window_rear
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Notchback_Window_rear_frame
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    Notchback_Window_side
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Notchback_Window_side_frame
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    OCDA_Detailed_Underbody
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+    Powertrain
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+    Rims_front
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Rims_rear
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Tire_Plinth_front
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    Tire_Plinth_rear
+    {
+        cellSize                0.00401;
+        refinementThickness     0.01203;
+    }
+    Tires_front
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Tires_rear
+    {
+        cellSize                0.00801;
+        refinementThickness     0.02403;
+    }
+    Wheel_Support_front_1
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+    Wheel_Support_front_2
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+    Wheel_Support_rear
+    {
+        cellSize                0.0161;
+        refinementThickness     0.0483;
+    }
+}

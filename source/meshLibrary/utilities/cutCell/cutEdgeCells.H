@@ -45,42 +45,140 @@ void cutCellMesher::cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMe
     // ordinary cut cell.
     if( sharpEdges && !sharpEdgeOfPoint.empty() )
     {
-        std::unordered_set<label> sharpPoint, cutLinePoint;
-        for( const auto& kv : sharpEdgeOfPoint ) { sharpPoint.insert(kv.first); cutLinePoint.insert(kv.first); }
-        for( const auto& kv : pointOfSurfacePoint ) sharpPoint.insert(kv.second);
+        // (bit 1: a point on a sharp edge, bit 2: one of the cut lines there. The points made below are neither)
+        const label nPointsWere = P.size();
+        std::vector<char> pointKind;
+        fillList(pointKind, nPointsWere, char(0));
+        for( const auto& kv : sharpEdgeOfPoint ) pointKind[kv.first] = 3;
+        for( const auto& kv : pointOfSurfacePoint ) pointKind[kv.second] |= 1;
+        const auto isSharp = [&](const label p) { return p < nPointsWere && (pointKind[p] & 1); };
+        const auto onCutLine = [&](const label p) { return p < nPointsWere && (pointKind[p] & 2); };
         // the cells with a wall face along a sharp edge, and their faces
+        const label nCellsWere = nNewCells, nFacesWere = nf.size();
+        rawList<label> placeOf;                             // per cell: its place among them
+        std::vector<label> along;
+        {
+            std::vector<char> marked;
+            fillList(marked, nCellsWere, char(0));
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(listThreads(nFacesWere)) schedule(static)
+            # endif
+            for( label f = 0; f < nFacesWere; ++f )
+            {
+                if( !nfBoundary[f] ) continue;
+                label k = 0;
+                for( const label p : nf[f] ) if( isSharp(p) ) ++k;
+                if( k >= 2 ) __atomic_store_n(&marked[nfOwn[f]], char(1), __ATOMIC_RELAXED);
+            }
+            numberInOrder(placeOf, nCellsWere, [&](const label c) { return marked[c] != 0; });
+            gatherInOrder<label>(nCellsWere, along, [&](const label c, std::vector<label>& mine) { if( marked[c] ) mine.push_back(c); });
+        }
+        const label nAlong = along.size();
+        flatLists<label> facesOfAlong;
+        facesOfAlong.make
+        (
+            nAlong, nFacesWere,
+            [&](const label f, const auto& put)
+            {
+                if( placeOf[nfOwn[f]] >= 0 ) put(placeOf[nfOwn[f]], f);
+                if( !nfBoundary[f] && placeOf[nfNei[f]] >= 0 ) put(placeOf[nfNei[f]], f);
+            },
+            [](const label x, const label y) { return x < y; }
+        );
+        auto unit = [](const vector& a) { const scalar m = mag(a); return m > VSMALL ? vector(a/m) : vector(vector::zero); };
+        // the wall faces of a cell by their directed edges
+        typedef std::map<std::pair<label, label>, label> facesByEdge;
+        const auto wallsByEdge = [&](const auto& fs, facesByEdge& wallOfEdge)
+        {
+            for( const label f : fs )
+            {
+                if( !nfBoundary[f] ) continue;
+                const poly& q = nf[f];
+                for( size_t i = 0; i < q.size(); ++i ) wallOfEdge[{q[i], q[(i + 1) % q.size()]}] = f;
+            }
+        };
+        // the edges between two walls where the fluid turns by more than 180 + 20 degrees
+        struct redge { label u, v, f1, f2; };
+        const auto reflexEdges = [&](const facesByEdge& wallOfEdge, std::vector<redge>& reflex)
+        {
+            for( const auto& kv : wallOfEdge )
+            {
+                const label u = kv.first.first, v = kv.first.second;
+                if( u > v || !isSharp(u) || !isSharp(v) ) continue;
+                const auto o = wallOfEdge.find({v, u});
+                if( o == wallOfEdge.end() || o->second == kv.second ) continue;
+                vector a1, a2; point c1, c2;
+                polyGeometry(nf[kv.second], P, a1, c1);
+                polyGeometry(nf[o->second], P, a2, c2);
+                // (the second wall lies behind the plane of the first: the
+                // fluid turns by more than 180 degrees. Also a knife edge,
+                // where the two walls are back to back and it turns by
+                // nearly 360.)
+                const vector e = unit(P[v] - P[u]);
+                vector d = c2 - P[u];
+                d -= (d & e)*e;
+                if( (d & unit(a1)) < 0.02*mag(d) || (unit(a1) & unit(a2)) > 0.94 ) continue;
+                reflex.push_back({u, v, kv.second, o->second});
+            }
+        };
+        // Which of the cells have such an edge at all: only they are split. (Asked for all of them at once; the walls of
+        // a cell do not change when another is split, but for a point more on an edge.)
+        // For the log, the cells with two walls along a sharp edge: of those that are never split, here.
+        const auto hasEdge = [&](const auto& fs)
+        {
+            std::set<std::pair<label, label>> seen;
+            for( const label f : fs )
+            {
+                if( !nfBoundary[f] ) continue;
+                const poly& q = nf[f];
+                for( size_t i = 0; i < q.size(); ++i )
+                {
+                    const label u = q[i], v = q[(i + 1) % q.size()];
+                    if( !isSharp(u) || !isSharp(v) ) continue;
+                    if( seen.count({v, u}) ) return true;
+                    seen.insert({u, v});
+                }
+            }
+            return false;
+        };
+        std::vector<char> toSplit(nAlong, 0);
+        label nWhole = 0;
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nAlong < 256 ? 1 : threadBudget::requested()) schedule(dynamic, 64) reduction(+ : nWhole)
+        # endif
+        for( label k = 0; k < nAlong; ++k )
+        {
+            facesByEdge wallOfEdge;
+            std::vector<redge> reflex;
+            wallsByEdge(facesOfAlong[k], wallOfEdge);
+            reflexEdges(wallOfEdge, reflex);
+            if( !reflex.empty() ) toSplit[k] = 1;
+            else if( hasEdge(facesOfAlong[k]) ) ++nWhole;
+        }
         std::unordered_map<label, std::vector<label>> facesOf;
-        for( size_t f = 0; f < nf.size(); ++f )
-        {
-            if( !nfBoundary[f] ) continue;
-            label k = 0;
-            for( const label p : nf[f] ) if( sharpPoint.count(p) ) ++k;
-            if( k >= 2 ) facesOf[nfOwn[f]];
-        }
-        for( size_t f = 0; f < nf.size(); ++f )
-        {
-            auto it = facesOf.find(nfOwn[f]);
-            if( it != facesOf.end() ) it->second.push_back(f);
-            if( nfBoundary[f] ) continue;
-            it = facesOf.find(nfNei[f]);
-            if( it != facesOf.end() ) it->second.push_back(f);
-        }
         std::vector<label> work;
-        for( const auto& kv : facesOf ) work.push_back(kv.first);
-        std::sort(work.begin(), work.end(), std::greater<label>());
+        for( label k = nAlong; k-- > 0; )
+        {
+            if( !toSplit[k] ) continue;
+            work.push_back(along[k]);                       // (the highest label first)
+            facesOf[along[k]].assign(facesOfAlong[k].begin(), facesOfAlong[k].end());
+        }
         // the faces at each point of those cells (every face of the mesh
         // that has the point): a new point on a grid edge goes into all
         // the faces along that edge, in whichever cells they are
         std::unordered_map<label, std::vector<label>> facesAt;
-        for( const auto& kv : facesOf )
-            for( const label f : kv.second )
-                for( const label x : nf[f] ) facesAt[x];
-        for( size_t f = 0; f < nf.size(); ++f )
-            for( const label x : nf[f] )
+        {
+            for( const label c : work )
+                for( const label f : facesOf[c] )
+                    for( const label x : nf[f] ) pointKind[x] |= 4;
+            std::vector<label> there;
+            gatherInOrder<label>(nFacesWere, there, [&](const label f, std::vector<label>& mine)
             {
-                const auto it = facesAt.find(x);
-                if( it != facesAt.end() ) it->second.push_back(f);
-            }
+                for( const label x : nf[f] ) if( pointKind[x] & 4 ) { mine.push_back(f); return; }
+            });
+            for( const label f : there )
+                for( const label x : nf[f] ) if( pointKind[x] & 4 ) facesAt[x].push_back(f);
+        }
         auto noteFace = [&](const label f)
         {
             for( const label x : nf[f] )
@@ -116,7 +214,6 @@ void cutCellMesher::cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMe
             ++nEdgePoints;
             return X;
         };
-        auto unit = [](const vector& a) { const scalar m = mag(a); return m > VSMALL ? vector(a/m) : vector(vector::zero); };
         // one split of cell c; true if it was made (the new cell is the last)
         auto splitAtSharpEdge = [&](const label c) -> bool
         {
@@ -128,39 +225,15 @@ void cutCellMesher::cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMe
                 if( nfOwn[f] != c ) std::reverse(q.begin(), q.end());
                 return q;
             };
-            // wall faces by their directed edges
-            std::map<std::pair<label, label>, label> wallOfEdge;
-            for( const label f : fs )
-            {
-                if( !nfBoundary[f] ) continue;
-                const poly& q = nf[f];
-                for( size_t i = 0; i < q.size(); ++i ) wallOfEdge[{q[i], q[(i + 1) % q.size()]}] = f;
-            }
-            // the edges between two walls where the fluid turns by more
-            // than 180 + 20 degrees
-            struct redge { label u, v, f1, f2; };
+            facesByEdge wallOfEdge;                         // wall faces by their directed edges
+            wallsByEdge(fs, wallOfEdge);
             std::vector<redge> reflex;
+            reflexEdges(wallOfEdge, reflex);
             std::map<label, std::vector<label>> atPoint;     // point -> its reflex edges
-            for( const auto& kv : wallOfEdge )
+            for( size_t i = 0; i < reflex.size(); ++i )
             {
-                const label u = kv.first.first, v = kv.first.second;
-                if( u > v || !sharpPoint.count(u) || !sharpPoint.count(v) ) continue;
-                const auto o = wallOfEdge.find({v, u});
-                if( o == wallOfEdge.end() || o->second == kv.second ) continue;
-                vector a1, a2; point c1, c2;
-                polyGeometry(nf[kv.second], P, a1, c1);
-                polyGeometry(nf[o->second], P, a2, c2);
-                // (the second wall lies behind the plane of the first: the
-                // fluid turns by more than 180 degrees. Also a knife edge,
-                // where the two walls are back to back and it turns by
-                // nearly 360.)
-                const vector e = unit(P[v] - P[u]);
-                vector d = c2 - P[u];
-                d -= (d & e)*e;
-                if( (d & unit(a1)) < 0.02*mag(d) || (unit(a1) & unit(a2)) > 0.94 ) continue;
-                atPoint[u].push_back(reflex.size());
-                atPoint[v].push_back(reflex.size());
-                reflex.push_back({u, v, kv.second, o->second});
+                atPoint[reflex[i].u].push_back(i);
+                atPoint[reflex[i].v].push_back(i);
             }
             if( reflex.empty() ) return false;
             // a line of them from a cut-line point to where it ends. At a
@@ -170,7 +243,7 @@ void cutCellMesher::cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMe
             label eFirst = -1, eLast = -1, corner = -1;
             for( const auto& kv : atPoint )
             {
-                if( kv.second.size() != 1 || !cutLinePoint.count(kv.first) ) continue;
+                if( kv.second.size() != 1 || !onCutLine(kv.first) ) continue;
                 chain.assign(1, kv.first);
                 label e = kv.second[0];
                 eFirst = e;
@@ -244,7 +317,18 @@ void cutCellMesher::cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMe
                 // (the direction as it lies in the face: the sharp edge
                 // need not cross the face squarely)
                 vector bF = b - (b & unit(aq))*unit(aq);
-                if( mag(bF) < 0.2 ) return false;
+                if( mag(bF) < 0.2 )
+                {
+                    // the sharp edge leaves the cell nearly along this face:
+                    // midway between the walls' own lines in the face then.
+                    // (Left whole, such a cell at the thin rim of a blade
+                    // had its centre behind one of its two walls.)
+                    const vector n1 = unit(P[q[(ir + 1) % nq]] - P[r]);
+                    const vector n2 = unit(P[q[(ir + nq - 1) % nq]] - P[r]);
+                    if( ((n1 ^ n2) & aq) >= 0 ) return false;   // (the face does not turn in here)
+                    bF = -(n1 + n2);
+                    if( mag(bF) < 0.2 ) return false;
+                }
                 bF /= mag(bF);
                 // any point the cut can go to that leaves neither half of
                 // the face turned in at r: the cut then lies within 180
@@ -265,7 +349,7 @@ void cutCellMesher::cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMe
                         if( k == ir || k1 == ir ) continue;
                         const vector ab = P[q[k1]] - P[q[k]];
                         const scalar den = (bF ^ ab) & nq1;
-                        if( mag(den) < 1e-9*mag(ab) ) continue;
+                        if( mag(den) <= 1e-9*mag(ab) ) continue;
                         const scalar t = (((P[q[k]] - P[r]) ^ ab) & nq1)/den;
                         const scalar sE = (((P[q[k]] - P[r]) ^ bF) & nq1)/den;
                         if( t > 0 && sE > -1e-6 && sE < 1 + 1e-6 && t < tHit ) { tHit = t; sHit = sE; kHit = k; }
@@ -349,7 +433,7 @@ void cutCellMesher::cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMe
                     scalar best = 0;
                     for( const label x : n1 )
                     {
-                        if( !n2.count(x) || sharpPoint.count(x) ) continue;
+                        if( !n2.count(x) || isSharp(x) ) continue;
                         const scalar sc = (P[x] - P[corner]) & away;
                         if( sc > best ) { best = sc; via = x; }
                     }
@@ -383,7 +467,7 @@ void cutCellMesher::cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMe
                         for( size_t k = 0; k < q.size(); ++k )
                         {
                             const label x = q[k], y = q[(k + 1) % q.size()];
-                            if( (sharpPoint.count(x) && x != a1 && x != a2) || (sharpPoint.count(y) && y != a1 && y != a2) ) continue;
+                            if( (isSharp(x) && x != a1 && x != a2) || (isSharp(y) && y != a1 && y != a2) ) continue;
                             if( wallOfEdge.count({x, y}) || wallOfEdge.count({y, x}) ) continue;
                             next[x].push_back(y);
                             next[y].push_back(x);
@@ -578,23 +662,7 @@ void cutCellMesher::cutEdgeCells(const cutLineData& cutLines, cutMeshData& cutMe
         }
         nEdgePointsMade = nEdgePoints;
         // (cells still wrapped round a sharp edge: counted for the log)
-        for( const auto& kv : facesOf )
-        {
-            std::set<std::pair<label, label>> seen;
-            bool any = false;
-            for( const label f : kv.second )
-            {
-                if( !nfBoundary[f] ) continue;
-                const poly& q = nf[f];
-                for( size_t i = 0; i < q.size() && !any; ++i )
-                {
-                    const label u = q[i], v = q[(i + 1) % q.size()];
-                    if( !sharpPoint.count(u) || !sharpPoint.count(v) ) continue;
-                    if( seen.count({v, u}) ) any = true;
-                    seen.insert({u, v});
-                }
-            }
-            if( any ) ++nReflexKept;
-        }
+        nReflexKept += nWhole;
+        for( const auto& kv : facesOf ) if( hasEdge(kv.second) ) ++nReflexKept;
     }
 }

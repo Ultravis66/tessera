@@ -34,6 +34,8 @@ Description
 #include "VRWGraph.H"
 #include "meshOctreeModifier.H"
 #include "helperFunctions.H"
+#include <algorithm>
+#include <vector>
 #include "HashSet.H"
 
 #include "coordinateModifier.H"
@@ -51,6 +53,95 @@ Description
 
 namespace Foam
 {
+
+namespace
+{
+    //- The objects that may hold a point, found down a tree of their boxes.
+    //  Every leaf was tested against every object, at every level of the
+    //  refinement: with the 1390 spheres round the places where a wing's
+    //  layers failed, 20 of the 25 seconds each further mesh began with.
+    class objectTree
+    {
+        struct node { point lo, hi; label first, count, right; };
+        std::vector<point> lo_, hi_;
+        std::vector<label> item_;
+        std::vector<node> node_;
+
+        label build(const label first, const label count)
+        {
+            const label me = node_.size();
+            node nd;
+            nd.lo = point(VGREAT, VGREAT, VGREAT);
+            nd.hi = -nd.lo;
+            nd.first = first; nd.count = count; nd.right = -1;
+            for( label i = first; i < first + count; ++i )
+            {
+                nd.lo = Foam::min(nd.lo, lo_[item_[i]]);
+                nd.hi = Foam::max(nd.hi, hi_[item_[i]]);
+            }
+            node_.push_back(nd);
+            if( count <= 4 )
+                return me;
+            direction k(0);
+            for( direction i = 1; i < 3; ++i )
+                if( nd.hi[i] - nd.lo[i] > nd.hi[k] - nd.lo[k] )
+                    k = i;
+            const label half = count/2;
+            std::nth_element
+            (
+                item_.begin() + first, item_.begin() + first + half, item_.begin() + first + count,
+                [&](const label a, const label b)
+                {
+                    const scalar x = lo_[a][k] + hi_[a][k], y = lo_[b][k] + hi_[b][k];
+                    return x < y || (x == y && a < b);
+                }
+            );
+            build(first, half);
+            const label r = build(first + half, count - half);
+            node_[me].right = r;
+            node_[me].count = 0;
+            return me;
+        }
+
+        static bool holds(const point& lo, const point& hi, const point& p)
+        {
+            return p.x() >= lo.x() && p.x() <= hi.x() && p.y() >= lo.y() && p.y() <= hi.y()
+                && p.z() >= lo.z() && p.z() <= hi.z();
+        }
+
+    public:
+
+        //- the objects without a box, which are asked every time
+        std::vector<label> others;
+
+        objectTree(const objectRefinementList& objects)
+        :
+            lo_(objects.size()),
+            hi_(objects.size())
+        {
+            forAll(objects, oI)
+                if( objects[oI].centreBounds(lo_[oI], hi_[oI]) ) item_.push_back(oI);
+                else others.push_back(oI);
+            if( item_.size() )
+                build(0, item_.size());
+        }
+
+        template<class Visit>
+        void at(const point& p, const Visit& visit, const label n = 0) const
+        {
+            if( node_.empty() || !holds(node_[n].lo, node_[n].hi, p) )
+                return;
+            const node& nd = node_[n];
+            for( label i = nd.first; i < nd.first + nd.count; ++i )
+                if( holds(lo_[item_[i]], hi_[item_[i]], p) )
+                    visit(item_[i]);
+            if( nd.right < 0 )
+                return;
+            at(p, visit, n + 1);
+            at(p, visit, nd.right);
+        }
+    };
+}
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -304,10 +395,21 @@ void meshOctreeCreator::refineBoxesContainedInObjects()
             refLevels[oI] = l;
         }
 
+    const objectTree tree(refObjects);
+
     //- start refining boxes inside the objects
     const boundBox& rootBox = octree_.rootBox();
     meshOctreeModifier octreeModifier(octree_);
     const LongList<meshOctreeCube*>& leaves = octreeModifier.leavesAccess();
+    std::vector<const meshOctreeCube*> before;
+    if( further_ )
+    {
+        before.resize(leaves.size());
+        # ifdef USE_OMP
+        # pragma omp parallel for schedule(static)
+        # endif
+        forAll(leaves, leafI) before[leafI] = leaves[leafI];
+    }
 
     bool changed;
     do
@@ -345,8 +447,12 @@ void meshOctreeCreator::refineBoxesContainedInObjects()
             }
 
             bool refine(false);
-            forAll(refObjects, oI)
+            const auto look = [&](const label oI)
             {
+                //- (nothing to gain from an object that asks for no more)
+                if( oc.level() >= refLevels[oI] && refThickness[oI] <= VSMALL )
+                    return;
+
                 if( refObjects[oI].intersectsObject(bb) )
                 {
                     # ifdef DEBUGSearch
@@ -365,7 +471,10 @@ void meshOctreeCreator::refineBoxesContainedInObjects()
                         useNLayers = true;
                     }
                 }
-            }
+            };
+            for( const label oI : tree.others )
+                look(oI);
+            tree.at((bb.max() + bb.min()) / 2.0, look);
 
             if( refine )
             {
@@ -373,6 +482,23 @@ void meshOctreeCreator::refineBoxesContainedInObjects()
                 changed = true;
             }
         }
+        // An object smaller than the box it lies in can miss the box's middle, and then it asked for nothing: the box
+        // that holds the middle of the object is divided too. (A sphere of the quality loop round one bad cell, in a
+        // box that only a later step made finer: the next mesh was the same.)
+        if( !cModPtr && !octree_.neiProcs().size() )
+            forAll(refObjects, oI)
+            {
+                point lo, hi;
+                if( !refObjects[oI].centreBounds(lo, hi) ) continue;
+                const point c = 0.5*(lo + hi);
+                if( !rootBox.contains(c) || !refObjects[oI].intersectsObject(boundBox(c, c)) ) continue;
+                const label leafI = octree_.findLeafContainingVertex(c);
+                if( leafI < 0 || leafI >= leaves.size() || refineCubes[leafI] ) continue;
+                const meshOctreeCube& oc = *leaves[leafI];
+                if( (oc.cubeType() & meshOctreeCubeBasic::OUTSIDE) || oc.level() >= refLevels[oI] ) continue;
+                refineCubes[leafI] = 1;
+                changed = true;
+            }
 
         //- mark additional boxes for refinement to achieve
         //- correct refinement distance
@@ -419,6 +545,43 @@ void meshOctreeCreator::refineBoxesContainedInObjects()
         }
 
     } while( changed );
+
+    if( further_ )
+    {
+        //- (the leaves stand in the order of the tree: those of a divided box take its place in the list)
+        askedFor_.assign(leaves.size(), 0);
+        size_t j = 0;
+        forAll(leaves, leafI)
+        {
+            while( j < before.size() && !before[j]->isLeaf() ) ++j;
+            if( j < before.size() && before[j] == leaves[leafI] ) ++j;
+            else askedFor_[leafI] = 1;
+        }
+        //- A leaf that was there already, made for a finer neighbour, may be one that an object asks for now
+        # ifdef USE_OMP
+        # pragma omp parallel for schedule(dynamic, 1000)
+        # endif
+        forAll(leaves, leafI)
+        {
+            const meshOctreeCube& oc = *leaves[leafI];
+            if( askedFor_[leafI] || !oc.level() || !oc.hasContainedElements() ) continue;
+            boundBox bb;
+            oc.reduceLevelBy(1).cubeBox(rootBox, bb.min(), bb.max());
+            if( cModPtr )
+            {
+                bb.min() = cModPtr->backwardModifiedPoint(bb.min());
+                bb.max() = cModPtr->backwardModifiedPoint(bb.max());
+            }
+            bool asked = false;
+            const auto look = [&](const label oI)
+            {
+                if( !asked && refLevels[oI] >= oc.level() && refObjects[oI].intersectsObject(bb) ) asked = true;
+            };
+            for( const label oI : tree.others ) look(oI);
+            tree.at((bb.max() + bb.min()) / 2.0, look);
+            if( asked ) askedFor_[leafI] = 1;
+        }
+    }
 
     //- delete coordinate modifier if it exists
     deleteDemandDrivenData(cModPtr);
@@ -911,6 +1074,9 @@ void meshOctreeCreator::refineBoxesNearDataBoxes(const label nLayers)
     # endif
 
     labelList refineBox(leaves.size(), 0);
+    //- An octree refined further has been through here before. Looked at everywhere once more, the finer boxes would
+    //- spread by a row wherever the size changes along the surface, over the whole of it and in every round.
+    const bool only = further_ && label(askedFor_.size()) == leaves.size();
 
     labelHashSet transferCoordinates;
     LongList<meshOctreeCubeCoordinates> checkCoordinates;
@@ -921,7 +1087,7 @@ void meshOctreeCreator::refineBoxesNearDataBoxes(const label nLayers)
     # endif
     forAll(leaves, leafI)
     {
-        if( leaves[leafI]->hasContainedElements() )
+        if( leaves[leafI]->hasContainedElements() && (!only || askedFor_[leafI]) )
         {
             const meshOctreeCube& oc = *leaves[leafI];
 

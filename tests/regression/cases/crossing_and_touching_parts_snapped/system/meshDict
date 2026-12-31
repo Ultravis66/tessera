@@ -1,0 +1,6 @@
+FoamFile { version 2.0; format ascii; class dictionary; object meshDict; }
+surfaceFile "constant/geom.fms";
+maxCellSize 1.25;
+localRefinement { turned { cellSize 1.25; } body3 { cellSize 1.25; refinementThickness 5; } }
+cutCell { enabled no; }
+renameBoundary { defaultType patch; newPatchNames { outer { newName outer; type patch; } turned { newName turned; type wall; } body3 { newName body3; type wall; } } }

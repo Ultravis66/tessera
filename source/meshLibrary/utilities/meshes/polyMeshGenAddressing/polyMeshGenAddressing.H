@@ -50,6 +50,7 @@ SourceFiles
 #ifndef polyMeshGenAddressing_H
 #define polyMeshGenAddressing_H
 
+#include "parallelLists.H"
 #include "edgeList.H"
 #include "polyMeshGenCells.H"
 #include "boolList.H"
@@ -161,6 +162,14 @@ class polyMeshGenAddressing
         //- neighbour processors sharing an edge with the current processor
         mutable DynList<label>* edgeNeiProcsPtr_;
 
+
+    // Private data and functions of updateGeometry
+
+        //- the cells beside changed faces, each once
+        mutable metOnce cellsMet_;
+
+        void updateFace(const label faceI);
+        void updateCell(const label cellI);
 
     // Private member functions
 
@@ -367,6 +376,9 @@ public:
 
     // Update geometry data
         void updateGeometry(const boolList& changedFace);
+
+        //- the same for a list of the changed faces
+        void updateGeometry(const std::vector<label>& changedFaces);
 };
 
 

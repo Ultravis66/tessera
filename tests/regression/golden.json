@@ -3,159 +3,322 @@
   "cells": "31601",
   "exit": 0,
   "failed": "0",
-  "hash": "7c49c3377bf4cfe8e95c2b902e0f1d24457a14795bc3f3d9ff84f75995e1fe26",
-  "max_non_ortho": "66.958393772248982",
-  "max_skew": "2.3728871773632503",
+  "hash": "769e52056628a1fe2957a8926ac7740f8f5b28dbcd42a39f3ac1f3bdac05b0b3",
+  "max_non_ortho": "62.889649037061332",
+  "max_skew": "2.7190516673244551",
   "patch_areas": {
    "INLE10000": 1.3095719973413944,
    "OUTL20001": 1.3095719973413944,
-   "SYMP30002": 8.555727506522405,
+   "SYMP30002": 8.555756182056959,
    "defaultFaces0003": 4.169880154902934,
-   "defaultFaces0004": 4.166790733980038,
+   "defaultFaces0004": 4.167524706381002,
    "defaultFaces0005": 8.705677900070551,
-   "defaultFaces0006": 0.33797331410474185,
-   "defaultFaces0007": 0.0066583773216630365,
-   "defaultFaces0008": 0.015279033811081371,
-   "defaultFaces0009": 0.00786316162390431
+   "defaultFaces0006": 0.33798615497495177,
+   "defaultFaces0007": 0.006774977218826127,
+   "defaultFaces0008": 0.015251055052314987,
+   "defaultFaces0009": 0.007968679020885862
   },
-  "volume": 6.876189114499341
+  "volume": 6.8761914789390435,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "bar_leaning_thick_layers": {
-  "cells": "30392",
+  "cells": "30477",
   "exit": 0,
   "failed": "0",
-  "hash": "82d31bd18a0f7ff381fcf18828b2712c4b5fa19823f77d8c72fef817a7e22fc5",
-  "max_non_ortho": "78.140819498675512",
-  "max_skew": "3.4987143559206504",
+  "hash": "9644b50137c0a19a64ec73af87e0d3429f6c850be3f552f053d794d8a6df2a7a",
+  "max_non_ortho": "78.140819503943831",
+  "max_skew": "3.4999929364343725",
   "patch_areas": {
-   "body": 0.5317760403356153,
-   "far": 12.43538152631349
+   "body": 0.5317792231731839,
+   "far": 12.435379381218254
   },
-  "volume": 4.120083878463332
+  "volume": 4.1200719883273385,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "bar_leaning_thick_layers_gradual_retraction": {
+  "cells": "29830",
+  "exit": 0,
+  "failed": "0",
+  "hash": "464241c5a34d5270286f0253cb4c48a5aff17fe77f008c16beeb9b74956c1fbd",
+  "max_non_ortho": "77.431070374971682",
+  "max_skew": "3.4738985311378237",
+  "patch_areas": {
+   "body": 0.5317733064522143,
+   "far": 12.435377264421259
+  },
+  "volume": 4.1200723939402275,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "bar_leaning_through_curved_boundary": {
-  "cells": "27014",
+  "cells": "27005",
   "exit": 0,
   "failed": "0",
-  "hash": "39af65ed66a480f4d64578974983be2850bd94481fbc41d9838cb94a53530757",
-  "max_non_ortho": "76.027823251605753",
-  "max_skew": "3.473937130342756",
+  "hash": "8dd7c6cde1af001673c64b31818e642f7da6d4410bd2d300ccc78d4f1085efab",
+  "max_non_ortho": "76.027801876278573",
+  "max_skew": "3.4767625303501553",
   "patch_areas": {
-   "body": 0.5346711327820859,
-   "far": 12.435450215260126
+   "body": 0.5349859733003566,
+   "far": 12.435450389797444
   },
-  "volume": 4.120070716640744
+  "volume": 4.120068063400439,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "blade_coarse_round_edge_snapped": {
+  "cells": "37431",
+  "exit": 0,
+  "failed": "0",
+  "hash": "c080db88806846d3ce2b89ffea905f73e8758aa73f0287e30ac8df2fdc88c61d",
+  "max_non_ortho": "77.77390511874691",
+  "max_skew": "3.4999900202910972",
+  "patch_areas": {
+   "blade": 2.090143195618965,
+   "outer": 61.4400012588501
+  },
+  "volume": 32.69602759803999,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "blade_foot_point_on_hub": {
+  "cells": "53983",
+  "exit": 0,
+  "failed": "0",
+  "hash": "f5851d35c6fcd9a15af00d12e44dcdc62cffaf4a2246e8939a58efd3c84afff9",
+  "max_non_ortho": "79.785362350902489",
+  "max_skew": "3.496572817688762",
+  "patch_areas": {
+   "blade": 2.6336587632447515,
+   "far": 245.7600073242188,
+   "hub": 23.259435016648972
+  },
+  "volume": 253.4785853746616,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "blade_leaning_sharp_corner": {
-  "cells": "41055",
+  "cells": "41115",
   "exit": 0,
   "failed": "0",
-  "hash": "9dc402ac2163927c0273dcec1b4037647596638708c49e34dd6cc10ca58c1172",
-  "max_non_ortho": "78.67740036501749",
-  "max_skew": "3.4996697696521988",
+  "hash": "e89da8a07c735f683a0cbbccac1b9b6fe1268e3545256cf5aaba7b4d8584b4f9",
+  "max_non_ortho": "78.33196715989817",
+  "max_skew": "3.4999904174077092",
   "patch_areas": {
-   "blade": 0.0005881650571609103,
-   "hub": 0.0019372208383630692,
+   "blade": 0.0005883591697528484,
+   "hub": 0.001937220838069663,
    "inlet": 0.0009999999925494193,
    "outlet": 0.000999999992549419,
    "side_1": 0.0012500000372529035,
    "side_2": 0.0012500000372529035,
    "top": 0.001999999985098838
   },
-  "volume": 4.949962194404332e-05
+  "volume": 4.949960607632305e-05,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "blade_on_floor_sheet_layers_cut_cells": {
-  "cells": "13687",
+  "cells": "13886",
   "exit": 0,
   "failed": "0",
-  "hash": "4ca41835431901dbe325aa4e99df4b4b003fc962835a435d828eb98de89b3d9b",
-  "max_non_ortho": "77.073884104687792",
-  "max_skew": "3.2065358524988987",
+  "hash": "1511426ca5d33520d99f51f183a53be61d7f2e62e32bfc193ce9bd6889f83477",
+  "max_non_ortho": "76.689246810351477",
+  "max_skew": "3.105217332864191",
   "patch_areas": {
-   "blade": 0.0023017131035801483,
-   "hub": 0.005840866794407284,
+   "blade": 0.002334299596187576,
+   "hub": 0.005840866794407051,
    "inlet": 0.0029999999776482576,
    "outlet": 0.002999999977648257,
    "sides": 0.010000000298023228,
    "top": 0.005999999955296515
   },
-  "volume": 0.00029605172266526235
+  "volume": 0.0002960268370625266,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "blade_on_hub_seam": {
-  "cells": "14454",
+  "cells": "14544",
   "exit": 0,
   "failed": "0",
-  "hash": "2a9c8c8816edce5420fdfe8057dfe37e82d174c873af9b743a5928f63f02e913",
-  "max_non_ortho": "73.581390112392626",
-  "max_skew": "3.2362904498855984",
+  "hash": "1103ee9ba46213301662ca931676cea1738b81bb2d9eadba2fb8129130c84ab7",
+  "max_non_ortho": "67.964879704359063",
+  "max_skew": "3.2978222250492331",
   "patch_areas": {
-   "blade": 0.0023156044452436455,
-   "hub": 0.005837188998663705,
-   "inlet": 0.00299999997765093,
-   "outlet": 0.002999999977651289,
+   "blade": 0.0023181661452808698,
+   "hub": 0.005837188998666176,
+   "inlet": 0.002999999977648257,
+   "outlet": 0.002999999977648257,
    "sides": 0.010000000298023226,
    "top": 0.005999999955296515
   },
-  "volume": 0.0002960316070852532
+  "volume": 0.00029603173733769317,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "blade_on_slab_seam_cut_cells": {
-  "cells": "13176",
+  "cells": "13175",
   "exit": 0,
   "failed": "0",
-  "hash": "d529509ba741ef32a33d6d3810e445831f6a8b64f8f7a91b203edef62dd09e6f",
-  "max_non_ortho": "74.467865947538456",
-  "max_skew": "3.4065911436614087",
+  "hash": "08f5d0b1514c571a0c223756ecfea076a0f05dd656a85b6981df12484406d63c",
+  "max_non_ortho": "71.623728293193579",
+  "max_skew": "3.332793697499814",
   "patch_areas": {
-   "blade": 0.0017259189014348889,
-   "bottom": 0.005999999955231943,
-   "hub": 0.005309920812283473,
-   "inlet": 0.002999999977673699,
-   "outlet": 0.0029999999776472437,
+   "blade": 0.0017259189014380044,
+   "bottom": 0.005999999955296514,
+   "hub": 0.005309920812283011,
+   "inlet": 0.0029999999776482576,
+   "outlet": 0.0029999999776482576,
    "sides": 0.010000000298023226,
-   "top": 0.005999999955346872
+   "top": 0.005999999955296515
   },
-  "volume": 0.00028417634167091674
+  "volume": 0.0002841763416708565,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "blade_sides_cross": {
+  "cells": "27724",
+  "exit": 0,
+  "failed": "0",
+  "hash": "ac1e2c91fbd7d1f60db42955f390aed844aae8f8717385858dbbae2f30de1087",
+  "max_non_ortho": "79.62756208485834",
+  "max_skew": "3.4816587220876345",
+  "patch_areas": {
+   "blade": 0.002336865920641972,
+   "inlet": 0.002482000070035458,
+   "outlet": 0.002482000070035458,
+   "sides": 0.021997427216405484
+  },
+  "volume": 0.0002712936716284234,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "blade_through_side_plane": {
-  "cells": "49429",
+  "cells": "49469",
   "exit": 0,
   "failed": "0",
-  "hash": "15addcda08c04dc87bf940cee37ae235f2a8c46881da639b8ecf463bfe6adfd4",
-  "max_non_ortho": "79.472243643323324",
-  "max_skew": "3.4980269548953427",
+  "hash": "0aeecb5e956d2fd0e45a9fbf8520fd26f76454b4586c10d18b96566f78612dea",
+  "max_non_ortho": "79.58471993235446",
+  "max_skew": "3.4980269551164578",
   "patch_areas": {
-   "blade": 0.0002955880546568798,
-   "hub": 0.00033168415877320525,
+   "blade": 0.0002951034083782953,
+   "hub": 0.0003321418269636966,
    "inlet": 0.00014400000250339512,
    "outlet": 0.00014400000250339515,
-   "periodic_1": 0.00032932085879519015,
+   "periodic_1": 0.000329320858795188,
    "periodic_2": 0.0003599999950826168,
    "top": 0.00035999999508261674
   },
-  "volume": 4.125072648592703e-06
+  "volume": 4.125111862500623e-06,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
- "box_fans_in_blocks": {
-  "cells": "92791",
+ "block_joined_to_boundary_snapped": {
+  "cells": "1479",
   "exit": 0,
   "failed": "0",
-  "hash": "d4fc1c6714d909a688c6945a90ecc27da49d89c49708eda7f4889170e4086592",
-  "max_non_ortho": "79.999190682500071",
-  "max_skew": "3.4787004535741719",
+  "hash": "99121a2f76a87c4c11675aa9c24a84f63822848836a592a06fd521101b860c47",
+  "max_non_ortho": "88.808591159101297",
+  "max_skew": "2.960667292761725",
   "patch_areas": {
-   "body": 0.520445082493626,
+   "blk0": 0.018507495799184183,
+   "blk1": 0.021392991835288196,
+   "floor": 0.06283317173105109,
+   "outer": 0.2981081760116286
+  },
+  "volume": 0.014127116542960888,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "offShape": 1,
+   "stepFaces": 0
+  }
+ },
+ "block_standing_on_floor": {
+  "cells": "54783",
+  "exit": 0,
+  "failed": "0",
+  "hash": "931f413f2326ff827c683e717bb3a99d712dec48e09db78172ea7a9a9521f882",
+  "max_non_ortho": "73.085198998242035",
+  "max_skew": "3.2837455308452261",
+  "patch_areas": {
+   "body": 1.0335984144019317,
+   "far": 7.9987489352924666,
+   "foot": 0.0,
+   "inlet": 1.999166666666667,
+   "outlet": 1.999166666666667,
+   "road": 3.7360049230311927
+  },
+  "volume": 3.902289454932942,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "box_fans_in_blocks": {
+  "cells": "90058",
+  "exit": 0,
+  "failed": "0",
+  "hash": "cbb8bb6bfae19d4a22e2786e80bf955872a3b8c96956955a157a6a4a9e4651a9",
+  "max_non_ortho": "75.304344406427376",
+  "max_skew": "3.4624304850509904",
+  "patch_areas": {
+   "body": 0.5199999999997631,
    "inlet": 1.44,
    "outlet": 1.44,
    "sides": 7.680000000000002
   },
-  "volume": 2.280001083792377
+  "volume": 2.279999999999996,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "box_sharp_edges": {
-  "cells": "9063",
+  "cells": "9058",
   "exit": 0,
   "failed": "0",
-  "hash": "f30009eca86fafa719a63338e3c79d6f462515ddd0d317edb41aead435e56e3a",
-  "max_non_ortho": "71.028033839289449",
-  "max_skew": "3.3943387651411778",
+  "hash": "49a673b8b36347f12c83dc3a36d693ceb3b0449a2020ebb60dc06a139a1cb841",
+  "max_non_ortho": "69.951480841652497",
+  "max_skew": "3.4999966127360214",
   "patch_areas": {
    "body": 2.999999947288898,
    "inlet": 4.0,
@@ -165,125 +328,98 @@
    "zmax": 4.0,
    "zmin": 4.0
   },
-  "volume": 7.750000012212963
+  "volume": 7.750000012213508,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "box_turned_thick_fans_in_blocks": {
+  "cells": "93110",
+  "exit": 0,
+  "failed": "0",
+  "hash": "b04a39dfff2a1ccbe4bf03ac7aeff12b915fd3138333201e5a9659d5e0d6d3bb",
+  "max_non_ortho": "79.98330687741722",
+  "max_skew": "3.4994529797025158",
+  "patch_areas": {
+   "body": 0.5199999999997631,
+   "inlet": 1.44,
+   "outlet": 1.44,
+   "sides": 7.680000000000002
+  },
+  "volume": 2.279999999999996,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "bunnyOctree": {
-  "cells": "161404",
+  "cells": "164750",
   "exit": 0,
   "failed": "0",
-  "hash": "0fe3d1a99b53558850998f401faea6488c5d92583c7f4600c5d29ebe73aec7eb",
-  "max_non_ortho": "71.39723592832074",
-  "max_skew": "3.4324252731098164",
+  "hash": "ce92178a4b0af4e0604e080ceaf24ef1fa33645ccc971a0b62ec9f9a1b1631fb",
+  "max_non_ortho": "75.479160893054257",
+  "max_skew": "3.42251328381349",
   "patch_areas": {
-   "VOLUME_SURFACE": 5748806.062573447
+   "VOLUME_SURFACE": 5749210.275788829
   },
-  "volume": 766118882.1643671
+  "volume": 766735141.1318277,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
- "cylinder_rim_cut_cells": {
-  "cells": "7821",
+ "crossing_and_touching_parts_snapped": {
+  "cells": "3171",
   "exit": 0,
   "failed": "0",
-  "hash": "8ee3010782d539e7ff7ce6e1b5b6a10da5e263e5edebcb98a19bd6908d913c4c",
-  "max_non_ortho": "68.724835841171029",
-  "max_skew": "2.3386557940011441",
+  "hash": "e0c65097dff54f57e71468ac288cbaad572862bde98f744265962e0015321234",
+  "max_non_ortho": "58.165943147628695",
+  "max_skew": "3.2936477147523795",
   "patch_areas": {
-   "rotorInterface": 1.8678900386703874
+   "body3": 119.87309532462164,
+   "outer": 2662.4999987250003,
+   "turned": 94.27978282965972
   },
-  "volume": 0.19217614202293926
+  "volume": 9080.2133387347,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
- "cylinder_rim_off_plane": {
-  "cells": "1831",
+ "crossing_bodies_snapped": {
+  "cells": "18403",
   "exit": 0,
   "failed": "0",
-  "hash": "b4e835cb7dba6dca6dfd807cd8b4dae1eeed045305597f3064cdd591bfb1b91c",
-  "max_non_ortho": "68.517626291253322",
-  "max_skew": "3.0942436881290307",
+  "hash": "8c2bab137ca14280485d0dd1c2b15ea6978b594580082ae41a61e21905e987f2",
+  "max_non_ortho": "74.757675691838685",
+  "max_skew": "3.4904817004720319",
   "patch_areas": {
-   "endA": 0.38366049691355153,
-   "endB": 0.383660496913549,
-   "wall": 1.0980435093405398
+   "bar": 0.2501873108834787,
+   "block": 0.8579045054872474,
+   "farfield": 12.451200610218766,
+   "post": 0.27903727368596887
   },
-  "volume": 0.19164659641525753
+  "volume": 2.799284046039741,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
- "elbow_90degree": {
-  "cells": "107014",
+ "cube_rotated_offset_layers": {
+  "cells": "51887",
   "exit": 0,
   "failed": "0",
-  "hash": "774687b099af2bebcadfdf1702fed601268e74fd5cf8295ad1268fa7e278021d",
-  "max_non_ortho": "87.492298098675022",
-  "max_skew": "3.7761062572921857",
+  "hash": "9750d0573c04ab0c13413e0088173338e1a482d9487b0a369759415dfd26d7de",
+  "max_non_ortho": "78.576812963818071",
+  "max_skew": "3.4999899999724882",
   "patch_areas": {
-   "fixedWalls": 3339.0204489208227,
-   "inlet": 150.1307753851358,
-   "outlet": 151.50404439194273
-  },
-  "volume": 11820.428861542914
- },
- "flat_plate_offset_layers": {
-  "cells": "346485",
-  "exit": 0,
-  "failed": "0",
-  "hash": "953d9ba88df78c6467be7a3684f405179605c1c9e9144cb521796c2f7b33eb85",
-  "max_non_ortho": "69.162842739076694",
-  "max_skew": "3.4006286684132965",
-  "patch_areas": {
-   "front": 0.5599983702788551,
-   "inlet": 0.016000000000090844,
-   "outlet": 0.016000000000000018,
-   "plate": 0.09604213136539436,
-   "runin": 0.015958057642674342,
-   "top": 0.11199999999999966
-  },
-  "volume": 0.022399997988357834
- },
- "intakePortOctree": {
-  "cells": "122378",
-  "exit": 0,
-  "failed": "0",
-  "hash": "4671509c2125d34f820d5422ddb967618e66f3495536453fe504d969fa51c489",
-  "max_non_ortho": "76.163515946343509",
-  "max_skew": "3.4876550599128602",
-  "patch_areas": {
-   "patch0": 30781.10899632232,
-   "patch000": 40871.1315822395,
-   "patch001": 354.073832883572,
-   "patch002": 353.54935391507206,
-   "patch003": 197.44747192007404,
-   "patch004": 197.44483270794092,
-   "patch005": 628.7507280320395,
-   "patch006": 285.60907303864076,
-   "patch007": 628.750986668774,
-   "patch008": 285.66898407351164
-  },
-  "volume": 981917.1935236962
- },
- "layer_rows_airfoil_cut_cells": {
-  "cells": "77652",
-  "exit": 0,
-  "failed": "0",
-  "hash": "09576caea47cd9766c722026a9267eb96a51c615cc2a9eb27ca81df27e377028",
-  "max_non_ortho": "76.888816628210094",
-  "max_skew": "3.0087633734477093",
-  "patch_areas": {
-   "bottom": 1.2000000000000008,
-   "front": 47.836702226679925,
-   "inlet": 0.8000000000000004,
-   "outlet": 0.8000000000000004,
-   "top": 1.2000000000000008,
-   "wing_lower": 0.20473590806260822,
-   "wing_upper": 0.20484224173092086
-  },
-  "volume": 4.783664082276037
- },
- "layer_rows_cube_snapped": {
-  "cells": "67687",
-  "exit": 0,
-  "failed": "0",
-  "hash": "797adc8622f50bc1e984f3245faeb2696dc08d660bceda4e4a907a6ff25d93e1",
-  "max_non_ortho": "77.465289528776268",
-  "max_skew": "3.4524053735555191",
-  "patch_areas": {
-   "body": 2.1617990073583884,
+   "body": 2.1393563633726087,
    "xmax": 4.0,
    "xmin": 4.0,
    "ymax": 4.0,
@@ -291,339 +427,1546 @@
    "zmax": 4.0,
    "zmin": 4.0
   },
-  "volume": 7.7838133618946665
+  "volume": 7.784123085488347,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
- "multipleOrifices": {
-  "cells": "247402",
+ "cylinder_rim_cut_cells": {
+  "cells": "7817",
   "exit": 0,
   "failed": "0",
-  "hash": "6c44843831b1d38d8cf265da95ced2382a6e0e0a8d53393b5cd75243d6520804",
-  "max_non_ortho": "77.889688951125038",
-  "max_skew": "2.5154165183073109",
+  "hash": "c0c4dbbcc1f209b871cf6d588593657997ff9e0ae382b788321e25f4d9a8e6f6",
+  "max_non_ortho": "68.728282088692779",
+  "max_skew": "2.2500263886035472",
   "patch_areas": {
-   "fixedWalls": 10372.087245309318,
-   "inlet": 490.67703136631263,
-   "outlet": 490.68688800934484
+   "rotorInterface": 1.867889351438691
   },
-  "volume": 49725.764871354455
+  "volume": 0.19217559318567307,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "cylinder_rim_off_plane": {
+  "cells": "1829",
+  "exit": 0,
+  "failed": "0",
+  "hash": "1324d3db5ae4afacab3db82b6ce060d47bb705ecc75af15919551037a3f47e94",
+  "max_non_ortho": "68.517626290223504",
+  "max_skew": "3.1044346198784503",
+  "patch_areas": {
+   "endA": 0.38366049690927917,
+   "endB": 0.3836604969092766,
+   "wall": 1.0980037068173278
+  },
+  "volume": 0.1916330243404917,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "duct_on_strut_remesh_windows": {
+  "cells": "184419",
+  "exit": 0,
+  "failed": "0",
+  "hash": "6db105d0f2b83944913cc8aa258ce83124ed596a03e924182c592f67571802cd",
+  "max_non_ortho": "79.984525706685943",
+  "max_skew": "3.4999931134113851",
+  "patch_areas": {
+   "duct": 0.004717854789507463,
+   "duct_edges": 2.6697485994115637e-05,
+   "farfield": 0.0864,
+   "strut": 0.0009298789703576121
+  },
+  "volume": 0.0017238185625676789,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "offShape": 2,
+   "stepFaces": 0
+  }
+ },
+ "elbow_90degree": {
+  "cells": "108567",
+  "exit": 0,
+  "failed": "0",
+  "hash": "8e9b990ae5353e04271c36bfe3bb82ce1f945f210b2f4e8d02488005103b7d82",
+  "max_non_ortho": "85.483750469403432",
+  "max_skew": "3.4827246735506154",
+  "patch_areas": {
+   "fixedWalls": 3335.520911095761,
+   "inlet": 153.44055553970333,
+   "outlet": 153.49555728989608
+  },
+  "volume": 11822.19153933476,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "flat_plate_offset_layers": {
+  "cells": "346457",
+  "exit": 0,
+  "failed": "0",
+  "hash": "55688ace22a92eaac3c4bf463b4dc2191265fe1ed961deb31c06a9b54cdc1ad3",
+  "max_non_ortho": "69.162842743097499",
+  "max_skew": "3.4006286722141223",
+  "patch_areas": {
+   "front": 0.5599983702783011,
+   "inlet": 0.016000000000000018,
+   "outlet": 0.016000000000000018,
+   "plate": 0.09604183560475003,
+   "runin": 0.01595835340331849,
+   "top": 0.11199999999999966
+  },
+  "volume": 0.022399997988353945,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "flat_plate_remesh_whole": {
+  "cells": "346457",
+  "exit": 0,
+  "failed": "0",
+  "hash": "7b5b1ccaca3752d96fcc6d6f99afa21c6cc3dc05b52464531b759e7a8552e8c4",
+  "max_non_ortho": "69.162842743097556",
+  "max_skew": "3.4006286722141281",
+  "patch_areas": {
+   "front": 0.5599983702783011,
+   "inlet": 0.016000000000000018,
+   "outlet": 0.016000000000000018,
+   "plate": 0.09604183560475003,
+   "runin": 0.01595835340331849,
+   "top": 0.11199999999999966
+  },
+  "volume": 0.022399997988353956,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "flat_plate_remesh_windows": {
+  "cells": "346457",
+  "exit": 0,
+  "failed": "0",
+  "hash": "55688ace22a92eaac3c4bf463b4dc2191265fe1ed961deb31c06a9b54cdc1ad3",
+  "max_non_ortho": "69.162842743097499",
+  "max_skew": "3.4006286722141223",
+  "patch_areas": {
+   "front": 0.5599983702783011,
+   "inlet": 0.016000000000000018,
+   "outlet": 0.016000000000000018,
+   "plate": 0.09604183560475003,
+   "runin": 0.01595835340331849,
+   "top": 0.11199999999999966
+  },
+  "volume": 0.022399997988353945,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "floor_shared_by_a_rounded_wall": {
+  "cells": "2665",
+  "exit": 0,
+  "failed": "0",
+  "hash": "e286ece2e7ca7316e48b3bddc794cb0520474273fc05c3cfaaebada9ceabb10c",
+  "max_non_ortho": "75.963756532073717",
+  "max_skew": "3.3260657286406508",
+  "patch_areas": {
+   "heater": 0.3954240925967775,
+   "outer": 3.9828426490893003,
+   "wall": 1.5377568174132095
+  },
+  "volume": 0.9943803073724535,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "gap_clamp_long_shaft": {
+  "cells": "16718",
+  "exit": 0,
+  "failed": "0",
+  "hash": "c3f2496120ed0398dcc8963e560bbb24faedaa1e07c1eb75d7551786b1c4a200",
+  "max_non_ortho": "78.714794611788207",
+  "max_skew": "3.435847407617016",
+  "patch_areas": {
+   "clamp": 0.00341827354885248,
+   "outer": 0.39290417222512514,
+   "shaft": 0.008003791862851054
+  },
+  "volume": 0.016724868808277882,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "gap_closed": {
+  "cells": "11292",
+  "exit": 0,
+  "failed": "0",
+  "hash": "717c532276784a9307ecf91d275eb9de22a21edb0b970d1808b91a568416bcb4",
+  "max_non_ortho": "71.830268617519792",
+  "max_skew": "3.3285138085097428",
+  "patch_areas": {
+   "disc": 0.0031491933897486346,
+   "outer": 0.9600000286102297,
+   "shield": 0.00801184642593113
+  },
+  "volume": 0.06396062865386067,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "gap_narrow_layers": {
+  "cells": "129895",
+  "exit": 0,
+  "failed": "0",
+  "hash": "a1cbdd4fe6898bf44ebc1b4c6439603c5c6d17ec06c7f5e851c969e5f94ebb73",
+  "max_non_ortho": "79.840729395977419",
+  "max_skew": "3.4915973615550739",
+  "patch_areas": {
+   "disc": 0.006352467750842403,
+   "outer": 0.9600000286102297,
+   "shield": 0.01038023854969138
+  },
+  "volume": 0.06396931805294843,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "gap_parts_matching": {
+  "cells": "14837",
+  "exit": 0,
+  "failed": "0",
+  "hash": "e7f9b042fcbd798f5544d01dc7bb37dfb78bffcdc3cf171c306c66a09747fb9d",
+  "max_non_ortho": "77.962195522657169",
+  "max_skew": "3.2416169061303157",
+  "patch_areas": {
+   "lower": 0.008079999738931726,
+   "outer": 0.9600000286102297,
+   "upper": 0.011119999849796227
+  },
+  "volume": 0.0638200028663874,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "gap_sheet_kept": {
+  "cells": null,
+  "exit": 2,
+  "failed": null,
+  "hash": null,
+  "max_non_ortho": null,
+  "max_skew": null,
+  "patch_areas": null,
+  "volume": null,
+  "walls": null
+ },
+ "hexagonal_prism_fans_in_blocks": {
+  "cells": "34678",
+  "exit": 0,
+  "failed": "0",
+  "hash": "f6bc222079c38dc1260b424a8b309d8908a4ce07b5fda3f120dc8827b2874282",
+  "max_non_ortho": "79.890463510919759",
+  "max_skew": "3.4876892290276174",
+  "patch_areas": {
+   "body": 0.4275553384958141,
+   "inlet": 1.44,
+   "outlet": 1.44,
+   "sides": 7.680000000000002
+  },
+  "volume": 2.2837973593805163,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "intakePortOctree": {
+  "cells": "122376",
+  "exit": 0,
+  "failed": "0",
+  "hash": "a4f6d0c83050d93b991fcbdf0f1c30d0a8b765cb747d1cddaac00ec26bd70d09",
+  "max_non_ortho": "76.187815024705571",
+  "max_skew": "3.4999995968088333",
+  "patch_areas": {
+   "patch0": 30778.86578557147,
+   "patch000": 40854.310822441825,
+   "patch001": 355.36320145442414,
+   "patch002": 355.4821578353485,
+   "patch003": 197.47259997303374,
+   "patch004": 197.46929903786312,
+   "patch005": 628.7509021519513,
+   "patch006": 285.6090730472658,
+   "patch007": 628.752533039397,
+   "patch008": 285.6689840896988
+  },
+  "volume": 981985.4627561094,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "layer_fallback_acute_notch": {
+  "cells": "129648",
+  "exit": 0,
+  "failed": "0",
+  "hash": "470d392b677fa78658f5d0fb1ff03f7c0eafff0675d68f420ccd7d361c504e6d",
+  "max_non_ortho": "79.94224505615469",
+  "max_skew": "3.4978153212668706",
+  "patch_areas": {
+   "body": 5.278626331260197,
+   "xmax": 4.0,
+   "xmin": 4.0,
+   "ymax": 4.0,
+   "ymin": 4.0,
+   "zmax": 4.0,
+   "zmin": 4.0
+  },
+  "volume": 7.3851951705893635,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 12
+  }
+ },
+ "layer_rows_airfoil_cut_cells": {
+  "cells": "77930",
+  "exit": 0,
+  "failed": "0",
+  "hash": "b45de326bee3302d3858beb2436fee323876ac18fd9f239747c7f8cb8fbddd92",
+  "max_non_ortho": "69.999900617937499",
+  "max_skew": "2.9340667368903874",
+  "patch_areas": {
+   "bottom": 1.2000000000000008,
+   "front": 47.83671730205095,
+   "inlet": 0.8000000000000004,
+   "outlet": 0.8000000000000004,
+   "top": 1.2000000000000008,
+   "wing_lower": 0.20394363248548084,
+   "wing_upper": 0.20392667136702206
+  },
+  "volume": 4.783666983672894,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "layer_rows_cube_snapped": {
+  "cells": "67576",
+  "exit": 0,
+  "failed": "0",
+  "hash": "b88e48068ad76435d7852cc7f277ea9ded52554b405053887a12b24d868a13e1",
+  "max_non_ortho": "73.645634018800749",
+  "max_skew": "3.4999917923391162",
+  "patch_areas": {
+   "body": 2.1601399732305433,
+   "xmax": 4.0,
+   "xmin": 4.0,
+   "ymax": 4.0,
+   "ymin": 4.0,
+   "zmax": 4.0,
+   "zmin": 4.0
+  },
+  "volume": 7.783994069899055,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "layers_end_on_bare_wall": {
+  "cells": "67658",
+  "exit": 0,
+  "failed": "0",
+  "hash": "7653683d7c0dbaf5a41f93e2399e85b94a1f5444e2c5628e20c4ceab7aa517ad",
+  "max_non_ortho": "74.280711506718532",
+  "max_skew": "3.4078282646238076",
+  "patch_areas": {
+   "bare": 0.00038194298218693684,
+   "box": 0.007361624703961471,
+   "ends": 7.609056731097094e-05,
+   "layered": 0.0006196142111256613
+  },
+  "volume": 3.97927814673875e-05,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "layers_in_a_narrowing_gap_snapped": {
+  "cells": "60215",
+  "exit": 0,
+  "failed": "0",
+  "hash": "e9cb7e569f9325267588796ee02776fdff6c39761005d6e4129f2fc5e9362ee6",
+  "max_non_ortho": "80.080105478355691",
+  "max_skew": "3.1588901648643581",
+  "patch_areas": {
+   "blade": 0.4678181372510044,
+   "ends": 0.7679999942779537,
+   "floor": 0.3839999971389769,
+   "sides": 2.320000066161156
+  },
+  "volume": 0.2784000017166136,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "multipleOrifices": {
+  "cells": "267686",
+  "exit": 0,
+  "failed": "0",
+  "hash": "989f844ea49dc99d6e470a93e46fbb9bfef18a659c0f57edc24934acf4db4a1b",
+  "max_non_ortho": "79.43318727812958",
+  "max_skew": "3.2578015863625263",
+  "patch_areas": {
+   "fixedWalls": 10371.109420453568,
+   "inlet": 490.6770313663127,
+   "outlet": 490.6873367338387
+  },
+  "volume": 49728.81519908265,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "naca0012_blunt_offset_layers": {
   "cells": "118817",
   "exit": 0,
   "failed": "0",
-  "hash": "1ad35866063fdd2ec0567f1ea6669e0259f9531f6f70450f4651f17fd373bea1",
-  "max_non_ortho": "73.290727423166103",
-  "max_skew": "3.4443738161658648",
+  "hash": "a9d9e599af28f149b59d2c5e3cea97672835fba5eecbde63bbaa599d32d76baa",
+  "max_non_ortho": "73.288528533330847",
+  "max_skew": "3.4443738189970281",
   "patch_areas": {
    "bottom": 0.20000000000000015,
-   "front": 3.8356028960346715,
+   "front": 3.835602896034671,
    "inlet": 0.1000000000000001,
-   "lower": 0.10234006937519724,
+   "lower": 0.10234006937518784,
    "outlet": 0.1000000000000001,
    "top": 0.20000000000000015,
-   "upper": 0.10183020275156326
+   "upper": 0.10183020275157287
   },
-  "volume": 0.1917800348496535
+  "volume": 0.19178003484965347,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "naca0012_offset_layers": {
   "cells": "118642",
   "exit": 0,
   "failed": "0",
-  "hash": "89321428a28d6b2c0459abe653026c417b0dc0efa216972882c0cf168c7b677b",
-  "max_non_ortho": "79.795782797421168",
-  "max_skew": "3.444374293823866",
+  "hash": "5922e8a283605bd914ea36c03c6876446b0ff8a1d5a5644185932d07d77c7b0c",
+  "max_non_ortho": "79.795782806511781",
+  "max_skew": "3.4443742966531303",
   "patch_areas": {
    "bottom": 0.20000000000000018,
    "front": 3.8366110664739907,
    "inlet": 0.1000000000000001,
-   "lower": 0.10210193303845227,
+   "lower": 0.10210193303844284,
    "outlet": 0.1000000000000001,
    "top": 0.20000000000000018,
-   "upper": 0.10184406637633889
+   "upper": 0.10184406637634852
   },
-  "volume": 0.19183044300931942
+  "volume": 0.19183044300931945,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "naca0012_offset_layers_target": {
   "cells": "119604",
   "exit": 0,
   "failed": "0",
-  "hash": "49ced501f27871d385e0a1d8836bd87034fb1db2da3e1917a808ee8e9896b83b",
-  "max_non_ortho": "57.400447670384111",
-  "max_skew": "3.4123636681849452",
+  "hash": "a622bd9e550d42818bcc03e4ce8dcd91bbbb00cfca9b17e160017b2bf62e19be",
+  "max_non_ortho": "57.400447693010094",
+  "max_skew": "3.4123636690271737",
   "patch_areas": {
    "bottom": 0.20000000000000018,
    "front": 3.836611654811109,
    "inlet": 0.1000000000000001,
-   "lower": 0.10206878371520765,
+   "lower": 0.10206878371522464,
    "outlet": 0.1000000000000001,
    "top": 0.20000000000000018,
-   "upper": 0.10187730553027377
+   "upper": 0.10187730553025678
   },
-  "volume": 0.19183044887732523
+  "volume": 0.19183044887732523,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "naca0012_sharp_taper": {
+  "cells": "126078",
+  "exit": 0,
+  "failed": "0",
+  "hash": "7281fcc465742a9ff92f95f2530dce7cb30a5d4dd66869f62a48c54f08204f06",
+  "max_non_ortho": "74.921361413439115",
+  "max_skew": "3.3094470309946433",
+  "patch_areas": {
+   "farfield": 0.1963327976395241,
+   "lower": 0.012754144112514873,
+   "side1": 19.547945831428102,
+   "side2": 19.547945761410357,
+   "upper": 0.012739737213578996
+  },
+  "volume": 0.24434696914698822,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "naca0012_wing_tip_offset_layers": {
+  "cells": "184352",
+  "exit": 0,
+  "failed": "0",
+  "hash": "4a358e7edc61c93e03daabbf57a4182516a99994b58f2b423fea1bc003174503",
+  "max_non_ortho": "80.630373680507788",
+  "max_skew": "3.4999900037540641",
+  "patch_areas": {
+   "farfield": 1801.0064009050466,
+   "lower": 1.2210341316336315,
+   "tip": 0.16269376772120026,
+   "upper": 1.2249683553753026
+  },
+  "volume": 7180.311936020001,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "needle_in_symmetry_plane": {
+  "cells": "24350",
+  "exit": 0,
+  "failed": "0",
+  "hash": "223024baff4b6ee3017ec8c90b8b0e1603c92d9165503873acd6f98caa15b744",
+  "max_non_ortho": "78.772820180363979",
+  "max_skew": "3.4602293921826974",
+  "patch_areas": {
+   "body": 0.11607841491724183,
+   "sides": 3.4,
+   "symmetry": 1.128071065769749
+  },
+  "volume": 0.5971226542695923,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 4
+  }
+ },
+ "octahedron_fans_in_blocks": {
+  "cells": "84956",
+  "exit": 0,
+  "failed": "0",
+  "hash": "30e4aacbf344ae980935d82c735dd491b951fc549eff9d7331734c73977193e9",
+  "max_non_ortho": "79.996987499866975",
+  "max_skew": "3.497620801460096",
+  "patch_areas": {
+   "body": 0.43301270189208585,
+   "inlet": 1.44,
+   "outlet": 1.44,
+   "sides": 7.680000000000002
+  },
+  "volume": 2.2831666666666766,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "offset_layers_on_snapped_walls": {
+  "cells": "9748",
+  "exit": 0,
+  "failed": "0",
+  "hash": "ce6821e619c234c6eb5b835cd0560b3ad6d91bb7692131bd9fa5a9d4ae32bf43",
+  "max_non_ortho": "59.696830726520986",
+  "max_skew": "2.4965973309015994",
+  "patch_areas": {
+   "farfield": 13.600000381469727,
+   "floor": 3.7197371702496227,
+   "post": 1.2202305075360014
+  },
+  "volume": 4.659844082812489,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "pocket_cell_of_two_bodies": {
+  "cells": "6662",
+  "exit": 0,
+  "failed": "0",
+  "hash": "6bbd3c520859c39c28551b22dee6921e417aec7db5425b0a5e62c5f651c4d019",
+  "max_non_ortho": "79.548308266020527",
+  "max_skew": "3.4649190516166586",
+  "patch_areas": {
+   "lid": 319.9366157544479,
+   "outer": 1220.1390465595364,
+   "pocket": 47.80393086746802
+  },
+  "volume": 4097.754051499864,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "offShape": 1,
+   "stepFaces": 0
+  }
+ },
+ "pocket_folded_columns": {
+  "cells": "128121",
+  "exit": 0,
+  "failed": "0",
+  "hash": "28ffb851f53ef646e264f90dc163cd4ff6e3fe2704526385364e16af29207e86",
+  "max_non_ortho": "89.070024047050765",
+  "max_skew": "3.5712266789713398",
+  "patch_areas": {
+   "lid": 319.14617089190483,
+   "outer": 1223.7906654773233,
+   "pocket": 157.110667909251
+  },
+  "volume": 4114.928740732606,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 534
+  }
+ },
+ "pocket_narrow_opening": {
+  "cells": "8184",
+  "exit": 0,
+  "failed": "0",
+  "hash": "cba5b403af75af7dba483960413e87c0a1008f68736fc767879a574d94c91d3f",
+  "max_non_ortho": "78.155898392458568",
+  "max_skew": "3.4999986243685952",
+  "patch_areas": {
+   "lid": 318.46602255192965,
+   "outer": 1227.0474569958565,
+   "pocket": 7.329858774978362
+  },
+  "volume": 4078.304623477811,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "pocket_narrow_opening_snapped": {
+  "cells": "8610",
+  "exit": 0,
+  "failed": "0",
+  "hash": "e62bb90e900c664076b2904e398bc4b9e0b0408929747112ce18a6c0d31b1c35",
+  "max_non_ortho": "74.76572849830147",
+  "max_skew": "3.3631601877123605",
+  "patch_areas": {
+   "lid": 323.92844786015115,
+   "outer": 1230.1527417287725,
+   "pocket": 4.305296218685882
+  },
+  "volume": 4082.352840814714,
+  "walls": {
+   "damagedFaces": 21,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "pocket_one_face_left": {
+  "cells": "12841",
+  "exit": 0,
+  "failed": "0",
+  "hash": "0795fba5d03ed2b0b33dd0ce79d46d06392842b5df73b07fdc7257ec7d6a30a9",
+  "max_non_ortho": "78.118465618806667",
+  "max_skew": "3.4955952017144183",
+  "patch_areas": {
+   "lid": 323.4333818868938,
+   "outer": 1225.9268122825451,
+   "pocket": 0.5262050293363391
+  },
+  "volume": 4079.4862434620336,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "offShape": 1,
+   "stepFaces": 0
+  }
+ },
+ "pocket_planner_to_offset": {
+  "cells": "6372",
+  "exit": 0,
+  "failed": "0",
+  "hash": "497a1f04736395f58c802e26f82f47afb5d54483dc99193fd5fc851d8f42ba63",
+  "max_non_ortho": "78.107503066063543",
+  "max_skew": "3.3922816568093612",
+  "patch_areas": {
+   "lid": 312.76545792165666,
+   "outer": 1234.0729495230387,
+   "pocket": 7.652187460223902
+  },
+  "volume": 4075.5015530116907,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "pocket_points_in_one_place_snapped": {
+  "cells": "42732",
+  "exit": 0,
+  "failed": "0",
+  "hash": "a56536984e99d95c5848e8a25c2da729a2132c545ff992d57e315e798eed526d",
+  "max_non_ortho": "83.581908594755816",
+  "max_skew": "3.4092452297057143",
+  "patch_areas": {
+   "lid": 322.7064602060741,
+   "outer": 1231.8071714167086,
+   "pocket": 22.70361786931381
+  },
+  "volume": 4086.2467428281157,
+  "walls": {
+   "damagedFaces": 8,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "prism_12_sides_fans_in_blocks": {
+  "cells": "72684",
+  "exit": 0,
+  "failed": "0",
+  "hash": "e70633c21c8f53879b1fb2eec9526f4fd2e92a0317b3e2afaa07b32c57830d65",
+  "max_non_ortho": "79.877092372498211",
+  "max_skew": "3.4999915044177583",
+  "patch_areas": {
+   "body": 0.4621472735346183,
+   "inlet": 1.44,
+   "outlet": 1.44,
+   "sides": 7.680000000000002
+  },
+  "volume": 2.2806815395867446,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "propeller_cut_cells": {
-  "cells": "458305",
+  "cells": "458217",
   "exit": 0,
   "failed": "0",
-  "hash": "da803f4500fe11233112af05bdc62007b26a0048e222afb8ef9ed8e0c4aaa57c",
-  "max_non_ortho": "78.169742919191066",
-  "max_skew": "3.4979167114143546",
-  "patch_areas": {
-   "inlet": 5.759999999999999,
-   "outlet": 5.759999999999999,
-   "rotor": 1.0705906992510967,
-   "sides": 67.19999999999999
-  },
-  "volume": 40.30231575106177
- },
- "propeller_offset_layers": {
-  "cells": "515238",
-  "exit": 0,
-  "failed": "0",
-  "hash": "3fc7eadbb7c958506fe6c4a5d131a1233920bf40dd2105fc7c767548028c0227",
-  "max_non_ortho": "79.95443192849585",
-  "max_skew": "3.4976082302268883",
+  "hash": "136d7414c699718dd17f6c2d445f8b209e9d3bb42edaad70de5164eb57406466",
+  "max_non_ortho": "78.685788739620747",
+  "max_skew": "3.4999988708840859",
   "patch_areas": {
    "inlet": 5.76,
    "outlet": 5.759999999999999,
-   "rotor": 1.07108032474849,
+   "rotor": 1.0742838225190825,
    "sides": 67.19999999999999
   },
-  "volume": 40.302295525271475
+  "volume": 40.3023136536905,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "propeller_offset_layers": {
+  "cells": "515973",
+  "exit": 0,
+  "failed": "0",
+  "hash": "c7469ae2a7434aef22f9ab9e1741f6127124467bbacc55047261b0d6cf6e6158",
+  "max_non_ortho": "79.884784410795191",
+  "max_skew": "3.4999914676362125",
+  "patch_areas": {
+   "inlet": 5.76,
+   "outlet": 5.759999999999999,
+   "rotor": 1.0713042181521006,
+   "sides": 67.19999999999999
+  },
+  "volume": 40.30229654228521,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "ragged_border_between_patches_snapped": {
+  "cells": "3776",
+  "exit": 0,
+  "failed": "0",
+  "hash": "0551efb73bc966ab979b3391b175e578df4652f3067e2c5b921208091e852c18",
+  "max_non_ortho": "23.347534716444841",
+  "max_skew": "0.68296561020560431",
+  "patch_areas": {
+   "ends": 7.439480434415779,
+   "farfield": 8.0,
+   "skin_high": 1.0266890429931297,
+   "skin_low": 0.8533024485015693
+  },
+  "volume": 3.719673600531334,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "rotor37_coarse": {
-  "cells": "473801",
+  "cells": "403193",
   "exit": 0,
   "failed": "0",
-  "hash": "32188d4cc4bf9f1de8530cd13448a5303133c2b734de9ace8c1b00e4932ce791",
-  "max_non_ortho": "85.038466620194924",
-  "max_skew": "3.494814775734751",
+  "hash": "ebd564623a585e39215173935ecca9f23621dfe78ebc23de52c5d8fa7649d210",
+  "max_non_ortho": "89.861221491165267",
+  "max_skew": "3.4999913038407096",
   "patch_areas": {
-   "blade_1": 0.0005131963800879648,
-   "blade_2": 0.006988094222128467,
-   "blade_3": 0.006621265820906741,
-   "blade_4": 0.0002568183265136109,
-   "hub": 0.013211921123379477,
-   "inlet": 0.003404893251213805,
-   "outlet": 0.006072671899966348,
-   "periodic_1": 0.012958783352513149,
-   "periodic_2": 0.013025512047454713,
-   "shroud": 0.01814806826408569
+   "blade_1": 0.0005920554856310156,
+   "blade_2": 0.007141182310893232,
+   "blade_3": 0.006770012667752019,
+   "blade_4": 0.0003161911972241814,
+   "hub": 0.013216715673403696,
+   "inlet": 0.0034056998332224015,
+   "outlet": 0.006072438748433252,
+   "periodic_1": 0.013099571670164888,
+   "periodic_2": 0.013238341927337294,
+   "shroud": 0.018149521843056127
   },
-  "volume": 0.0009972352894289068
+  "volume": 0.0009978839136962473,
+  "walls": {
+   "damagedFaces": 48,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "round_rim_360_sides_fans_in_blocks": {
+  "cells": "76205",
+  "exit": 0,
+  "failed": "0",
+  "hash": "46a12d2ba3e46ceb49a24ebf4714a6b8790989f782009604865f7a741deb8a33",
+  "max_non_ortho": "79.973400165498134",
+  "max_skew": "3.4953327515451136",
+  "patch_areas": {
+   "body": 0.47492710754892103,
+   "inlet": 1.44,
+   "outlet": 1.44,
+   "sides": 7.680000000000002
+  },
+  "volume": 2.2795898020122443,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "round_rim_72_sides_fans_in_blocks": {
+  "cells": "41695",
+  "exit": 0,
+  "failed": "0",
+  "hash": "39638e5801657ed8b0985f1311898335774689516d23b67b0fd2f3fcdc628ba9",
+  "max_non_ortho": "79.787750322439308",
+  "max_skew": "3.4832304541267449",
+  "patch_areas": {
+   "body": 0.4744753650012955,
+   "inlet": 1.44,
+   "outlet": 1.44,
+   "sides": 7.680000000000002
+  },
+  "volume": 2.2796343773538306,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "sBendOctree": {
-  "cells": "66776",
+  "cells": "66780",
   "exit": 0,
   "failed": "0",
-  "hash": "9df5f0620ff6511a50c32d78d83002bd95a8a45ed9f6e111b7ae1376825d00a3",
-  "max_non_ortho": "73.59587781099934",
-  "max_skew": "3.0816530091954735",
+  "hash": "6ca7b86a73bef78665411911d1279fb291d79a5054d49cf57d46fe7dad3a0374",
+  "max_non_ortho": "64.294926634890274",
+  "max_skew": "2.0798714672270044",
   "patch_areas": {
-   "inlet": 0.3696702332724197,
-   "outlet": 0.3613763281562894,
-   "symm": 7.671824549409644,
-   "walls": 16.261990047043923
+   "inlet": 0.37724848742524736,
+   "outlet": 0.37642748879344334,
+   "symm": 7.724932876292454,
+   "walls": 16.261583105914568
   },
-  "volume": 3.3878677627789253
+  "volume": 3.389723578825297,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "sawOctree": {
-  "cells": "434689",
+  "cells": "437407",
   "exit": 0,
   "failed": "0",
-  "hash": "3f72dbcc7125c8b4250b75c3c4bd880ceb3270f4b829856f0d371af1da47e912",
-  "max_non_ortho": "65.988421643562347",
-  "max_skew": "3.401486996892781",
+  "hash": "cefb1ecac3d42b72777d216975b7225ecad94b24bbd8f86d0a94edd5ac74143c",
+  "max_non_ortho": "75.232176390640277",
+  "max_skew": "3.3452342195011404",
   "patch_areas": {
-   "patch": 1131.7636974222303,
-   "patch000": 359.7779199543486,
-   "patch001": 469.8167085579011,
-   "patch002": 8.104072522073501,
-   "patch003": 381.0538002047383,
-   "patch004": 48.44097440050598,
+   "patch": 1131.9009310070019,
+   "patch000": 360.60061883291655,
+   "patch001": 469.9033223181337,
+   "patch002": 8.153648301389584,
+   "patch003": 381.1447268934287,
+   "patch004": 48.47766681133706,
    "patch005": 17.162950494534535,
-   "patch006": 0.05175369849773949
+   "patch006": 0.12649273147074203
   },
-  "volume": 3456.204162013551
+  "volume": 3456.4451367571965,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "seal_channel": {
+  "cells": "5500",
+  "exit": 0,
+  "failed": "0",
+  "hash": "6d69b01df974ec2eb08acaedb21b5ea9b84ab504b59ed7101fbeaa7e94110679",
+  "max_non_ortho": "66.037514590146699",
+  "max_skew": "2.2500006217517341",
+  "patch_areas": {
+   "duct": 0.009595110796944282
+  },
+  "volume": 6.399608459808063e-05,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "seal_clamp_snapped": {
+  "cells": "11785",
+  "exit": 0,
+  "failed": "0",
+  "hash": "6862e322daf010a07baf48f9a6739b731efc02c72ef93d014be8d3bb92c03c97",
+  "max_non_ortho": "69.466179104609964",
+  "max_skew": "2.9733777488018029",
+  "patch_areas": {
+   "clamp": 0.0034274278250182814,
+   "outer": 0.39290345839483276,
+   "shaft": 0.00786020362158848
+  },
+  "volume": 0.016724045305102152,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "offShape": 1,
+   "stepFaces": 0
+  }
+ },
+ "seal_corner": {
+  "cells": "10451",
+  "exit": 0,
+  "failed": "0",
+  "hash": "2a7a132bbb0c5c41bee82adbaf579318c68d85259a82137c0598363c56a7e1c6",
+  "max_non_ortho": "73.930894968677123",
+  "max_skew": "3.0609908492398894",
+  "patch_areas": {
+   "ell": 0.0058557373772163,
+   "nest": 0.0033974839956400784,
+   "outer": 0.3932160373535165
+  },
+  "volume": 0.016722972505784493,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "seal_hole": {
+  "cells": "7381",
+  "exit": 0,
+  "failed": "0",
+  "hash": "59d547c8bbf2f5b9b765230f61126143d6b2c36af09922b952160d81e19651ff",
+  "max_non_ortho": "73.930894131069692",
+  "max_skew": "3.0609910919811041",
+  "patch_areas": {
+   "block": 0.006399999713897709,
+   "outer": 0.3932160373535165
+  },
+  "volume": 0.016745218392771447,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "seal_lid_snapped": {
+  "cells": "5408",
+  "exit": 0,
+  "failed": "0",
+  "hash": "df4267e4d538f535ce1e5ee391241d73f36c4391d901b65a6fb0c2880260860e",
+  "max_non_ortho": "69.924228028347784",
+  "max_skew": "1.4500876599806829",
+  "patch_areas": {
+   "cup": 0.0036346077957831293,
+   "endA": 0.0010199711089720182,
+   "endB": 0.0010560531695208988,
+   "lid": 0.0008343476750619439,
+   "outer": 0.39321602743148903
+  },
+  "volume": 0.016744699555986942,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "seal_spheres": {
+  "cells": "9003",
+  "exit": 0,
+  "failed": "0",
+  "hash": "06e2eb2c35017e1358b62b7a4a29c3bb9c96b5377eed70a8420d3352eb9eb79f",
+  "max_non_ortho": "74.891355357466693",
+  "max_skew": "3.1844224763040243",
+  "patch_areas": {
+   "ballA": 0.0028464136541896685,
+   "ballB": 0.0026358919321589095,
+   "outer": 0.3932160373535165
+  },
+  "volume": 0.016749049198226337,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "shallow_junction_flat_wall": {
   "cells": "26770",
   "exit": 0,
   "failed": "0",
-  "hash": "e4728d68b444cc470db979187be11f34594069956e6b31f21b193fc68bae173c",
-  "max_non_ortho": "67.210980334799544",
-  "max_skew": "3.4658430341465998",
+  "hash": "31911015d489767ae1a263da45c47f0d00f38dd8db43e206e7d881de9a641ad0",
+  "max_non_ortho": "64.254995406065973",
+  "max_skew": "3.4658430466672425",
   "patch_areas": {
    "inlet": 0.00041999999146352337,
    "outlet": 0.00012510976467651068,
-   "periodic_1": 0.00015770325950080122,
-   "periodic_2": 0.00020570325963698087,
+   "periodic_1": 0.0001577032595008012,
+   "periodic_2": 0.0002057032596369809,
    "top": 9.600000539422043e-05,
    "wall": 0.00031381562565184663
   },
-  "volume": 2.1804391275873725e-06
+  "volume": 2.180439127587373e-06,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "shallow_junction_sphere": {
   "cells": "21614",
   "exit": 0,
   "failed": "0",
-  "hash": "c2a384829c639e1b4e84cf0df31c927b9b99ebd33c07ead1a8d703dceb39ffbb",
-  "max_non_ortho": "76.142593340790057",
-  "max_skew": "3.4687692104044205",
+  "hash": "087257fdbcffbc4841c49636073a4e56bbe9fd8c0d9cd5cd7d104a9775ae52f3",
+  "max_non_ortho": "76.142593386342995",
+  "max_skew": "3.2801140076638675",
   "patch_areas": {
-   "inlet": 0.00014153493470541871,
-   "outlet": 0.0001415833464332429,
-   "sides": 0.000664334478819702,
-   "sphere": 0.000312454317028975
+   "inlet": 0.00014153493470543953,
+   "outlet": 0.00014158334643325993,
+   "sides": 0.0006691117858521509,
+   "sphere": 0.0003124543170289647
   },
-  "volume": 1.495342389469054e-06
+  "volume": 1.4962891487290194e-06,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "shallow_junction_twisted_wall": {
-  "cells": "30760",
+  "cells": "30754",
   "exit": 0,
   "failed": "0",
-  "hash": "9775ba46375fde2361fb083289c4e2791caddb8b14cb47a8bfe10b3122255fea",
-  "max_non_ortho": "74.444644621761526",
-  "max_skew": "3.4976334698022891",
+  "hash": "5504924d9ca4e14c789bdc89745fe9ba709d174931a503bca695a073aaa3c870",
+  "max_non_ortho": "74.433851845225874",
+  "max_skew": "3.4890030237441545",
   "patch_areas": {
    "inlet": 0.0004535998205554288,
-   "outlet": 0.0002232003043264072,
+   "outlet": 0.00022320030658681673,
    "periodic_1": 0.0002623998026471466,
-   "periodic_2": 0.00018879999865356096,
+   "periodic_2": 0.00018879999865216616,
    "top": 9.600000539422042e-05,
-   "wall": 0.00027037416786012953
+   "wall": 0.00027037415019889345
   },
-  "volume": 2.706707192087682e-06
+  "volume": 2.7067072414472763e-06,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "shards_touching_along_a_line": {
+  "cells": "13647",
+  "exit": 0,
+  "failed": "0",
+  "hash": "9191f8bb95b5b0136da569c752f1e3e278ef0fc86f3a1430ae95d8c9bf5e62d0",
+  "max_non_ortho": "78.545908709240095",
+  "max_skew": "3.4999900001487769",
+  "patch_areas": {
+   "b0": 75.91731908309474,
+   "b1": 41.2563772638534,
+   "outer": 2080.0000381469727
+  },
+  "volume": 6360.121306544646,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "singleOrifice": {
   "cells": "76458",
   "exit": 0,
   "failed": "0",
-  "hash": "03a0d5837908d582d924081f2b8c97deec7b031dd6810162f98a0847c2897042",
-  "max_non_ortho": "81.513449307201327",
-  "max_skew": "2.4789438578655973",
+  "hash": "233fd2b73299d14ef018acb79f6a2e9d208c63605f6a4241f7a68a4267f0de8d",
+  "max_non_ortho": "81.413591781417523",
+  "max_skew": "2.4805901977666727",
   "patch_areas": {
-   "fixedWalls": 3076.3479747021684,
-   "inlet": 313.993841030097,
-   "orificeRegion": 59.66394954556086,
-   "outlet": 313.99531242983255
+   "fixedWalls": 3076.3337054279173,
+   "inlet": 313.99384103759724,
+   "orificeRegion": 59.664002426015166,
+   "outlet": 313.99531243622766
   },
-  "volume": 13070.010136703057
+  "volume": 13069.994877885401,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "singleOrifice_legacy": {
   "cells": "79239",
   "exit": 0,
   "failed": "0",
-  "hash": "513e7cb91ff8624760d9053c7e61cecffed607c174a0f02c2f9963233bdae1be",
-  "max_non_ortho": "81.413659906970736",
-  "max_skew": "1.7169253413871011",
+  "hash": "cc27989d7969692d5bdbb0c6761ac520685e93dfb869cf21fd8b8789bae2a10f",
+  "max_non_ortho": "81.185202330066858",
+  "max_skew": "1.7188349667299423",
   "patch_areas": {
-   "fixedWalls": 3076.3353830027645,
-   "inlet": 313.99393267866606,
-   "orificeRegion": 59.66394253958755,
-   "outlet": 313.9953124258863
+   "fixedWalls": 3076.335453898982,
+   "inlet": 313.993932678666,
+   "orificeRegion": 59.663940671389696,
+   "outlet": 313.99531242588625
   },
-  "volume": 13070.011063051626
+  "volume": 13070.012556429276,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
- "sphere_acute_junction": {
-  "cells": "28124",
+ "slot_beside_boundary_cut_cells": {
+  "cells": "1344",
   "exit": 0,
   "failed": "0",
-  "hash": "e5d18a5e50464bf0b1da0036a141658533f98b6ca84eacc0064cd9fe7b3df2f8",
-  "max_non_ortho": "78.922570303137277",
-  "max_skew": "3.4174676499868868",
+  "hash": "b6faa748302749f899f83a215e625348ca469f2156b9b0e26bf8a609ab2420c4",
+  "max_non_ortho": "74.671148882030906",
+  "max_skew": "3.4912376031068262",
   "patch_areas": {
-   "body": 0.8648723973281639,
-   "far": 12.31504039510617
+   "blk0": 0.469080236354035,
+   "floor": 0.31256087634430907,
+   "outer": 2.611161418571002
   },
-  "volume": 4.056555397049202
+  "volume": 0.34548254866238254,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "offShape": 1,
+   "stepFaces": 0
+  }
+ },
+ "speck_inside_one_cell": {
+  "cells": "10079",
+  "exit": 0,
+  "failed": "0",
+  "hash": "7d42bb49e619b10e3e0c00fe213d2e068810702a06a1e9bf4a83865324beab77",
+  "max_non_ortho": "74.467873774897555",
+  "max_skew": "3.2214701567539037",
+  "patch_areas": {
+   "farfield": 7.680000419616704,
+   "probe": 9.599999109798794e-05
+  },
+  "volume": 1.4400000504409283,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "sphere_acute_junction": {
+  "cells": "28128",
+  "exit": 0,
+  "failed": "0",
+  "hash": "2f9ee6e78311360da1b4881e8392a7e3bceb03f33da7ca335778478cb8dd9da1",
+  "max_non_ortho": "78.925406083445083",
+  "max_skew": "3.4940877727565378",
+  "patch_areas": {
+   "body": 0.8649795405646471,
+   "far": 12.31504039844657
+  },
+  "volume": 4.056545162692714,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "sphere_box_snapped": {
   "cells": "22584",
   "exit": 0,
   "failed": "0",
-  "hash": "94ddc178e595d9cdf1763a0aee615d60448ce8ed22aafe3d4e6aee1ad8e425cb",
-  "max_non_ortho": "27.828357109110641",
-  "max_skew": "1.1057026303569355",
+  "hash": "0f9350dffc43e4939f60be75b8125e71b352740c0e48221f1bd5771889eff3d2",
+  "max_non_ortho": "27.794948095320372",
+  "max_skew": "1.1018339731984121",
   "patch_areas": {
    "inlet": 100.0,
    "outlet": 100.0,
    "side": 800.0,
-   "sphere": 3.1252360896724456
+   "sphere": 3.1263846291053516
   },
-  "volume": 1999.481145299999
+  "volume": 1999.480859817923,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
- "sphere_through_curved_boundary": {
-  "cells": "20663",
+ "sphere_in_capped_cylinder_offset_layers": {
+  "cells": "20902",
   "exit": 0,
   "failed": "0",
-  "hash": "130ddfeae0fd3cb3822b7dd9d969ce6c6a43dd0a7edee3d99fc4430dbb049489",
-  "max_non_ortho": "79.388345610997007",
-  "max_skew": "3.4880843342651842",
+  "hash": "3ad7772f8b25d368a4c5d06560109b3680db2b83abfd03ac375d5405de3d4c27",
+  "max_non_ortho": "67.505489822899264",
+  "max_skew": "2.5333905577764408",
   "patch_areas": {
-   "body": 0.6404816972227972,
-   "far": 12.079400174280796
+   "body": 0.7720161021603247,
+   "far": 13.808172226375218
   },
-  "volume": 3.9925744014763658
+  "volume": 3.7002485247317356,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "sphere_through_curved_boundary": {
+  "cells": "20661",
+  "exit": 0,
+  "failed": "0",
+  "hash": "a4229cb6fa7f211cabe1bdd09628408caf35ee82b2ffe435626fd738cb20288d",
+  "max_non_ortho": "79.388345613540082",
+  "max_skew": "3.4319183887839397",
+  "patch_areas": {
+   "body": 0.6404802673433747,
+   "far": 12.079400174275282
+  },
+  "volume": 3.992579904328756,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "sphere_through_two_boundaries": {
   "cells": "29953",
   "exit": 0,
   "failed": "0",
-  "hash": "6c259adc4aa765f1ef5c93b42c5b3de3c0111e66b1d179406f0432b755ab039b",
-  "max_non_ortho": "73.846666471524713",
-  "max_skew": "2.9229797942453097",
+  "hash": "bdbed316c07c7f79eb67dec2cdfb5962eceaa7037f33641d8c21959ca0a60fe0",
+  "max_non_ortho": "54.537448532036471",
+  "max_skew": "3.1074997169305449",
   "patch_areas": {
-   "body": 0.48483917814559174,
-   "xmax": 3.8227125171600123,
+   "body": 0.48487503109103214,
+   "xmax": 3.82271251716003,
    "xmin": 4.0,
-   "ymax": 3.82271251711495,
+   "ymax": 3.822712517114967,
    "ymin": 4.0,
    "zmax": 4.0,
    "zmin": 4.0
   },
-  "volume": 7.940397419081882
+  "volume": 7.940387978664555,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "sphere_wide_junction_trimmed": {
-  "cells": "25345",
+  "cells": "25350",
   "exit": 0,
   "failed": "0",
-  "hash": "4ecdf6e7bb4e431a28a7389e54c1858ec5304e0d251e599a47962bcd6b2d48ff",
-  "max_non_ortho": "79.212675483041195",
-  "max_skew": "3.4197548974925929",
+  "hash": "67386230431480e515b28ed73ea03bc49a7e6065b07e9b6b9e2c2251845d9451",
+  "max_non_ortho": "79.212675482901645",
+  "max_skew": "3.4197548976674388",
   "patch_areas": {
-   "body": 0.296496988275635,
-   "far": 12.285438191604367
+   "body": 0.296509953863199,
+   "far": 12.285442527614382
   },
-  "volume": 4.132256565309565
+  "volume": 4.132253876868119,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "spheres_packed_in_box": {
+  "cells": "270449",
+  "exit": 0,
+  "failed": "0",
+  "hash": "03bf177b46722759c71366570e01887666efd5a2c1f7ffd70c30529590ebca93",
+  "max_non_ortho": "79.307030267255072",
+  "max_skew": "3.498887737786641",
+  "patch_areas": {
+   "box": 48.71657753109314,
+   "spheres": 76.26493663704382
+  },
+  "volume": 13.97818250371618,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "splinters_back_to_back_walls": {
+  "cells": "13360",
+  "exit": 0,
+  "failed": "0",
+  "hash": "0417aa55fbdb73d1678300013daa37ecfa5810edafef4e86f015623644e81d7d",
+  "max_non_ortho": "79.846787098137753",
+  "max_skew": "3.3768087950863546",
+  "patch_areas": {
+   "b0": 89.61790412371977,
+   "b1": 43.529161421135754,
+   "outer": 2079.9999618530273
+  },
+  "volume": 6348.4106246639,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "splinters_offset_layers": {
+  "cells": "16700",
+  "exit": 0,
+  "failed": "0",
+  "hash": "e83d1d87556868ff094086ed8a4062ac9c1dcb87dbf9515cd6aef699bb0b0ab2",
+  "max_non_ortho": "74.15860569652618",
+  "max_skew": "3.4709498119330049",
+  "patch_areas": {
+   "b0": 66.96817759574762,
+   "b1": 29.38106419921136,
+   "outer": 2073.676399896917
+  },
+  "volume": 6353.20416130629,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "splinters_planner_to_offset": {
+  "cells": "11001",
+  "exit": 0,
+  "failed": "0",
+  "hash": "a1720571936b2ceb7b2cb7eecd17c936dee07639fd15c73929875cdfca8ec769",
+  "max_non_ortho": "79.407119085395223",
+  "max_skew": "3.45954101599613",
+  "patch_areas": {
+   "b0": 7.684263627218522,
+   "b1": 8.977642023136182,
+   "outer": 2079.9999618530273
+  },
+  "volume": 6398.127022194263,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "splinters_sliver_face_snapped": {
+  "cells": "8719",
+  "exit": 0,
+  "failed": "0",
+  "hash": "bce494df9bf2de66a33db83c69b217cd2d54fa2d5cc3dbf3f0f48220e8e23937",
+  "max_non_ortho": "75.405781111611574",
+  "max_skew": "3.4901017472319253",
+  "patch_areas": {
+   "b0": 30.10990874038467,
+   "b1": 25.021003298194604,
+   "outer": 2079.9999618530273
+  },
+  "volume": 6388.672149770539,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "splinters_touching_edges": {
+  "cells": "21899",
+  "exit": 0,
+  "failed": "0",
+  "hash": "a02ec4d804efcb79b4ef452867a7c9dfddbea30f146ef505535383e540a0f2ec",
+  "max_non_ortho": "78.72887648800635",
+  "max_skew": "3.4999900004422684",
+  "patch_areas": {
+   "b0": 88.27342950493747,
+   "b1": 14.60236059742435,
+   "outer": 2079.9999618530273
+  },
+  "volume": 6352.16690574775,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 9
+  }
  },
  "swept_wing_fans_in_blocks": {
-  "cells": "122872",
+  "cells": "122894",
   "exit": 0,
   "failed": "0",
-  "hash": "5a84eda7391aa08e4ae4d88b1c121de59548b238b0b5384bbe81dd6ccaf94a98",
-  "max_non_ortho": "74.571262197125776",
-  "max_skew": "3.4942120174140681",
+  "hash": "8195ac8e5f44f6b753c29a05493474fb4e24a8f83267740b43d95d9e104f32e7",
+  "max_non_ortho": "74.714774512164425",
+  "max_skew": "3.2726485027695249",
   "patch_areas": {
    "bottom": 0.2000000000000003,
-   "front": 3.836611869517773,
+   "front": 3.8366118918249894,
    "inlet": 0.10000000000000014,
-   "lower": 0.10241677709482398,
+   "lower": 0.1024167924066337,
    "outlet": 0.10000000000000014,
    "top": 0.2000000000000003,
-   "upper": 0.10219663989034763
+   "upper": 0.10219662127875315
   },
-  "volume": 0.19183056137365595
+  "volume": 0.19183056130295,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "terrain_past_the_domain": {
+  "cells": "37359",
+  "exit": 0,
+  "failed": "0",
+  "hash": "dc80c041ffedd0c507b79245458a88f8c5e246a422c3c1d4ab5286236bb1f6a1",
+  "max_non_ortho": "44.838328633810626",
+  "max_skew": "3.1284962940799876",
+  "patch_areas": {
+   "body": 4.0,
+   "xmax": 3.200000047683716,
+   "xmin": 3.200000047683716,
+   "ymax": 3.200000047683716,
+   "ymin": 3.200000047683716,
+   "zmax": 4.0,
+   "zmin": 0.0
+  },
+  "volume": 6.400000095367432,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "thin_disc_rim_along_grid": {
+  "cells": "8961",
+  "exit": 0,
+  "failed": "0",
+  "hash": "1f7b7b44d8cd7981fdaff46ebbd86c758f105df655449f0b410d0d800863c982",
+  "max_non_ortho": "72.484793294331865",
+  "max_skew": "3.4999913690831614",
+  "patch_areas": {
+   "back": 0.015107483227365789,
+   "blade": 0.01510005689351333,
+   "box": 0.5400000429153451
+  },
+  "volume": 0.02697703678566256,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "thin_plate_beside_offset_layers": {
+  "cells": "148314",
+  "exit": 0,
+  "failed": "0",
+  "hash": "e1426f5b476814ae084e03721fa559d13866c835589f8e45ee31a1ed1bb5b26f",
+  "max_non_ortho": "69.999853112948543",
+  "max_skew": "3.443929689534686",
+  "patch_areas": {
+   "body": 2.0315521173391278,
+   "xmax": 4.0,
+   "xmin": 4.0,
+   "ymax": 4.0,
+   "ymin": 4.0,
+   "zmax": 4.0,
+   "zmin": 4.0
+  },
+  "volume": 7.9920011388288215,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "thin_plate_lost_cut_cells": {
+  "cells": "11397",
+  "exit": 0,
+  "failed": "0",
+  "hash": "09723418975008f8163ee3cd599aa4a317f9dd8b528ccea77981271557bd34ee",
+  "max_non_ortho": "74.467873774897555",
+  "max_skew": "3.4899546206305754",
+  "patch_areas": {
+   "farfield": 7.680000419616704,
+   "plate": 0.5159788585129196
+  },
+  "volume": 1.4380002136997878,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "thin_plate_offset_layers_stl": {
-  "cells": "59337",
+  "cells": "59427",
   "exit": 0,
   "failed": "0",
-  "hash": "d9b421aff38abc93c141b659aa17d774eb52daf8a126af159f55c4ecb00006f8",
-  "max_non_ortho": "79.402143359578545",
-  "max_skew": "3.1730469944040607",
+  "hash": "b9d7df46cd15c51aaa4258692beda138536da794a6833c35aac1fa48ed6b7e1b",
+  "max_non_ortho": "78.528795773223337",
+  "max_skew": "3.2850903559968949",
   "patch_areas": {
-   "body": 2.110547318970037,
+   "body": 2.110899983602388,
    "inlet": 4.0,
    "outlet": 4.0,
    "ymax": 4.0,
@@ -631,17 +1974,22 @@
    "zmax": 4.0,
    "zmin": 4.0
   },
-  "volume": 7.970040851631392
+  "volume": 7.970040647966564,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "thin_plate_sharp_edges": {
-  "cells": "9261",
+  "cells": "9260",
   "exit": 0,
   "failed": "0",
-  "hash": "85d5e48e3274fdd99001fd0010f7a32b1a25cc61de87f9c1eed251fa53b2ed43",
-  "max_non_ortho": "77.591740153120867",
-  "max_skew": "3.4341098858667234",
+  "hash": "0efd1d0c9d11baf7ce923ddd71624fe2f67dfc3978eeaf4f7f936495c8ccb2c1",
+  "max_non_ortho": "77.590893621165165",
+  "max_skew": "3.4640667667082941",
   "patch_areas": {
-   "body": 2.1080643471602567,
+   "body": 2.093962616405518,
    "inlet": 4.0,
    "outlet": 4.0,
    "ymax": 4.0,
@@ -649,17 +1997,68 @@
    "zmax": 4.0,
    "zmin": 4.0
   },
-  "volume": 7.970364268533924
+  "volume": 7.9704889093100055,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "thin_plate_vanishing": {
+  "cells": "136173",
+  "exit": 0,
+  "failed": "0",
+  "hash": "297642f99d6e7768278bd9691281130d1486072a83821b0c576596d195436767",
+  "max_non_ortho": "76.869173173446811",
+  "max_skew": "3.4806097246060261",
+  "patch_areas": {
+   "body": 2.031784353816868,
+   "xmax": 4.0,
+   "xmin": 4.0,
+   "ymax": 4.0,
+   "ymin": 4.0,
+   "zmax": 4.0,
+   "zmin": 4.0
+  },
+  "volume": 7.99200079009007,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
+ },
+ "turned_cube_cut_cells": {
+  "cells": "43068",
+  "exit": 0,
+  "failed": "0",
+  "hash": "83bf493a1dd48d8fc2d4da0e5c6d06b3924f4eb1bc6c20f4ed3989650e511ec3",
+  "max_non_ortho": "77.859683367166539",
+  "max_skew": "3.4817821745393274",
+  "patch_areas": {
+   "body": 2.115403063678155,
+   "xmax": 4.0,
+   "xmin": 4.0,
+   "ymax": 4.0,
+   "ymin": 4.0,
+   "zmax": 4.0,
+   "zmin": 4.0
+  },
+  "volume": 7.785054228416703,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  },
  "wedge_knife_thinning": {
-  "cells": "11334",
+  "cells": "11403",
   "exit": 0,
   "failed": "0",
-  "hash": "d899fb70dba45d2587b12733f8eee275a2492faf90fae16a90665a24a9b2e947",
-  "max_non_ortho": "73.932378813974267",
-  "max_skew": "3.4402197624851918",
+  "hash": "65b0708d60bfeb62365390ee3090fbf23caed45640e45aed293f19ca7af1dced",
+  "max_non_ortho": "73.454114650312391",
+  "max_skew": "3.4351352195915994",
   "patch_areas": {
-   "body": 2.3748123558032086,
+   "body": 2.373935526861173,
    "inlet": 4.0,
    "outlet": 4.0,
    "ymax": 4.0,
@@ -667,6 +2066,11 @@
    "zmax": 4.0,
    "zmin": 4.0
   },
-  "volume": 7.900421571927692
+  "volume": 7.9004213556234095,
+  "walls": {
+   "damagedFaces": 0,
+   "missingPatch": null,
+   "stepFaces": 0
+  }
  }
 }

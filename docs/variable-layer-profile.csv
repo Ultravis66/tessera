@@ -1,0 +1,10 @@
+case,build,stage,wall_s,cpu_s,mean_cpu,calls
+vp,3d3ceb8,step templateGeneration,162.731,2281.442,14.02,8
+vp,55bdf55,step templateGeneration,179.343,2632.120,14.68,8
+vp,3d3ceb8,rebuildIrregularRegions,53.948,76.882,1.43,1
+vp,55bdf55,rebuildIrregularRegions,67.247,101.604,1.51,1
+vp,3d3ceb8,rebuildNeighbours,44.492,67.082,1.51,1
+vp,55bdf55,rebuildNeighbours,56.662,91.269,1.61,1
+vp,3d3ceb8,evaluateOpenFOAMHardQuality(+faceTets),35.870,790.558,22.04,16
+vp,55bdf55,evaluateOpenFOAMHardQuality(+faceTets),45.158,1013.653,22.45,16
+vp,55bdf55,variableFronts,1.313,8.138,6.20,1

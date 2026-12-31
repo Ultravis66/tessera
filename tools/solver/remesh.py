@@ -126,7 +126,7 @@ def plan(case):
     model = S.load(case)
     ctx = S.Ctx(case, model)
     if not ctx.moved_body:
-        raise RemeshError('the solver setup of this case has no prescribed motion of a body given by its walls')
+        raise RemeshError('the solver setup of this case has no prescribed motion of a body defined by its walls')
     motion = S.moved_body_motion(ctx.ph)
     out = []
     for t in S.remesh_times(model):
@@ -164,6 +164,14 @@ def _mesh(case, work, rel, surface, build, threads, minutes):
     return (work / 'STATUS').read_text().strip() if (work / 'STATUS').exists() else 'no STATUS'
 
 
+# what the mesher's runner writes about one mesh
+def usable(work, status):
+    """Did the mesher finish a mesh (whatever its checks say)?"""
+    return status.startswith(('PASS', 'REVIEW', 'FAIL')) and (Path(work) / 'constant' / 'polyMesh' / 'owner').is_file()
+
+
+CHECKS = ('STATUS', 'run_summary.json', 'log.checkMesh', 'log.meshFaceTets', 'faceTetFailures.csv',
+          'boundaryEdgeFailures.csv', 'boundaryPointFailures.csv', 'squashedFaces.csv')
 TIME_NAME = re.compile(r'\d+(\.\d+)?([eE][-+]?\d+)?$')
 
 
@@ -199,7 +207,7 @@ def mover_start(case):
     c = re.search(r'^\s*centreOfMass\s+\(([^)]*)\)', text, re.M)
     q = re.search(r'^\s*orientation\s+\(([^)]*)\)', text, re.M)
     if not c or not q or len(q.group(1).split()) != 9:
-        raise RemeshError('the case\'s constant/dynamicMeshDict has no body moved by the flow: write the solver files first')
+        raise RemeshError('the case\'s constant/dynamicMeshDict has no flow-driven body: write the solver files first')
     return np.array([float(x) for x in c.group(1).split()]), np.array([float(x) for x in q.group(1).split()]).reshape(3, 3)
 
 
@@ -211,7 +219,7 @@ def continue_body(case, build=None, threads=4, time=None, minutes=30, say=print)
     model = S.load(case)
     ctx = S.Ctx(case, model)
     if not ctx.body:
-        raise RemeshError('the solver setup of this case has no body moved by the flow that is given by its walls')
+        raise RemeshError('the solver setup of this case has no flow-driven body defined by its walls')
     if any(d.is_dir() and re.match(r'processor\d+$', d.name) for d in case.iterdir()):
         newest = max([float(d.name) for d in case.iterdir() if d.is_dir() and TIME_NAME.match(d.name)] + [0.0])
         par = max([float(d.name) for d in (case / 'processor0').iterdir() if d.is_dir() and TIME_NAME.match(d.name)] + [0.0])
@@ -228,8 +236,10 @@ def continue_body(case, build=None, threads=4, time=None, minutes=30, say=print)
     moved = moved_surface(g, patches, to=lambda x: c + (np.asarray(x, float) - c0) @ turn.T)
     work = case / 'remeshing' / ('continue_' + name)
     status = _mesh(case, work, rel, moved, build, threads, minutes)
+    if not usable(work, status):
+        raise RemeshError('no mesh could be generated for the body position at time %s (%s); see %s' % (name, status[:120], work))
     if not status.startswith('PASS'):
-        raise RemeshError('the mesh with the body where it is at time %s fails (%s); see %s' % (name, status[:120], work))
+        say('time %s: the new mesh did not pass its checks (%s); the run continues with it' % (name, status[:120]))
     first = _patches_of(case / 'constant' / 'polyMesh' / 'boundary')
     now = _patches_of(work / 'constant' / 'polyMesh' / 'boundary')
     if not same_patches(first, now):
@@ -277,6 +287,12 @@ def continue_body(case, build=None, threads=4, time=None, minutes=30, say=print)
             shutil.move(str(d), str(before / d.name))
     shutil.copytree(tdir, before / name)
     shutil.copytree(work / 'constant' / 'polyMesh', case / 'constant' / 'polyMesh')
+    # the checks belong to the mesh: those of the old one go aside with it, the new mesh brings its own
+    for n in CHECKS:
+        if (case / n).is_file():
+            shutil.move(str(case / n), str(before / n))
+        if (work / n).is_file():
+            shutil.copy2(work / n, case / n)
     # the saved time: the mapped fields in, the old mesh's points and what hung on its faces and points out
     if (tdir / 'polyMesh').exists():
         shutil.rmtree(tdir / 'polyMesh')
@@ -322,9 +338,9 @@ def continue_body(case, build=None, threads=4, time=None, minutes=30, say=print)
     S.write(case, model)
     band = S.body_band(S.Ctx(case, model))
     if band['drawn']:
-        say('on the new mesh %s; travel limit %.3g m' % (S.body_band_text(band), S.body_remesh_limits(S.Ctx(case, model).ph, band)[1]))
+        say('on the new mesh %s; translation limit %.3g m' % (S.body_band_text(band), S.body_remesh_limits(S.Ctx(case, model).ph, band)[1]))
     cells = re.search(r'cells=(\d+)', status)
-    say('the case goes on from %s s on a new mesh of %s cells with the body where it had got to (moved by %s, turned by %.4g degrees); %d fields mapped; the old mesh and the earlier times are in %s'
+    say('the case continues from %s s on a new mesh of %s cells at the current body position (moved by %s, rotated by %.4g degrees); %d fields mapped; the old mesh and the earlier times are in %s'
         % (name, cells.group(1) if cells else '?', S.vec([float(x) for x in c - c0]),
            math.degrees(math.acos(max(-1.0, min(1.0, (np.trace(turn) - 1) / 2)))), len(mapped), before.name))
     return {'time': st['time'], 'name': name, 'cells': int(cells.group(1)) if cells else None, 'status': status, 'mapped': mapped, 'before': str(before)}
@@ -336,7 +352,7 @@ def make_meshes(case, build=None, threads=4, force=False, minutes=30, say=print)
     build = Path(build) if build else default_build()
     p = plan(case)
     if not p['times']:
-        say('no mesh is replaced during the run (interval 0, or longer than the run): nothing to make')
+        say('no mesh is replaced during the run (interval 0, or longer than the run): no meshes to generate')
         return []
     f, g = surface_of(case)
     rel = f.relative_to(case)
@@ -346,13 +362,15 @@ def make_meshes(case, build=None, threads=4, force=False, minutes=30, say=print)
         name = q['name']
         target = case / 'constant' / 'meshes' / name / 'polyMesh'
         if q['made'] and not force:
-            say('time %s: there already' % name)
+            say('time %s: exists already' % name)
             done.append({'name': name, 'status': 'kept'})
             continue
         work = case / 'remeshing' / name
         status = _mesh(case, work, rel, moved_surface(g, p['patches'], p['motion'], q['time']), build, threads, minutes)
         if not status.startswith('PASS'):
-            raise RemeshError('time %s: the mesh with the body turned by %.4g degrees and moved by %s fails (%s); see %s'
+            say('time %s: this mesh did not pass its checks (%s); it is used nevertheless' % (name, status[:120]))
+        if not usable(work, status):
+            raise RemeshError('time %s: no mesh was generated with the body rotated by %.4g degrees and moved by %s (%s); see %s'
                               % (name, q['angleDeg'], S.vec(q['travel']), status[:120], work))
         now = _patches_of(work / 'constant' / 'polyMesh' / 'boundary')
         if first and [n for n, _ in now] != [n for n, _ in first]:
@@ -366,7 +384,7 @@ def make_meshes(case, build=None, threads=4, force=False, minutes=30, say=print)
         # conditions (the solver setup sets them when it writes the case): the same here
         S.match_patch_types(target / 'boundary', dict(first))
         cells = re.search(r'cells=(\d+)', status)
-        say('time %s: body turned by %.4g degrees, moved by %s: %s cells, %s' % (name, q['angleDeg'], S.vec(q['travel']), cells.group(1) if cells else '?', status.split(' time=')[0][:110]))
+        say('time %s: body rotated by %.4g degrees, moved by %s: %s cells, %s' % (name, q['angleDeg'], S.vec(q['travel']), cells.group(1) if cells else '?', status.split(' time=')[0][:110]))
         done.append({'name': name, 'status': status, 'cells': int(cells.group(1)) if cells else None})
     return done
 

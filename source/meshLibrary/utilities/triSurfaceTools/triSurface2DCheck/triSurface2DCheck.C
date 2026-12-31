@@ -25,6 +25,7 @@ Description
 
 \*---------------------------------------------------------------------------*/
 
+#include "safeEigen.H"
 #include "triSurface2DCheck.H"
 #include "triSurfModifier.H"
 #include "boundBox.H"
@@ -71,7 +72,7 @@ bool triSurface2DCheck::is2DSurface() const
 {
     const pointField& points = surf_.points();
 
-    const vector eigenVal = eigenValues(covarianceMatrix_);
+    const vector eigenVal = safeEigenValues(covarianceMatrix_);
 
     //- the smallest eigenvalue must be zero in case all face normals
     //- lie in a plane
@@ -88,8 +89,8 @@ bool triSurface2DCheck::is2DSurface() const
     //- eigenVectors spanning the plane
     const vector n
     (
-        vector(eigenVectors(covarianceMatrix_).xy(), eigenVectors(covarianceMatrix_).yy(), eigenVectors(covarianceMatrix_).zy()) ^
-        vector(eigenVectors(covarianceMatrix_).xz(), eigenVectors(covarianceMatrix_).yz(), eigenVectors(covarianceMatrix_).zz())
+        vector(safeEigenVectors(covarianceMatrix_).xy(), safeEigenVectors(covarianceMatrix_).yy(), safeEigenVectors(covarianceMatrix_).zy()) ^
+        vector(safeEigenVectors(covarianceMatrix_).xz(), safeEigenVectors(covarianceMatrix_).yz(), safeEigenVectors(covarianceMatrix_).zz())
     );
 
     //- check if the plane is in the x-y plane of the coordinate system

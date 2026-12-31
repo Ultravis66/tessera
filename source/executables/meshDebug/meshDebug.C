@@ -58,6 +58,7 @@ Usage
 #include "polyMesh.H"
 #include "primitiveMeshCheck.H"
 #include "polyMeshTetDecomposition.H"
+#include "flatFaces.H"
 #include "faceSet.H"
 #include "cellSet.H"
 #include "OFstream.H"
@@ -139,28 +140,29 @@ int main(int argc, char *argv[])
     const polyBoundaryMesh& patches = mesh.boundaryMesh();
 #endif
 
-    const scalarField skew
-    (
-        meshCheck::faceSkewness
+    // The GUI requests a separate gap report per named clearance. Avoid
+    // computing three full-volume diagnostics again on every such walk.
+    // The independent meshFaceTets decision in the runner still applies.
+    scalarField skew, ortho;
+    labelHashSet badTets;
+    if (!args.optionFound("gapCells") || args.optionFound("catalog") || args.optionFound("probe"))
+    {
+        skew = meshCheck::faceSkewness
         (
             mesh, mesh.points(), mesh.faceCentres(), mesh.faceAreas(), mesh.cellCentres()
-        )
-    );
-    const scalarField ortho
-    (
-        meshCheck::faceOrthogonality(mesh, mesh.faceAreas(), mesh.cellCentres())
-    );
+        );
+        ortho = meshCheck::faceOrthogonality(mesh, mesh.faceAreas(), mesh.cellCentres());
+        polyMeshTetDecomposition::checkFaceTets
+        (
+            mesh, polyMeshTetDecomposition::minTetQuality, false, &badTets
+        );
+    }
     auto nonOrtho = [&](const label facei)
     {
         return facei < nInternal
             ? toDegrees(Foam::acos(min(scalar(1), max(scalar(-1), ortho[facei]))))
             : scalar(0);
     };
-    labelHashSet badTets;
-    polyMeshTetDecomposition::checkFaceTets
-    (
-        mesh, polyMeshTetDecomposition::minTetQuality, false, &badTets
-    );
     auto patchName = [&](const label facei) -> word
     {
         if (facei < nInternal) return word("internal");
@@ -217,6 +219,22 @@ int main(int argc, char *argv[])
             scalarField v(ids.size());
             forAll(ids, i) v[i] = skew[ids[i]];
             entry("faceTetFailures", "face", "skewness", ids, v);
+        }
+        // faces squashed to a line, by the test of meshFaceTets (value: their length)
+        {
+            DynamicList<label> ids;
+            DynamicList<scalar> v;
+            forAll(mesh.faces(), facei)
+            {
+                const face& g = mesh.faces()[facei];
+                if (!flatFaces::squashed(mesh.points(), g)) continue;
+                scalar l2;
+                vector area;
+                flatFaces::measure(mesh.points(), g, l2, area);
+                ids.append(facei);
+                v.append(Foam::sqrt(l2));
+            }
+            if (ids.size()) entry("squashedFaces", "face", "length", ids, scalarField(v));
         }
         // the sets written by checkMesh -writeSets
         const fileName setDir = mesh.time().path()/"constant"/"polyMesh"/"sets";
@@ -319,10 +337,17 @@ int main(int argc, char *argv[])
         const polyPatch& A = patches[pA];
         std::vector<label> count(A.size(), -1);
         std::vector<scalar> gapLen(A.size(), -1);
-        std::vector<word> endedOn(A.size());
+        // Read the lazily built addressing before entering the parallel region.
+        const auto& cells = mesh.cells();
+        const label firstB = patches[pB].start();
+        const label lastB = firstB + patches[pB].size();
+        std::vector<label> ends(A.size(), -1);
         // crossing distances along the ray for a sample of faces (cell heights)
         const label sampleEvery = max(label(1), A.size()/40);
-        std::map<label, std::vector<scalar>> profile;
+        std::vector<std::vector<scalar>> profile(A.size()/sampleEvery + 1);
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic,64) if(A.size()>=512)
+        #endif
         forAll(A, i)
         {
             const label f0 = A.start() + i;
@@ -335,20 +360,34 @@ int main(int argc, char *argv[])
             {
                 label exitFace = -1;
                 scalar tNext = GREAT;
-                for (const label g : mesh.cells()[c])
+                for (const label g : cells[c])
                 {
                     if (g == entry) continue;
                     const scalar tt = cross(g, p0, d, t + eps);
                     if (tt < tNext) { tNext = tt; exitFace = g; }
                 }
-                if (exitFace < 0) { endedOn[i] = "lost"; break; }
-                if (i % sampleEvery == 0) profile[i].push_back(tNext);
+                if (exitFace < 0) break;
+                if (i % sampleEvery == 0) profile[i/sampleEvery].push_back(tNext);
                 t = tNext;
                 if (exitFace >= nInternal)
                 {
-                    const label pp = patches.whichPatch(exitFace);
-                    endedOn[i] = patches[pp].name();
-                    if (pp == pB) { count[i] = n; gapLen[i] = t; }
+                    ends[i] = exitFace;
+                    if (exitFace < firstB || exitFace >= lastB) break;
+                    // Match gapFill::cellsAcross. A transverse exit or a
+                    // neighbour sharing a corner does not span a passage.
+                    const scalar area = mag(fA[exitFace]);
+                    if (area <= VSMALL || (d & fA[exitFace]) < 0.5*area)
+                    {
+                        ends[i] = -2;
+                        break;
+                    }
+                    bool adjacent = false;
+                    for (const label a : faces[f0])
+                        for (const label b : faces[exitFace])
+                            if (a == b) adjacent = true;
+                    if (adjacent) { ends[i] = -3; break; }
+                    count[i] = n;
+                    gapLen[i] = t;
                     break;
                 }
                 c = own[exitFace] == c ? nei[exitFace] : own[exitFace];
@@ -359,13 +398,20 @@ int main(int argc, char *argv[])
 
         std::map<label, label> hist;
         std::map<word, label> other;
-        label reached = 0, off = 0;
+        label reached = 0, off = 0, firstMiss = -1;
         scalar cMin = GREAT, cMax = 0, cSum = 0, gMin = GREAT, gMax = 0;
         faceSet offSet(mesh, "gapCellsOffTarget", A.size() / 4 + 1);
         std::vector<label> offList;
         forAll(A, i)
         {
-            if (count[i] < 0) { ++other[endedOn[i]]; continue; }
+            if (count[i] < 0)
+            {
+                if (firstMiss < 0) firstMiss = A.start()+i;
+                const word reason = ends[i] >= nInternal ? patches[patches.whichPatch(ends[i])].name()
+                    : word(ends[i] == -3 ? "sharedVertex" : ends[i] == -2 ? "transverse" : "lost");
+                ++other[reason];
+                continue;
+            }
             ++reached;
             ++hist[count[i]];
             cMin = min(cMin, scalar(count[i])); cMax = max(cMax, scalar(count[i])); cSum += count[i];
@@ -385,6 +431,8 @@ int main(int argc, char *argv[])
         os  << "{\"from\":" << str(gp[0]).c_str() << ",\"to\":" << str(gp[1]).c_str()
             << ",\"target\":" << target << ",\"faces\":" << A.size()
             << ",\"reached\":" << reached << ",\"offTarget\":" << off;
+        if (firstMiss >= 0)
+            os << ",\"firstMiss\":" << vec(fC[firstMiss]).c_str();
         if (reached)
             os  << ",\"cells\":{\"min\":" << num(cMin).c_str() << ",\"max\":" << num(cMax).c_str()
                 << ",\"mean\":" << num(cSum / reached).c_str() << "}"
@@ -404,11 +452,11 @@ int main(int argc, char *argv[])
         }
         os  << "],\"profiles\":[";
         bool firstP = true;
-        for (const auto& kv : profile)
+        for (label i = 0; i < A.size(); i += sampleEvery)
         {
-            if (count[kv.first] < 0) continue;
-            os  << (firstP ? "" : ",") << "{\"face\":" << A.start() + kv.first << ",\"crossings\":[";
-            for (size_t k = 0; k < kv.second.size(); ++k) os << (k ? "," : "") << num(kv.second[k]).c_str();
+            if (count[i] < 0) continue;
+            os  << (firstP ? "" : ",") << "{\"face\":" << A.start() + i << ",\"crossings\":[";
+            for (size_t k = 0; k < profile[i/sampleEvery].size(); ++k) os << (k ? "," : "") << num(profile[i/sampleEvery][k]).c_str();
             os  << "]}";
             firstP = false;
         }

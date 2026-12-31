@@ -1,0 +1,99 @@
+run,build,case,label,path,method,threads,patch,area_error_pct,p95_source_um,layered_pct,full_pct,first_p5_um,first_um,first_p95_um,layers
+verified,3d3ceb8,elbow_90degree,Elbow,snapped,legacyEnhanced,32,fixedWalls,-0.033065442708324344,126168.34191,99.86914442480841,96.93611296777563,9131.214597,21754.133476,130200.398054,5
+verified,3d3ceb8,elbow_90degree,Elbow,snapped,legacyEnhanced,32,inlet,-2.438220891181142,1867.55245,99.94997341945898,99.65596788742499,12002.326748,49807.618486,137700.745257,5
+verified,3d3ceb8,elbow_90degree,Elbow,snapped,legacyEnhanced,32,outlet,-1.5227363549175754,29575.20282,99.96731482538667,98.3517113668082,19306.74425,50271.354507,101246.533989,5
+verified,3d3ceb8,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,bottom,8.881784197001252e-14,0.0,,,,,,
+verified,3d3ceb8,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,front,0.00018247626401013406,0.0,,,,,,
+verified,3d3ceb8,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,inlet,2.220446049250313e-14,0.0,,,,,,
+verified,3d3ceb8,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,outlet,2.220446049250313e-14,0.0,,,,,,
+verified,3d3ceb8,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,top,8.881784197001252e-14,0.0,,,,,,
+verified,3d3ceb8,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,wing_lower,-0.0012918039451359498,36.3001,99.92062454242064,99.59221957042755,224.182576,1180.668706,2431.697591,5
+verified,3d3ceb8,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,wing_upper,-0.012784982139701917,39.76,99.94265426106088,99.63116516625243,247.277098,660.058604,2523.096613,5
+verified,3d3ceb8,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,bottom,6.661338147750939e-14,0.0,,,,,,
+verified,3d3ceb8,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,front,0.0003257217565666437,0.0,,,,,,
+verified,3d3ceb8,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,inlet,8.881784197001252e-14,0.0,,,,,,
+verified,3d3ceb8,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,lower,0.12268577476297615,9.43271,99.99487004451576,99.97057049112692,395.527971,400.680484,402.739893,8
+verified,3d3ceb8,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,outlet,8.881784197001252e-14,0.0,,,,,,
+verified,3d3ceb8,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,top,6.661338147750939e-14,0.0,,,,,,
+verified,3d3ceb8,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,upper,-0.12991106827913157,13.75256,100.0,99.97241168953883,395.653403,400.89445,402.577337,8
+verified,3d3ceb8,naca0012_wing_tip_offset_layers,NACA 0012 tip,cut,offsetLayers,32,farfield,-0.10293046758111934,13813.03761,,,,,,
+verified,3d3ceb8,naca0012_wing_tip_offset_layers,NACA 0012 tip,cut,offsetLayers,32,lower,-0.21087923418841026,99.22331,99.66406455851423,98.5837547699626,107.046303,393.919585,400.393031,12
+verified,3d3ceb8,naca0012_wing_tip_offset_layers,NACA 0012 tip,cut,offsetLayers,32,tip,-0.20516676243323984,0.0,97.08092164860395,91.84684559068371,71.899963,174.118497,393.938595,12
+verified,3d3ceb8,naca0012_wing_tip_offset_layers,NACA 0012 tip,cut,offsetLayers,32,upper,0.11003674444545197,130.36015,99.61262749136354,98.44669815500022,110.622905,397.714845,400.592042,12
+verified,3d3ceb8,prop1,Propeller 1.0,cut,offsetLayers,32,Propeller,-0.1603437386636486,43.68988,98.2481431772628,73.97305215422514,9.950627,10.000208,10.896541,14
+verified,3d3ceb8,prop1,Propeller 1.0,cut,offsetLayers,32,interface,-0.005134179036947462,73.99243,,,,,,
+verified,3d3ceb8,propeller_offset_layers,Small propeller,cut,offsetLayers,32,inlet,0.0,0.0,,,,,,
+verified,3d3ceb8,propeller_offset_layers,Small propeller,cut,offsetLayers,32,outlet,0.0,0.0,,,,,,
+verified,3d3ceb8,propeller_offset_layers,Small propeller,cut,offsetLayers,32,rotor,-0.3030612690089862,129.45899,98.08170910765182,89.57225403712675,197.54318,199.952563,204.817925,8
+verified,3d3ceb8,propeller_offset_layers,Small propeller,cut,offsetLayers,32,sides,-2.220446049250313e-14,0.0,,,,,,
+verified,3d3ceb8,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,blade_1,-16.51196121850952,616.46451,85.32698737275012,2.864669845256259,2.101312,2.933762,38.116573,2
+verified,3d3ceb8,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,blade_2,-2.2004873922904955,62.06287,97.24313500432594,7.107985957717869,2.390316,2.968905,3.096838,14
+verified,3d3ceb8,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,blade_3,-3.500638983924109,81.15786,97.5656250212152,5.406299813167014,2.233104,2.968509,3.105512,14
+verified,3d3ceb8,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,blade_4,-23.509424731490892,531.43856,76.42173059440252,0.2959530290206538,1.930008,2.859706,91.710255,2
+verified,3d3ceb8,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,hub,-0.17203838965054175,17.89246,96.71051035541319,2.0697509088655597,2.36868,2.931435,3.048991,14
+verified,3d3ceb8,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,inlet,0.0032922413044422782,3.95479,,,,,,
+verified,3d3ceb8,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,outlet,-0.01518384403806916,0.12415,,,,,,
+verified,3d3ceb8,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,periodic_1,-2.268910171629279,0.06988,,,,,,
+verified,3d3ceb8,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,periodic_2,-1.7119879542829786,0.38836,,,,,,
+verified,3d3ceb8,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,shroud,-0.06784758929564427,18.78451,97.18670645645103,1.5972823865806838,2.373577,2.938338,3.038127,14
+verified,3d3ceb8,sphere_box_snapped,Snapped sphere,snapped,legacyEnhanced,32,inlet,0.0,0.0,,,,,,
+verified,3d3ceb8,sphere_box_snapped,Snapped sphere,snapped,legacyEnhanced,32,outlet,0.0,0.0,,,,,,
+verified,3d3ceb8,sphere_box_snapped,Snapped sphere,snapped,legacyEnhanced,32,side,0.0,0.0,,,,,,
+verified,3d3ceb8,sphere_box_snapped,Snapped sphere,snapped,legacyEnhanced,32,sphere,-0.31054250453932397,1586.61954,99.5143718043391,99.5143718043391,9518.438848,12381.843191,15365.665806,3
+vpcheck,3d3ceb8,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,bladeEdges,-0.00020986571700465362,4.73217,99.35590303670483,77.30346847135563,1.497687,3.224575,14.722082,14
+vpcheck,3d3ceb8,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,bladeThin,-0.17278078387247264,3.7022,98.60006509645333,71.45962078047744,1.478702,1.802093,13.582083,14
+vpcheck,3d3ceb8,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,blades,-0.05325161535856271,4.99552,99.2248709076437,81.48694424979429,1.499121,14.977201,98.965362,14
+vpcheck,3d3ceb8,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,farfield,-0.038654187798070616,1162.95082,,,,,,
+vpcheck,3d3ceb8,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,hub,-0.03377664805269687,27.06098,,,,,,
+vpcheck,3d3ceb8,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,inlet,-0.02471297600569189,0.0,,,,,,
+vpcheck,3d3ceb8,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,outlet,-0.025907270862346454,0.0,,,,,,
+vpcheck,3d3ceb8,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,shaft,-0.21579684532011534,101.26153,,,,,,
+checked,checked,elbow_90degree,Elbow,snapped,legacyEnhanced,32,fixedWalls,-0.033065442708324344,126168.34191,99.86914442480841,96.93611296777563,9131.214597,21754.133476,130200.398054,5
+checked,checked,elbow_90degree,Elbow,snapped,legacyEnhanced,32,inlet,-2.438220891181142,1867.55245,99.94997341945898,99.65596788742499,12002.326748,49807.618486,137700.745257,5
+checked,checked,elbow_90degree,Elbow,snapped,legacyEnhanced,32,outlet,-1.5227363549175754,29575.20282,99.96731482538667,98.3517113668082,19306.74425,50271.354507,101246.533989,5
+checked,checked,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,bottom,8.881784197001252e-14,0.0,,,,,,
+checked,checked,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,front,0.00018247626401013406,0.0,,,,,,
+checked,checked,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,inlet,2.220446049250313e-14,0.0,,,,,,
+checked,checked,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,outlet,2.220446049250313e-14,0.0,,,,,,
+checked,checked,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,top,8.881784197001252e-14,0.0,,,,,,
+checked,checked,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,wing_lower,-0.0012918039451359498,36.3001,99.92062454242064,99.59221957042755,224.182576,1180.668706,2431.697591,5
+checked,checked,layer_rows_airfoil_cut_cells,Airfoil,cut,legacyEnhanced,32,wing_upper,-0.012784982139701917,39.76,99.94265426106088,99.63116516625243,247.277098,660.058604,2523.096613,5
+checked,checked,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,bottom,6.661338147750939e-14,0.0,,,,,,
+checked,checked,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,front,0.0003257217565666437,0.0,,,,,,
+checked,checked,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,inlet,8.881784197001252e-14,0.0,,,,,,
+checked,checked,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,lower,0.12268577476297615,9.43271,99.99487004451576,99.97057049112692,395.527971,400.680484,402.739893,8
+checked,checked,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,outlet,8.881784197001252e-14,0.0,,,,,,
+checked,checked,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,top,6.661338147750939e-14,0.0,,,,,,
+checked,checked,naca0012_blunt_offset_layers,Blunt NACA 0012,cut,offsetLayers,32,upper,-0.12991106827913157,13.75256,100.0,99.97241168953883,395.653403,400.89445,402.577337,8
+checked,checked,prop1,Propeller 1.0,cut,offsetLayers,32,Propeller,-0.1603437386636486,43.68988,98.2481431772628,73.97305215422514,9.950627,10.000208,10.896541,14
+checked,checked,prop1,Propeller 1.0,cut,offsetLayers,32,interface,-0.005134179036947462,73.99243,,,,,,
+checked,checked,propeller_offset_layers,Small propeller,cut,offsetLayers,32,inlet,0.0,0.0,,,,,,
+checked,checked,propeller_offset_layers,Small propeller,cut,offsetLayers,32,outlet,0.0,0.0,,,,,,
+checked,checked,propeller_offset_layers,Small propeller,cut,offsetLayers,32,rotor,-0.3030612690089862,129.45899,98.08170910765182,89.57225403712675,197.54318,199.952563,204.817925,8
+checked,checked,propeller_offset_layers,Small propeller,cut,offsetLayers,32,sides,-2.220446049250313e-14,0.0,,,,,,
+checked,checked,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,blade_1,-16.51196121850952,616.46451,85.32698737275012,2.864669845256259,2.101312,2.933762,38.116573,2
+checked,checked,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,blade_2,-2.2004873922904955,62.06287,97.24313500432594,7.107985957717869,2.390316,2.968905,3.096838,14
+checked,checked,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,blade_3,-3.500638983924109,81.15786,97.5656250212152,5.406299813167014,2.233104,2.968509,3.105512,14
+checked,checked,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,blade_4,-23.509424731490892,531.43856,76.42173059440252,0.2959530290206538,1.930008,2.859706,91.710255,2
+checked,checked,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,hub,-0.17203838965054175,17.89246,96.71051035541319,2.0697509088655597,2.36868,2.931435,3.048991,14
+checked,checked,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,inlet,0.0032922413044422782,3.95479,,,,,,
+checked,checked,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,outlet,-0.01518384403806916,0.12415,,,,,,
+checked,checked,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,periodic_1,-2.268910171629279,0.06988,,,,,,
+checked,checked,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,periodic_2,-1.7119879542829786,0.38836,,,,,,
+checked,checked,rotor37_coarse,Rotor 37,snapped,constraintPlanner,32,shroud,-0.06784758929564427,18.78451,97.18670645645103,1.5972823865806838,2.373577,2.938338,3.038127,14
+checked,checked,sphere_box_snapped,Snapped sphere,snapped,legacyEnhanced,32,inlet,0.0,0.0,,,,,,
+checked,checked,sphere_box_snapped,Snapped sphere,snapped,legacyEnhanced,32,outlet,0.0,0.0,,,,,,
+checked,checked,sphere_box_snapped,Snapped sphere,snapped,legacyEnhanced,32,side,0.0,0.0,,,,,,
+checked,checked,sphere_box_snapped,Snapped sphere,snapped,legacyEnhanced,32,sphere,-0.31054250453932397,1586.61954,99.5143718043391,99.5143718043391,9518.438848,12381.843191,15365.665806,3
+production,production,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,bladeEdges,-0.00020841698195050995,4.73217,99.35590304371144,77.3021875599381,1.497686,3.224544,14.722074,14
+production,production,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,bladeThin,-0.17278078387247264,3.7022,98.60006509645333,71.46327194530609,1.478702,1.802093,13.582083,14
+production,production,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,blades,-0.05325161535856271,4.99552,99.2248709076437,81.48447268777927,1.499121,14.977201,98.965362,14
+production,production,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,farfield,-0.038654187798070616,1162.95082,,,,,,
+production,production,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,hub,-0.03377664805269687,27.06098,,,,,,
+production,production,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,inlet,-0.02471297600569189,0.0,,,,,,
+production,production,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,outlet,-0.025907270862346454,0.0,,,,,,
+production,production,vp,Propeller 2.0 (VP1304),cut,offsetLayers,32,shaft,-0.21579684532011534,101.26153,,,,,,
+wingrecord,wingrecord,naca0012_wing_tip_offset_layers,NACA 0012 tip,cut,offsetLayers,32,farfield,-0.10293046758111934,13813.03761,,,,,,
+wingrecord,wingrecord,naca0012_wing_tip_offset_layers,NACA 0012 tip,cut,offsetLayers,32,lower,-0.21087923418841026,99.22331,99.66406455851423,98.5837547699626,107.046303,393.919585,400.393031,12
+wingrecord,wingrecord,naca0012_wing_tip_offset_layers,NACA 0012 tip,cut,offsetLayers,32,tip,-0.20516676243323984,0.0,97.08092164860395,91.84684559068371,71.899963,174.118497,393.938595,12
+wingrecord,wingrecord,naca0012_wing_tip_offset_layers,NACA 0012 tip,cut,offsetLayers,32,upper,0.11003674444545197,130.36015,99.61262749136354,98.44669815500022,110.622905,397.714845,400.592042,12

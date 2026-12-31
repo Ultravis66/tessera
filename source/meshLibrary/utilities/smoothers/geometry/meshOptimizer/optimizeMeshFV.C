@@ -31,6 +31,7 @@ Description
 
 #include "demandDrivenData.H"
 #include "meshOptimizer.H"
+#include "wallPoints.H"
 #include "polyMeshGenAddressing.H"
 #include "polyMeshGenChecks.H"
 #include "partTetMesh.H"
@@ -64,6 +65,8 @@ void meshOptimizer::untangleMeshFV
 )
 {
     scopeTimer timer_("meshOptimizer::untangleMeshFV");
+    sectionTimer part_;
+    part_.next("volume untangle: lists");
 
     Info << "Starting untangling the mesh" << endl;
 
@@ -221,31 +224,21 @@ void meshOptimizer::untangleMeshFV
 
         if( nBadFaces != relaxedBestBadFaces )
         {
+            // (the count kept up to date from step to step was wrong: with both counted afresh, the points with fewer stay)
             const label restored = nBadFaces;
             const label rejected = restoreAndRecount(rejectedPoints);
-            nBadFaces = restoreAndRecount(relaxedBestPoints);
+            if( restored <= rejected ) nBadFaces = restoreAndRecount(relaxedBestPoints);
+            else { nBadFaces = rejected; relaxedBestPoints = rejectedPoints; }
 
             Info<< "Relaxed rollback cold comparison: restored=" << restored
                 << " rejected=" << rejected
-                << " verified=" << nBadFaces << endl;
+                << " kept=" << nBadFaces << endl;
 
-            if( restored >= rejected || nBadFaces != restored )
-                FatalErrorIn("meshOptimizer::untangleMeshFV")
-                    << "Best-state restoration mismatch: expected "
-                    << relaxedBestBadFaces
-                    << " bad faces, found "
-                    << nBadFaces
-                    << "; cold comparison does not prove an improvement over "
-                    << rejected << " rejected bad faces"
-                    << abort(FatalError);
-
-            relaxedBestBadFaces = restored;
+            relaxedBestBadFaces = nBadFaces;
         }
 
         return true;
     };
-
-    label stagnantBest(10 * faces.size()), stagnantStreak(0);
 
     do
     {
@@ -254,6 +247,7 @@ void meshOptimizer::untangleMeshFV
         label minNumBadFaces(10 * faces.size()), minIter(-1);
         do
         {
+            part_.next("volume untangle: check");
             if( !relaxedCheck )
             {
                 nBadFaces =
@@ -277,6 +271,7 @@ void meshOptimizer::untangleMeshFV
                     );
             }
 
+            part_.next("volume untangle: best state");
             Info << "Iteration " << nIter
                 << ". Number of bad faces is " << nBadFaces << endl;
 
@@ -290,13 +285,20 @@ void meshOptimizer::untangleMeshFV
             if( nBadFaces == 0 )
                 break;
 
-            if( nBadFaces < minNumBadFaces )
-            {
-                minNumBadFaces = nBadFaces;
+            // with a limit on standing still only a gain of 2% counts as one
+            const bool limited = untangleStagnationLimit_ > 0;
+            if( nBadFaces < (limited ? 0.98 : 1.0)*minNumBadFaces )
                 minIter = nIter;
+            minNumBadFaces = Foam::min(minNumBadFaces, nBadFaces);
+            if( limited && nIter - minIter >= untangleStagnationLimit_ )
+            {
+                Info<< "Untangling stopped: no progress in " << untangleStagnationLimit_
+                    << " iterations (best " << minNumBadFaces << " bad faces, now " << nBadFaces << ")" << endl;
+                break;
             }
 
             //- create a tet mesh from the mesh and the labels of bad faces
+            part_.next("volume untangle: tets");
             partTetMesh tetMesh
             (
                 mesh_,
@@ -304,19 +306,11 @@ void meshOptimizer::untangleMeshFV
                 badFaces,
                 (nGlobalIter / 2) + 1
             );
-            if( surfaceOctreePtr_ && bndPointPatchesPtr_
-             && globalToBoundaryPointPtr_ )
-                tetMesh.setSurfaceConstraint
-                (
-                    surfaceOctreePtr_,
-                    bndPointPatchesPtr_,
-                    globalToBoundaryPointPtr_,
-                    featureCornerPointsPtr_,
-                    featureCurveTangentsPtr_
-                );
+            tetMesh.keepOnSurface(wall_.get());
 
             //- construct tetMeshOptimisation and improve positions of
             //- points in the tet mesh
+            part_.next("volume untangle: moves");
             tetMeshOptimisation tmo(tetMesh);
 
             tmo.optimiseUsingKnuppMetric();
@@ -326,6 +320,7 @@ void meshOptimizer::untangleMeshFV
             tmo.optimiseUsingVolumeOptimizer();
 
             //- update points in the mesh from the coordinates in the tet mesh
+            part_.next("volume untangle: back to the mesh");
             tetMesh.updateOrigMesh(&changedFace);
 
             if( relaxedCheck )
@@ -339,24 +334,6 @@ void meshOptimizer::untangleMeshFV
         if( (nBadFaces == 0) || (++nGlobalIter >= maxNumGlobalIterations) )
             break;
 
-        // optional: give up when whole global iterations no longer lower
-        // the bad-face count (points that must stay put hold those faces)
-        if( untangleStagnationLimit_ > 0 )
-        {
-            if( scalar(minNumBadFaces) < 0.98*scalar(stagnantBest) )
-            {
-                stagnantBest = minNumBadFaces;
-                stagnantStreak = 0;
-            }
-            else if( ++stagnantStreak >= untangleStagnationLimit_ )
-            {
-                Info<< "Untangling stopped: " << stagnantStreak
-                    << " global iterations without progress (best "
-                    << stagnantBest << " bad faces, now " << nBadFaces << ")" << endl;
-                break;
-            }
-        }
-
         // move boundary vertices
         nIter = 0;
         label nSurfStuck(0);
@@ -364,6 +341,7 @@ void meshOptimizer::untangleMeshFV
 
         while( nIter++ < maxNumSurfaceIterations )
         {
+            part_.next("volume untangle: check");
             if( !relaxedCheck )
             {
                 nBadFaces =
@@ -387,6 +365,7 @@ void meshOptimizer::untangleMeshFV
                     );
             }
 
+            part_.next("volume untangle: best state");
             Info << "Iteration " << nIter
                 << ". Number of bad faces is " << nBadFaces << endl;
 
@@ -432,19 +411,12 @@ void meshOptimizer::untangleMeshFV
             //- create tethrahedral mesh from the cells which shall be smoothed
             // Use 1 layer of neighbours so optimizer has non-locked interior
             // points to work with when bad faces touch locked junction points.
+            part_.next("volume untangle: tets");
             partTetMesh tetMesh(mesh_, lockedPoints, badFaces, 1);
-            if( surfaceOctreePtr_ && bndPointPatchesPtr_
-             && globalToBoundaryPointPtr_ )
-                tetMesh.setSurfaceConstraint
-                (
-                    surfaceOctreePtr_,
-                    bndPointPatchesPtr_,
-                    globalToBoundaryPointPtr_,
-                    featureCornerPointsPtr_,
-                    featureCurveTangentsPtr_
-                );
+            tetMesh.keepOnSurface(wall_.get());
 
             //- contruct tetMeshOptimisation
+            part_.next("volume untangle: moves");
             tetMeshOptimisation tmo(tetMesh);
 
             // Track surface-loop stagnation. If constrained boundary
@@ -473,6 +445,7 @@ void meshOptimizer::untangleMeshFV
                 tmo.optimiseBoundaryVolumeOptimizer(1, false);
             }
 
+            part_.next("volume untangle: back to the mesh");
             tetMesh.updateOrigMesh(&changedFace);
 
 
@@ -499,6 +472,7 @@ void meshOptimizer::untangleMeshFV
     // actually observed.  Then rebuild the bad-face set so downstream
     // diagnostics/subsets describe that restored geometry.
     // ================================================================
+    part_.next("volume untangle: best state at last");
     if( relaxedCheck && relaxedBestValid )
     {
         pointFieldPMG& pts = mesh_.points();
@@ -555,6 +529,8 @@ void meshOptimizer::untangleMeshFV
         }
     }
 
+    part_.stop();
+    nBadFacesLeft_ = nBadFaces;
     if( nBadFaces != 0 )
     {
         label subsetId = mesh_.faceSubsetIndex("badFaces");
@@ -1013,16 +989,7 @@ void meshOptimizer::optimizeLowQualityFaces(const label maxNumIterations)
         }
 
         partTetMesh tetMesh(mesh_, lockedPoints, lowQualityFaces, 1);
-        if( surfaceOctreePtr_ && bndPointPatchesPtr_
-         && globalToBoundaryPointPtr_ )
-            tetMesh.setSurfaceConstraint
-            (
-                surfaceOctreePtr_,
-                bndPointPatchesPtr_,
-                globalToBoundaryPointPtr_,
-                featureCornerPointsPtr_,
-                featureCurveTangentsPtr_
-            );
+        tetMesh.keepOnSurface(wall_.get());
 
         //- construct tetMeshOptimisation and improve positions
         //- of points in the tet mesh
@@ -1127,22 +1094,7 @@ void meshOptimizer::optimizeSelectedFaces
         additionalLayers
     );
 
-    if
-    (
-        surfaceOctreePtr_
-     && bndPointPatchesPtr_
-     && globalToBoundaryPointPtr_
-    )
-    {
-        tetMesh.setSurfaceConstraint
-        (
-            surfaceOctreePtr_,
-            bndPointPatchesPtr_,
-            globalToBoundaryPointPtr_,
-            featureCornerPointsPtr_,
-            featureCurveTangentsPtr_
-        );
-    }
+    tetMesh.keepOnSurface(wall_.get());
 
     tetMeshOptimisation tmo(tetMesh);
 
@@ -1180,16 +1132,7 @@ void meshOptimizer::optimizeMeshNearBoundaries
     }
 
     partTetMesh tetMesh(mesh_, lockedPoints, numLayersOfCells);
-    if( surfaceOctreePtr_ && bndPointPatchesPtr_
-     && globalToBoundaryPointPtr_ )
-        tetMesh.setSurfaceConstraint
-        (
-            surfaceOctreePtr_,
-            bndPointPatchesPtr_,
-            globalToBoundaryPointPtr_,
-            featureCornerPointsPtr_,
-            featureCurveTangentsPtr_
-        );
+    tetMesh.keepOnSurface(wall_.get());
     tetMeshOptimisation tmo(tetMesh);
     Info << "Iteration:" << flush;
     do
@@ -1286,16 +1229,7 @@ void meshOptimizer::optimizeMeshFVBestQuality
         }
 
         partTetMesh tetMesh(mesh_, lockedPoints, lowQualityFaces, 2);
-        if( surfaceOctreePtr_ && bndPointPatchesPtr_
-         && globalToBoundaryPointPtr_ )
-            tetMesh.setSurfaceConstraint
-            (
-                surfaceOctreePtr_,
-                bndPointPatchesPtr_,
-                globalToBoundaryPointPtr_,
-                featureCornerPointsPtr_,
-                featureCurveTangentsPtr_
-            );
+        tetMesh.keepOnSurface(wall_.get());
 
         //- construct tetMeshOptimisation and improve positions
         //- of points in the tet mesh

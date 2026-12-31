@@ -1,0 +1,86 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      meshDict;
+}
+
+surfaceFile     "constant/geometry.fms";
+maxCellSize     0.5;
+renameBoundary
+{
+    newPatchNames
+    {
+        upper
+        {
+            newName                 upper;
+            type                    wall;
+        }
+        lower
+        {
+            newName                 lower;
+            type                    wall;
+        }
+        tip
+        {
+            newName                 tip;
+            type                    wall;
+        }
+        farfield
+        {
+            newName                 farfield;
+            type                    patch;
+        }
+    }
+}
+
+boundaryLayers
+{
+    boundaryLayerArchitecture offsetLayers;
+    retreatFromFailedColumns 0;
+    patchBoundaryLayers
+    {
+        upper
+        {
+            nLayers                 12;
+        }
+        lower
+        {
+            nLayers                 12;
+        }
+        tip
+        {
+            nLayers                 12;
+        }
+    }
+    thicknessRatio          1.2;
+    maxFirstLayerThickness  0.0004;
+    targetLayerThickness    0.04;
+}
+
+minCellSize             0.008;
+cutCell
+{
+    enabled                 true;
+}
+localRefinement
+{
+    upper
+    {
+        cellSize                0.04;
+        minCellSize             0.008;
+    }
+    lower
+    {
+        cellSize                0.04;
+        minCellSize             0.008;
+    }
+    tip
+    {
+        cellSize                0.04;
+        minCellSize             0.008;
+    }
+}
+

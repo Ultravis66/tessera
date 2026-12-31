@@ -6,9 +6,11 @@ numbers (areas, sizes, gaps, distances), never the triangles themselves.
 Also holds the surface readers shared with the GUI (ASCII STL with named
 solids, cfMesh .fms, anything VTK reads).
 """
+import fcntl
 import json
 import math
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -388,25 +390,48 @@ def queue_file(work_root):
     return Path(q) if q else Path(work_root) / '.mesher_gui_cache' / 'viewer_actions.json'
 
 
-def push_viewer_action(work_root, action):
-    """Queue an action for the GUI's 3D viewer (picked up with the chat reply)."""
+@contextmanager
+def _queue(work_root):
+    """The queue, held by one process at a time (the tools write it while the GUI reads it)."""
     f = queue_file(work_root)
     f.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        q = json.loads(f.read_text()) if f.exists() else []
-    except ValueError:
-        q = []
-    q.append(action)
-    f.write_text(json.dumps(q[-50:]))
+    with open(str(f) + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            q = json.loads(f.read_text()) if f.exists() else []
+        except ValueError:
+            q = []
+        yield f, q
+
+
+def push_viewer_action(work_root, action):
+    """Queue an action for the GUI's 3D viewer (the page picks it up while the assistant works)."""
+    with _queue(work_root) as (f, q):
+        q.append(action)
+        f.write_text(json.dumps(q[-50:]))
 
 
 def pop_viewer_actions(work_root):
-    f = queue_file(work_root)
-    if not f.exists():
+    if not queue_file(work_root).exists():
         return []
-    try:
-        q = json.loads(f.read_text())
-    except ValueError:
-        q = []
-    f.write_text('[]')
+    with _queue(work_root) as (f, q):
+        if q:
+            f.write_text('[]')
     return q
+
+
+def save_viewer_camera(work_root, camera):
+    """The camera of the GUI's 3D viewer when the user last wrote to the chat (viewer action getCamera)."""
+    if not isinstance(camera, dict):
+        return
+    f = Path(str(queue_file(work_root)) + '.camera')
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(camera))
+
+
+def viewer_camera(work_root):
+    f = Path(str(queue_file(work_root)) + '.camera')
+    try:
+        return json.loads(f.read_text()) if f.exists() else None
+    except ValueError:
+        return None

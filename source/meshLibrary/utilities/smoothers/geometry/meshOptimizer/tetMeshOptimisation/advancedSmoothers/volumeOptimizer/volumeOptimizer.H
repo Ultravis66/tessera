@@ -37,6 +37,7 @@ SourceFiles
 #define volumeOptimizer_H
 
 #include "simplexSmoother.H"
+#include "simplexFunction.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -60,20 +61,12 @@ class volumeOptimizer
         static const vector dirVecs[8];
 
     // Private member functions
-        //- evaluate functional
-        scalar evaluateFunc() const;
-
-        //- find appropriate value of K
-        scalar evaluateStabilisationFactor() const;
-
-        //- evaluate gradients of the functional
-        void evaluateGradientsExact(vector&, tensor&) const;
-
-        //- optimize position using a divide and conquer algorithm
-        scalar optimiseDivideAndConquer(const scalar tol);
+        //- optimize position using a divide and conquer algorithm. p: relative to the centre of the box, which has
+        //  the half widths half, both in units of its diagonal
+        static scalar optimiseDivideAndConquer(const simplexFunction&, point& p, const vector& half, const scalar tol);
 
         //- optimise using the steepest descent
-        scalar optimiseSteepestDescent(const scalar tol);
+        static scalar optimiseSteepestDescent(const simplexFunction&, const std::vector<vector>& normals, point& p, const scalar tol);
 
     public:
 

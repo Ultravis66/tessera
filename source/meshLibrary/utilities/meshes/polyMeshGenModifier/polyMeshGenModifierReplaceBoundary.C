@@ -26,10 +26,12 @@ Description
 \*---------------------------------------------------------------------------*/
 
 #include "scopeTimer.H"
+#include "threadBudget.H"
 #include "diagnosticLog.H"
 #include "polyMeshGenModifier.H"
 #include "demandDrivenData.H"
 #include "DynList.H"
+#include "parallelLists.H"
 #include <set>
 #include <stdexcept>
 
@@ -78,9 +80,13 @@ void polyMeshGenModifier::replaceBoundary
     faceListPMG& faces = this->facesAccess();
     cellListPMG& cells = this->cellsAccess();
 
-    labelLongList newFaceLabel(faces.size(), -1);
-    for(label faceI=0;faceI<nIntFaces;++faceI)
-        newFaceLabel[faceI] = faceI;
+    rawList<label> newFaceLabel(faces.size());
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(faces.size())) \
+        schedule(static)
+    # endif
+    for(label faceI = 0; faceI < faces.size(); ++faceI)
+        newFaceLabel[faceI] = faceI < nIntFaces ? faceI : label(-1);
 
     if( Pstream::parRun() )
     {
@@ -140,19 +146,74 @@ void polyMeshGenModifier::replaceBoundary
         faces.setSize(nIntFaces + boundaryFaces.size());
     }
 
-    //- change cells according to the new face ordering
-    //
-    // CFMitch V4.7:
-    // direction is an 8-bit counter and silently wraps after 255.
-    // Variable-layer retreat can legitimately create retained polyhedral
-    // cells with more than 255 faces.  Use label so boundary replacement
-    // cannot truncate those cells modulo 256.
-    List<label> nFacesInCell(cells.size(), label(0));
+    //- where each boundary face goes: the faces of each patch together, in
+    //- the order of the rows. (The rows in pieces: the faces of each patch
+    //- counted by piece, and every piece's put after those before it.)
+    const label nRows = boundaryFaces.size();
+    const label nNewPatches = patchNames.size();
+    const label nPieces = listThreads(nRows) > 1 ? 4*listThreads(nRows) : 1;
+    const auto rowOfPiece = [&](const label p)
+    {
+        return label((long long)(nRows)*p/nPieces);
+    };
+    labelList newPatchStart(nNewPatches);
+    labelList newPatchSize(nNewPatches, 0);
+    rawList<label> labelOfRow(nRows);
+    {
+        std::vector<label> next(size_t(nPieces)*nNewPatches, 0);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(nRows)) \
+            schedule(static)
+        # endif
+        for(label p = 0; p < nPieces; ++p)
+            for(label row = rowOfPiece(p); row < rowOfPiece(p + 1); ++row)
+                ++next[size_t(p)*nNewPatches + facePatches[row]];
 
+        label start = nIntFaces;
+        forAll(newPatchStart, patchI)
+        {
+            newPatchStart[patchI] = start;
+            for(label p = 0; p < nPieces; ++p)
+            {
+                label& n = next[size_t(p)*nNewPatches + patchI];
+                const label nHere = n;
+                n = start;
+                start += nHere;
+            }
+            newPatchSize[patchI] = start - newPatchStart[patchI];
+        }
+
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(nRows)) \
+            schedule(static)
+        # endif
+        for(label p = 0; p < nPieces; ++p)
+            for(label row = rowOfPiece(p); row < rowOfPiece(p + 1); ++row)
+                labelOfRow[row] = next[size_t(p)*nNewPatches + facePatches[row]]++;
+    }
+
+    //- the rows of each cell, in their order
+    flatLists<label> rowsOfCell;
+    rowsOfCell.make
+    (
+        cells.size(), nRows,
+        [&](const label row, const auto& put) { put(faceOwners[row], row); },
+        [](const label a, const label b) { return a < b; }
+    );
+
+    //- change cells according to the new face ordering: the faces that stay,
+    //- then the new boundary faces
+    // (A cell may have more than 255 faces: with retreating layers some do.)
     label maxOriginalFacesInCell = 0;
     label nOriginalCellsAbove255 = 0;
 
-    forAll(cells, cellI)
+    // (each cell on its own: on several threads; a maximum and a count)
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) \
+        schedule(static, 4096) reduction(max : maxOriginalFacesInCell) \
+        reduction(+ : nOriginalCellsAbove255)
+    # endif
+    for(label cellI = 0; cellI < cells.size(); ++cellI)
     {
         const cell& c = cells[cellI];
 
@@ -162,12 +223,19 @@ void polyMeshGenModifier::replaceBoundary
         if( c.size() > 255 )
             ++nOriginalCellsAbove255;
 
-        cell newC(c.size());
+        const auto rows = rowsOfCell[cellI];
+        label nFaces = rows.size();
         forAll(c, fI)
-        {
             if( newFaceLabel[c[fI]] != -1 )
-                newC[nFacesInCell[cellI]++] = newFaceLabel[c[fI]];
-        }
+                ++nFaces;
+
+        cell newC(nFaces);
+        nFaces = 0;
+        forAll(c, fI)
+            if( newFaceLabel[c[fI]] != -1 )
+                newC[nFaces++] = newFaceLabel[c[fI]];
+        for(const label row : rows)
+            newC[nFaces++] = labelOfRow[row];
 
         cells[cellI].transfer(newC);
     }
@@ -179,41 +247,25 @@ void polyMeshGenModifier::replaceBoundary
         << " counterType=label"
         << endl;
 
-    // Keep the cell-filter map unchanged: original boundary rows must still
-    // be removed from each cell before the supplied rows are appended.
-    labelLongList subsetFaceLabels(newFaceLabel);
-    newFaceLabel.setSize(0);
-
     //- store boundary faces
-    labelList newPatchStart(patchNames.size());
-    labelList newPatchSize(patchNames.size(), 0);
-    forAll(facePatches, bfI)
-        ++newPatchSize[facePatches[bfI]];
-
-    newPatchStart[0] = nIntFaces;
-    for(label i=1;i<newPatchSize.size();++i)
-        newPatchStart[i] = newPatchStart[i-1] + newPatchSize[i-1];
-
-    //- store boundary faces
-    newPatchSize = 0;
-    forAll(boundaryFaces, faceI)
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nRows)) schedule(static)
+    # endif
+    for(label row = 0; row < nRows; ++row)
     {
-        const label fPatch = facePatches[faceI];
-        const label fOwn = faceOwners[faceI];
-
-        const label fLabel = newPatchStart[fPatch] + newPatchSize[fPatch]++;
-        if(boundaryOrigins&&(*boundaryOrigins)[faceI]>=0)subsetFaceLabels[(*boundaryOrigins)[faceI]]=fLabel;
-
-        cells[fOwn].newElmt(nFacesInCell[fOwn]++) = fLabel;
-        faces[fLabel].setSize(boundaryFaces.sizeOfRow(faceI));
-        forAllRow(boundaryFaces, faceI, pI)
-            faces[fLabel][pI] = boundaryFaces(faceI, pI);
+        face& f = faces[labelOfRow[row]];
+        f.setSize(boundaryFaces.sizeOfRow(row));
+        forAllRow(boundaryFaces, row, pI)
+            f[pI] = boundaryFaces(row, pI);
     }
 
-    mesh_.updateFaceSubsets(subsetFaceLabels);
+    //- the subsets keep the internal faces and those a new row came from
+    if( boundaryOrigins )
+        forAll(*boundaryOrigins, row)
+            if( (*boundaryOrigins)[row] >= 0 )
+                newFaceLabel[(*boundaryOrigins)[row]] = labelOfRow[row];
 
-    forAll(cells, cellI)
-        cells[cellI].setSize(nFacesInCell[cellI]);
+    mesh_.updateFaceSubsets(newFaceLabel);
 
     PtrList<boundaryPatch>& boundaries = mesh_.boundaries_;
     if( boundaries.size() == patchNames.size() )

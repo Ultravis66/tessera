@@ -31,6 +31,8 @@ Description
 #include "error.H"
 #include "polyMeshGenModifier.H"
 #include "edgeExtractor.H"
+#include <algorithm>
+#include <vector>
 #include "meshSurfaceEngine.H"
 #include "meshSurfaceEngineModifier.H"
 #include "meshSurfaceOptimizer.H"
@@ -49,6 +51,7 @@ Description
 #include "meshSurfaceMapper.H"
 #include "meshSurfaceCheckInvertedVertices.H"
 #include "meshSurfaceCheckEdgeTypes.H"
+#include "coverageTransfer.H"
 
 # ifdef USE_OMP
 #include <omp.h>
@@ -664,6 +667,18 @@ void edgeExtractor::findFaceCandidates
         # endif
     }
 
+    # ifdef USE_OMP
+    //- in the order of the faces, whichever thread found them
+    {
+        std::vector<label> ordered(faceCandidates.size());
+        forAll(faceCandidates, i)
+            ordered[i] = faceCandidates[i];
+        std::sort(ordered.begin(), ordered.end());
+        forAll(faceCandidates, i)
+            faceCandidates[i] = ordered[i];
+    }
+    # endif
+
     if( deleteOtherFacePatchPtr )
         deleteDemandDrivenData(otherFacePatchPtr);
 }
@@ -1117,7 +1132,7 @@ bool edgeExtractor::distributeBoundaryFacesNormalAlignment()
         //- go through the list of faces and check if they shall remain
         //- in the current patch
         # ifdef USE_OMP
-        # pragma omp parallel for schedule(dynamic, 40) \
+        # pragma omp parallel for schedule(dynamic, 40) if( candidates.size() > 200 ) \
         reduction(+ : nCorrected)
         # endif
         forAll(candidates, i)
@@ -1864,7 +1879,7 @@ bool edgeExtractor::checkFacePatchesTopology()
         //- go through the list of faces and check if they shall remain
         //- in the current patch
         # ifdef USE_OMP
-        # pragma omp parallel for schedule(dynamic, 40) \
+        # pragma omp parallel for schedule(dynamic, 40) if( candidates.size() > 200 ) \
         reduction(+ : nCorrected)
         # endif
         forAll(candidates, i)
@@ -1977,9 +1992,10 @@ bool edgeExtractor::checkFacePatchesTopology()
 
             faceEvaluator.setNewBoundaryPatches(newBoundaryPatches);
 
-            # ifdef USE_OMP
-            # pragma omp parallel for schedule(dynamic, 50)
-            # endif
+            //- one after the other: a face is judged by the patches its
+            //- neighbours of lower label have been given here before it.
+            //- (On all threads it saw them before or after, by chance. Only
+            //- the few faces with a new patch are looked at.)
             forAll(candidates, i)
             {
                 const label bfI = candidates[i];
@@ -2240,6 +2256,7 @@ public:
 bool edgeExtractor::checkFacePatchesGeometry()
 {
     scopeTimer timer_("edgeExtractor::checkFacePatchesGeometry");
+    sectionTimer part_;
 
     bool changed(false);
 
@@ -2275,9 +2292,11 @@ bool edgeExtractor::checkFacePatchesGeometry()
         # endif
 
         //- create feature edges and corners information
+        part_.next("patch geometry: partitioner");
         meshSurfacePartitioner mPart(mse, facePatch_);
 
         //- project vertices onto the surface mesh
+        part_.next("patch geometry: map");
 // BC1_STAGE_AUDIT_BEGIN
 
 // BC1_STAGE_AUDIT_END
@@ -2299,6 +2318,7 @@ bool edgeExtractor::checkFacePatchesGeometry()
         meshSurfaceEngineModifier(mse).updateGeometry();
 
         //- check if there exist any inverted faces
+        part_.next("patch geometry: check");
         meshSurfaceCheckInvertedVertices surfCheck(mPart, activePoints);
         const labelHashSet& invertedPoints = surfCheck.invertedVertices();
 
@@ -2322,6 +2342,7 @@ bool edgeExtractor::checkFacePatchesGeometry()
         }
 
         //- untangle the surface
+        part_.next("patch geometry: untangle");
         meshSurfaceOptimizer mso(mPart, meshOctree_);
 
         // Feature-edge moves made while correcting inverted surface
@@ -2331,6 +2352,7 @@ bool edgeExtractor::checkFacePatchesGeometry()
 
         mso.untangleSurface(activePointLabel, 1);
 
+        part_.next("patch geometry: energy");
         nCorrected = 0;
         newBoundaryPatches = facePatch_;
 
@@ -2361,7 +2383,7 @@ bool edgeExtractor::checkFacePatchesGeometry()
         }
 
         # ifdef USE_OMP
-        # pragma omp parallel for schedule(dynamic, 5) reduction(+ : nCorrected)
+        # pragma omp parallel for schedule(dynamic, 5) if( candidates.size() > 200 ) reduction(+ : nCorrected)
         # endif
         forAll(candidates, i)
         {
@@ -2410,6 +2432,7 @@ bool edgeExtractor::checkFacePatchesGeometry()
 
         //- update faceEvaluator with information after patches have been
         //- altered. It blocks chaning of patches if it causes oscillations
+        part_.next("patch geometry: evaluator");
         faceEvaluator facePatchEvaluator(*this);
         facePatchEvaluator.setNewBoundaryPatches(newBoundaryPatches);
 
@@ -2647,6 +2670,11 @@ void edgeExtractor::extractEdges()
     sPtr->writeSurface("finalDistributionOfPatches.stl");
     deleteDemandDrivenData(sPtr);
     # endif
+}
+
+void edgeExtractor::improveNamedWallCoverage()
+{
+    snappedPatchFidelity::tryTransfers(surfaceEngine(),meshOctree_,facePatch_);
 }
 
 const triSurf* edgeExtractor::surfaceWithPatches() const

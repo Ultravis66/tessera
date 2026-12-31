@@ -36,6 +36,7 @@ SourceFiles
 #ifndef meshOctreeAddressing_H
 #define meshOctreeAddressing_H
 
+#include <functional>
 #include "FRWGraph.H"
 #include "VRWGraph.H"
 #include "meshOctreeCubeCoordinates.H"
@@ -241,6 +242,9 @@ public:
         };
 
     // Member Functions
+
+        //- leaves the mesh is made of, by their centre (empty: all). Set for a mesh of a part of the domain
+        static std::function<bool(const point&)>& leafFilter();
 
         //- check if there exist any non-signly connected edges and vertices
         //- in the octree mesh. This is primarily needed

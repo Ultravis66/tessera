@@ -28,6 +28,7 @@ Description
 #include "workflowControls.H"
 #include "runSummary.H"
 #include "polyMeshGen.H"
+#include "scopeTimer.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -257,6 +258,7 @@ workflowControls::workflowControls(polyMeshGen& mesh)
     completedStepsBeforeRestart_(),
     isRestarted_(false)
 {
+    stepCpuStart_ = scopeTimer::cpuNow();
     if( restartRequested() )
     {
         restartAfterStep_ = lastCompletedStep();
@@ -332,6 +334,13 @@ void workflowControls::reportStepTime()
     Info<< "Step " << currentStep_ << " took " << seconds << " s" << endl;
     runSummary::step(currentStep_, seconds);
     stepStart_ = now;
+    // (CFMESH_TIMINGS: each step as a scope of its own, with its CPU time)
+    if( scopeTimer::active() )
+    {
+        const double cpu = scopeTimer::cpuNow();
+        scopeTimer::add(("step " + currentStep_).c_str(), seconds, cpu - stepCpuStart_);
+        stepCpuStart_ = cpu;
+    }
 }
 
 void workflowControls::workflowCompleted()

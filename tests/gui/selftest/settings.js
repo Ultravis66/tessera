@@ -17,7 +17,8 @@ export async function run(ctx) {
     if (t.check(!!method, 'the boundary-layer method is its own group')) {
       t.check(method.open && method.querySelector('summary').textContent === 'Boundary-layer method', 'it is open, with the methods and their descriptions in sight');
       const cards = t.all('.card b', method).map((b) => b.textContent.trim());
-      t.check(cards.join(',') === 'Legacy,Legacy enhanced,Constraint planner,Offset layers', 'methods: ' + cards.join(', '));
+      const cutNow = t.one('#meshPath input[value="cut"]').checked;
+      t.check(cards.join(',') === (cutNow ? 'Legacy enhanced,Constraint planner,Offset layers' : 'Legacy,Legacy enhanced,Constraint planner'), 'methods on ' + (cutNow ? 'Cut cell: ' : 'Snapped: ') + cards.join(', '));
     }
     const patches = t.one('.setup', tab);            // the per-patch size table is step 2 of Setup
     if (!t.check(!!patches, 'Setup is there (its step 2 is the size table)')) return;

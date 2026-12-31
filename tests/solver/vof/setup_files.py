@@ -235,8 +235,6 @@ def vof_problems(case, m, v):
             ([('physics.rotation', True), ('physics.rotationMethod', 'slidingMesh')], 'physics.rotation', 'a sliding mesh'),
             ([('physics.bodyMotion', True)], 'physics.bodyMotion', 'a body moved by the flow'),
             ([('boundaries.top.role', 'farField')], 'boundaries.top', 'a far field'),
-            ([('boundaries.inlet.role', 'massFlowInlet')], 'boundaries.inlet', 'a mass-flow inlet'),
-            ([('boundaries.inlet.role', 'totalPressureInlet')], 'boundaries.inlet', 'a total-pressure inlet'),
             ([('physics.phase2', 'water')], 'physics.phase2', 'two fluids of one name'),
             ([('physics.phase1', '2 fluid')], 'physics.phase1', 'a name that is not a word'),
             ([('physics.rho2', 0.0)], 'physics.rho1', 'a density of 0'),
@@ -252,7 +250,7 @@ def vof_problems(case, m, v):
     # a solid region beside the fluid (conjugate heat transfer)
     (case / 'constant' / 'solid').mkdir(exist_ok=True)
     shutil.copytree(case / 'constant' / 'polyMesh', case / 'constant' / 'solid' / 'polyMesh', dirs_exist_ok=True)
-    check(any(e['where'] == 'physics.flow' and 'temperature' in e['message'] for e in errors(m)), '%s heat conduction in a solid region is an error' % tag)
+    check(any(e['where'] == 'physics.flow' and 'energy equation' in e['message'] for e in errors(m)), '%s heat conduction in a solid region is an error' % tag)
     shutil.rmtree(case / 'constant' / 'solid')
     one = apply(case, fresh(case), [('boundaries.inlet.role', 'velocityInlet'), ('boundaries.outlet.role', 'pressureOutlet'),
                                     ('boundaries.walls.role', 'wall'), ('boundaries.top.role', 'atmosphere')])
@@ -271,7 +269,7 @@ def vof_problems(case, m, v):
                 'boundaries.walls.wetting', 'boundaries.inlet.fluid', 'boundaries.top.p0'}
     pv, rv = paths(m)
     check(vof_only <= pv, '%s two fluids: their fields are shown (%s missing)' % (tag, ', '.join(sorted(vof_only - pv)) or 'none'))
-    check('atmosphere' in rv and 'farField' not in rv and 'massFlowInlet' not in rv, '%s two fluids: the roles offered are theirs' % tag)
+    check('atmosphere' in rv and 'farField' not in rv and 'massFlowInlet' in rv, '%s two fluids: the roles offered are theirs' % tag)
     check(not ({'physics.fluid', 'physics.rho', 'physics.mu', 'initial.potentialFlow', 'numerics.timeScheme'} & pv),
           '%s two fluids: the one-fluid fields are not shown' % tag)
     mr = apply(case, m, [('initial.regions', 1), ('initial.region1.shape', 'cylinder')])

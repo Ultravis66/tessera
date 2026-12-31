@@ -9,13 +9,15 @@ NASA Rotor 37 transonic compressor rotor (36 blades) with periodic sides.
 What the repository says about it:
   * docs/DEVELOPMENT.md: rotor37_coarse is "a 4x coarsened production Rotor37 setup that exercises the
     boundary-layer and patch-role code".
-  * The file came into this repository on 2026-11-18 with the regression suite; no commit or document
-    says where the surface itself was made.
+  * The file came into this repository on 2026-11-18 with the regression suite.
   * The validation case uses a related surface of the same user, Rotor37_cfmesh_gap.stl, with the tip gap
     (tests/validation/data/rotor37/SOURCES.txt).
   * The Rotor 37 geometry itself is NASA's (Reid and Moore, NASA TP-1337, 1978; see
     tests/validation/data/rotor37/SOURCES.txt for the documents).
 
-Not established from the repository (to be filled in by the owner before release):
-  ORIGIN: [PLACEHOLDER - who made this surface and from what (blade coordinates of which source, CAD tool)]
-  TERMS:  [PLACEHOLDER - terms under which the surface may be redistributed]
+Told by the owner (2026-12-30) and written in their repository
+https://github.com/Ultravis66/NASA-Rotor37-turbomachinery-tessera:
+  ORIGIN: built by the owner with a Python script, Rotor37_geometry.py there, written with the help of an AI assistant.
+          It reads three curves of points (blade sections, hub, casing) that the owner downloaded from GrabCAD, and
+          builds the blades, end walls, periodic sides, inlet and outlet from them. The curves are not included.
+  TERMS:  the owner's own work, published in the repository above under the GPL-3.0.

@@ -220,14 +220,14 @@ void triSurfaceCurvatureEstimator::calculateEdgeCurvature()
     # endif
     {
         # ifdef USE_OMP
-        # pragma omp for schedule(static, 1)
+        # pragma omp for schedule(static)
         # endif
         forAll(edgePointCurvature_, i)
             edgePointCurvature_[i] = 0.0;
 
         //- mark feature edges
         # ifdef USE_OMP
-        # pragma omp for schedule(static, 1)
+        # pragma omp for schedule(static)
         # endif
         forAll(edgeFaces, eI)
         {
@@ -453,7 +453,7 @@ void triSurfaceCurvatureEstimator::calculateSurfaceCurvatures()
         for(label iteration=0;iteration<2;++iteration)
         {
             # ifdef USE_OMP
-            # pragma omp for schedule(static, 1)
+            # pragma omp for schedule(static)
             # endif
             forAll(pointTriangles, pointI)
             {
@@ -506,6 +506,8 @@ void triSurfaceCurvatureEstimator::calculateSurfaceCurvatures()
 
                         smoothMaxCurv[pointI][patchI] =
                             maxCurvature_[pointI][patchI];
+
+                        continue;
                     }
 
                     forAll(neiPoints, i)
@@ -534,7 +536,7 @@ void triSurfaceCurvatureEstimator::calculateSurfaceCurvatures()
             # ifdef USE_OMP
             # pragma omp barrier
 
-            # pragma omp for schedule(static, 1)
+            # pragma omp for schedule(static)
             # endif
             forAll(minCurvature_, pointI)
             {
@@ -552,7 +554,7 @@ void triSurfaceCurvatureEstimator::calculateSurfaceCurvatures()
 
         //- update Gaussian and mean curvatures
         # ifdef USE_OMP
-        # pragma omp for schedule(static, 1)
+        # pragma omp for schedule(static)
         # endif
         forAll(minCurvature_, pointI)
         {

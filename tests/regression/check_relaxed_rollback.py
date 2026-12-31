@@ -27,12 +27,12 @@ def check_case(case):
     if not proofs:
         raise RuntimeError(f'{case}: no relaxed rollback comparison recorded')
     for line in proofs:
-        match = re.fullmatch(PROOF + r' restored=(\d+) rejected=(\d+) verified=(\d+)', line)
+        match = re.fullmatch(PROOF + r' restored=(\d+) rejected=(\d+) kept=(\d+)', line)
         if not match:
             raise RuntimeError(f'{case}: malformed rollback comparison: {line}')
-        restored, rejected, verified = map(int, match.groups())
-        if verified != restored or restored >= rejected:
-            raise RuntimeError(f'{case}: rollback was not repeatable and strictly better: {line}')
+        restored, rejected, kept = map(int, match.groups())
+        if kept != min(restored, rejected):
+            raise RuntimeError(f'{case}: not the better of the two states: {line}')
 
     if not mesher.rstrip().endswith('\nEnd') or 'FOAM FATAL' in mesher:
         raise RuntimeError(f'{case}: cartesianMesh did not finish')

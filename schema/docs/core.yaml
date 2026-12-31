@@ -390,10 +390,11 @@
     offsetLayers:
       label: Offset layers
       help: >
-        Builds the layers from a cut-cell mesh - the cells are cut where the distance to a
-        layered wall equals the layer thickness, and every cut face is extruded back to the
-        wall and split. This method always uses cut cells, including when cutCell/enabled
-        is false or omitted. Its nominal stack is targetLayerThickness when one is given,
+        With cut cells (cutCell/enabled true or omitted) the cells are cut where the distance to
+        a layered wall equals the layer thickness, and every cut face is extruded back to the wall
+        and split. On a snapped mesh (cutCell/enabled written as false) this is the constraint
+        planner with the layer thickness as its total: the same mesh. The GUI offers it with
+        cut cells only. Its nominal stack is targetLayerThickness when one is given,
         else the sum of the geometric series starting at maxFirstLayerThickness. Edge taper
         and repair can shorten the local stack and the first cell. On smooth walls its layer
         lines follow the wall normal and nearly the whole wall carries every layer (97
@@ -680,7 +681,7 @@
   range: {min: 0, exclusiveMin: true}
   tier: advanced
   tab: Quality
-  summary: The loop never refines below this cell size (default maxCellSize/256).
+  summary: The loop never refines below this cell size (default maxCellSize/256, or a quarter of the smallest cellSize asked for if that is less). With the default, a cut mesh that still fails there gets cells up to two levels finer at the failing places alone; a size given here is never gone below.
 "/meshQuality targetMaxSkewness":
   default: 3.5
   range: {min: 0, exclusiveMin: true}
@@ -692,6 +693,18 @@
   help: >
     Each pass refines locally around the faces still above the target and remeshes.
     The best pass is kept; the loop stops early when a pass does not improve.
+"/meshQuality faceTetPasses":
+  default: 0
+  range: {min: 0}
+  tier: advanced
+  tab: Quality
+  summary: Passes that may be made only to clear faces failing the tetrahedron decomposition (0 = none).
+  help: >
+    These faces are always repaired where they are, counted and reported. With a number here a
+    mesh under a million cells that passes every other check is also refined around the ones
+    left and made again, up to this many times within maxRefinementPasses. OpenFOAM uses the
+    decomposition for particle tracking, sampling and cellPoint interpolation, not in the flow
+    solvers.
 
 # ---- Constraint planner (boundaryLayerArchitecture constraintPlanner) ----------
 "/boundaryLayers constraintPlanner":
@@ -751,8 +764,13 @@
   tier: advanced
   tab: Boundary layers
   label: Layers' share of a gap
-  summary: Offset layers only - the largest share of a gap between two facing walls that the layers of each wall may take.
+  summary: The largest share of a gap between two facing walls that the layers of each wall may take.
   help: >
+    Offset layers use it on every layered wall. Legacy enhanced and Constraint planner use it only
+    on walls with a total thickness (targetLayerThickness): their stack is held to this share, and
+    where a first layer thickness is given too, only as many layers are made as fit with it. The
+    rest of this text is about offset layers.
+
     A layer stack of constant thickness closes a gap that is narrower than the stacks of its walls.
     On Rotor37 a 0.45 mm stack on the casing against a tip clearance of 0.35 to 0.87 mm left no
     cell on the blade tip at all. With this setting the mesher finds the pairs of patches that face
@@ -928,7 +946,7 @@
   summary: Offset layers only - fans in blocks round sharp convex edges that do not run along the grid (a swept trailing edge, a blade's edges, the rim of a lens), where the layers are thick against the cells.
   use: Try it where a swept or curved sharp edge loses its layers (columns made as one cell) with layers thicker than about a cell.
   pros: Layers reach the edge - columns without layers 0.93 to 0.07 percent of the layered area on a swept wing, 28 to 2.6 percent on a lens with a sharp rim, 5.5 to 0.5 percent on a propeller with a thick stack, with fewer faces over 70 degrees than without (4 against 62, 45 against 978, 1629 against 4781). A box turned against the grid with layers four cells thick - every corner and edge keeps its columns (wall area in the mesh 0.534 for a surface of 0.52).
-  cons: Experimental. At corners where sharp edges meet, the innermost cells of the fans stay poor (the turned box - 618 faces over 70 degrees, the largest 82.2; the mesh passes its check).
+  cons: Experimental. At corners where sharp edges meet, the innermost cells of the fans stay poor (faces over 70 degrees; the meshes pass their check). A rim that turns at its vertices where no other sharp edge ends (a prism of 12 to 18 flat sides, a round rim with layers many cells thick) can keep a few faces without a column, and the layer retreat does not reliably clear them.
   typical: off.
   help: >
     knifeEdgeFans makes its fans of wedge columns only round edges that run along a grid
@@ -939,8 +957,11 @@
     neighbouring cell, so its cells are hexahedra except the outermost, which takes up the pieces
     of the layers' outer edge. Levels lie at fixed distances from the edge. Only lines where the
     layers are at least knifeEdgeFansFrom cells thick get such a fan; thinner layers are spread
-    over the walls beside the edge as without it. Meshes without such edges, and all meshes with
-    the setting off, do not change.
+    over the walls beside the edge as without it. With the setting on, a blunt convex edge (its
+    walls turn by 40 degrees or more, under knifeEdgeAngle) that ends where sharp edges meet counts
+    as a sharp edge, so that the vertex is a corner of the lattice like a box's, and a sharp edge
+    along the grid that ends in a corner where a fan in blocks ends gets a fan in blocks too.
+    Meshes without such edges, and all meshes with the setting off, do not change.
 "/boundaryLayers followConcaveEdges":
   type: bool
   default: true
@@ -1164,6 +1185,65 @@
     edge is no longer resolved by the grid there (propeller at 0.5 - wall faces tilted more than
     30 degrees 0.7 to 1.7 percent of the area), and under 0.2 a knife edge is cut off. Do not use
     it together with a fan on the same edge (airfoil - worse than the fan alone).
+"/boundaryLayers knifeEdgePartFraction":
+  type: scalar
+  default: 0
+  range: {min: 0, max: 1}
+  tier: experimental
+  tab: Boundary layers
+  label: Layer stack as a share of half the part thickness
+  summary: On a layer retry, end the stack before the sharp edge where a grid-aligned wedge fan failed (0 disables this).
+  help: >
+    The first cut keeps the usual fans. On a retry near a failed stack the mesher
+    looks behind each wall for the other side of the part. At 1 each stack can be
+    at most half the measured part thickness. At 0.5 it can be at most a quarter.
+    The limit starts along a connected grid-aligned sharp convex edge between
+    layered walls whose normals are at least 120 degrees apart, with a requested
+    stack thicker than a grid cell. At a physical tip or another sharp corner
+    the last three cells keep the normal fan. Allow room for the bare rim and
+    for the stack to grow back before starting recovery. A short edge can
+    therefore keep its fan along its whole length. A failure inside the reserved
+    end cannot trigger recovery along the span. Exact plane cuts, including
+    symmetry and periodic boundaries, do not reserve this distance.
+    Where the layers thin at a flat layered tip, a straight column line
+    can stay straight if the end wall and all its incident wall faces
+    see it at the usual angle. Rays of the same aligned fan that meet at
+    the same point share one vertex there. With gradualRetraction above
+    1, the first layers of a fan wedge can join within the same ratio
+    to the wall columns beside it. The wedge cannot ask the wall
+    columns to join their layers.
+    Where the middle ray of this fan ends within one grid cell of
+    the tip, two five-sided faces of the outer layer can span the
+    corner. The mesher can divide both at once and place a shared
+    foot at the corner. It checks the shape of the four pieces and
+    the volume and face pyramids of every affected outside cell.
+    At a flat layered tip, the final quality pass can divide a tip face
+    with one vertex on the adjoining wall. Its two neighbours must lie
+    on the rim. The side triangle takes its own wall patch and can get
+    a separate corner cell. Where local cell checks reject both splits,
+    the original face remains.
+    When a cut leaves a bare taper, final repair checks cell merges
+    throughout that mesh. To improve a cell's shape, it skips a merge
+    that would leave an internal face over the non-orthogonality target
+    if the cells were already valid. This avoids joining thin layers
+    sideways and displacing their centres along the wall.
+    The stack ends near the edge and grows back by
+    at most knifeEdgeSlope times the distance along the wall. Use a positive slope.
+    The thin-part check uses the reduced stack on triangles touching the edge,
+    still bounded by cutCell/thinPartLevels. Both stacks end where the estimated
+    thickness across the taper falls below rimClearCells grid cells, within the
+    distance needed to grow back to full thickness. At rimClearCells 0 only the
+    thickness cap applies. In a bare taper, grid vertices within half a local cell
+    can move onto the edge or inside the solid to keep the two walls separate.
+    A grid point stays on the edge only if an incident grid edge leads into
+    solid. Elsewhere in that bare strip the cut can take both wall crossings,
+    divide a face across the solid and follow the sharp edge on the input
+    triangles. These local cuts require no global cutThinParts setting. Ordinary
+    layered walls and rims beside unlayered patches keep their usual cut.
+    With gradualRetraction enabled, the step starts at the last column before
+    the bare wall. Check the resulting edge and boundary topology, particularly
+    where grid levels change or the edge ends. This requires knifeEdgeFans and
+    a retry from retreatFromFailedColumns. It does not act with knifeEdgeFansOblique.
 "/boundaryLayers knifeEdgeSlope":
   type: scalar
   default: 0.5
@@ -1186,6 +1266,56 @@
     of 3e-11). Columns below this share join the neighbour they share the longest edge with and
     use its cells. A merged group that cannot carry layers is taken apart again, and a sliver on
     its own becomes a single cell. 0 switches the merging off.
+"/boundaryLayers retreatOneCellBelow":
+  type: scalar
+  default: 0
+  tier: advanced
+  tab: Boundary layers
+  label: One cell where the retreat leaves under this many first layers
+  summary: Offset layers only, with retreatFromFailedColumns - a column whose stack the retreat has thinned to no more than this many times the first layer asked for is made as one cell, not all the layers squeezed into that height (0, the default - the layers are kept however thin, and the log counts such columns).
+  help: >
+    The retreat thins the layers towards a place where they could not be kept by scaling the
+    whole stack, to a tenth of its thickness and with retreatClear to a fiftieth. Every layer
+    cell there is then a tenth or a fiftieth as thick as asked on a cell as wide as before, and
+    stands beside cells that are not thinned (a propeller, 6 layers of 0.4 to 1 mm: layer cells
+    of 8 to 20 um beside cells of 1.5 mm, a volume ratio of 315 across a face; the flow solver
+    diverged in those cells within 80 iterations). With a value such as 1.5 a column that thin
+    is one cell from the wall to the layers' outer edge: no higher than that many first layers,
+    so the wall keeps a first cell of about the height asked for or lower. A column on which one
+    cell is not valid keeps its layers. The wedges and blocks of a fan at a sharp edge are not
+    touched (the retreat keeps half a cell there). Off by default: on Rotor 37 it takes the
+    layers off 4 % of the blade tip for no gain, and that mesh's flow results are validated
+    with the squeezed layers. The log counts the squeezed columns either way and names this
+    setting.
+"/boundaryLayers gradualRetraction":
+  type: scalar
+  default: 0
+  tier: advanced
+  tab: Boundary layers
+  label: Step the first cell down towards columns without layers (largest ratio)
+  summary: Offset layers only - a column that cannot hold its thin first layers joins only those into its first cell and keeps the layers above, and the columns round a tall first cell step down to it, no first cell more than this many times as high as the one beside it. 0 (off) or 1.5 and more; 3 is a good value.
+  help: >
+    Without it a column whose layer cells would be invalid, or that leans too far, is made as
+    one cell from the wall to the layers' outer edge, and stands beside columns with every
+    layer: with 14 layers from 1e-5 m to 4 mm a cell 400 times as high as the first cells next
+    to it, its sides in 14 strips. With a value the mesher does three things. A column that
+    fails in its first layers joins the failing ones into its first cell and keeps the layers
+    above (any column, not only a tall one). A small face of the layers' outer edge that was
+    merged with the face beside it carries its own layers where every one of them fits, so
+    that the two do not share a thick first cell. And round every first cell that takes
+    several layers the columns beside it join their first layers too, ring by ring, until no
+    first cell is more than the value times as high as its neighbour; a side between two
+    such cells is one face, not one strip per layer. A column whose first cell at the height
+    wanted would not be valid stays as it is, and the log counts those. Wedges and blocks of
+    a fan at a sharp edge, columns on a fan's ray and columns with a foot on a sharp edge or
+    corner are left as they are, so steps remain next to those. The price is a thicker first
+    cell round the failing columns: on a propeller (3.6 million cells, 14 layers from 1e-5 m)
+    the first cell is as asked on 87 % of the wall with 3 and on 97 % with 8, against 98 %
+    without; faces above 70 degrees 373 and 1686 against 14 448, the worst 79.6 against 89.8
+    degrees, columns without layers 2159 against 8618, and one quality pass where there were
+    two. A rotating-frame flow run on such a mesh that diverged at iteration 31 ran with 3.
+    Off by default: existing meshes stay as they are. Up to 62 layers; with more the columns
+    are stepped but their sides stay in strips.
 "/boundaryLayers retreatClear":
   type: bool
   default: true
@@ -1299,6 +1429,39 @@
   pros: The last lumps at sharp edges halve without an extra round.
   cons: A few hundred more cells at each such place; a local step in cell size on the wall.
   typical: yes.
+"/boundaryLayers layerFallback":
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  label: Keep the wall on the surface where it comes out damaged
+  summary: With cut cells, refine a small group of unresolved wall faces once. With offset layers, try ending layers at damaged places after retreat runs out. Go on with the next layer method when one leaves cells that are not valid.
+  help: >
+    Thinning the layers never takes them away, so a place where no column fits keeps a lump of
+    wall as high as the layers, a pocket or a cut-off edge, in cells that are valid. The wall check
+    counts the wall faces with a point more than half a grid cell off the input surface. If there
+    are any when the rounds are over, or on three meshes in a row, the mesher starts a fallback. It first meshes from the start
+    with the failed stacks ended at the sharp edges (what knifeEdgePartFraction 1 does, where it
+    was 0). If that leaves damage, it meshes without layers within 1.75 grid cells of each
+    damaged place, then 3.5, then 7. There the wall is cut on the surface itself, and the layers
+    grow back beside it by knifeEdgeSlope. It stops at the first mesh with no damage and
+    otherwise keeps the one with the least. A mesh without damage is never changed by this.
+    With cut cells but without offset layers, a mesh that lost most of a part thinner than its cells
+    is made once more with that part kept (as cutCell/cutThinParts). And a mesh with up to 100 damaged wall faces is made once
+    more without taking bad cells out at the wall, which is what leaves dents there, and the sounder
+    of the two is kept. A sharp edge thinner than its cells stays damaged on that path; offset
+    layers follow it.
+    With cut cells, legacyEnhanced goes on as constraintPlanner when cells stay that are not valid, and both hand over
+    to offsetLayers when their best mesh would still be rejected or its walls touch: the layers are then cut with the
+    mesh, with the first cell asked for or, where none is, as high as the other method's was on that patch. Offset layers
+    have the same number of layers and the same ratio on every wall: those of the wall that asked for the most layers. The
+    others get as many, in a stack as thick as asked. The log says so.
+    Whether it is on or not, a mesh written with a damaged wall gets the status
+    FAIL(wall-damage), with the number of faces and the distance in run_summary.json.
+  use: Leave on. Switch it off to see what the rounds alone give.
+  pros: The wall stays on the geometry where the layers fail, instead of a valid mesh of the wrong shape.
+  cons: Each step is a whole new mesh with its own rounds, so a damaged case takes several times as long; no layers in the cells next to those places.
+  typical: yes.
 "/boundaryLayers rimClearCells":
   type: scalar
   default: 1.75
@@ -1392,3 +1555,145 @@
   pros: The layers give way wherever the wall would otherwise be moved, not only where a known failure is recognised.
   cons: More places thinned, and more often a second or third mesh, than with the known causes alone.
   typical: yes.
+"/boundaryLayers repairBudget":
+  type: scalar
+  default: 1.5
+  range: {min: 0}
+  tier: advanced
+  tab: Boundary layers
+  label: What repairing the layers may cost, in whole meshes
+  summary: Offset layers - how much work the rounds that mend the layers, the stages that give them up in places and the further quality passes may cost, counted in whole meshes of 16 million cells or more (a smaller mesh gets more of them, up to sixteen times as many); once it is used up the mesh with the soundest wall is kept and written (0 - no limit).
+  help: >
+    After the first mesh the mesher mends the places where the layers could not be kept: it
+    thins them there round by round, then gives them up in stages, and each quality pass may
+    begin that anew. Every round is a mesh. On a large mesh (a million cells and more) the
+    rounds are made on windows round the failed places, and the budget counts them as what they
+    cost: a whole mesh counts 1, a window a tenth plus its share of the cells, a mesh put
+    together from windows a fifth. Below a million cells every mesh after the first counts 1 and
+    the budget is sixteen times this value (24 meshes at the default), since such a mesh is made
+    in seconds and its rounds are what keeps its wall; no test case of the mesher needs more than
+    14. Between the two it falls with the size: 16 million divided by the number of cells, so four
+    times at four million and once from sixteen million on. The budget is for repair that gets nowhere: each time a mesh has at most half the
+    damaged wall faces there were when the count last began, the count begins again, so a mesh
+    that is being mended is not stopped (two high-lift wings of 11 and 15 million cells need
+    more than 1.5 in all and pass). In all the repair may cost eight times the budget. Used up
+    - no further round, stage or pass: the mesh with the soundest wall so far is
+    made whole and written, and the log says so in a line that begins 'Repair budget'. Counted
+    in meshes and not in seconds, so the same case gives the same mesh on any machine. It
+    counts for offset layers only: a snapped mesh has no such rounds, and its quality passes are
+    limited by maxRefinementPasses alone. Measured -
+    a marine propeller with layers on its blades but not on their thin edges went through 39
+    meshes in two hours and was stopped by the clock; a blade root of 240 000 cells whose wall no
+    stage could mend went through 37 meshes in 13 minutes.
+  use: Leave at the default. Raise it (3, or 0 for no limit) if the log says the budget was used up and the wall check still reports damaged faces that more rounds might mend; lower it to 0.5 for a quick first look at a large mesh.
+  pros: A mesh that cannot be mended is finished in minutes and says so, instead of running for hours.
+  cons: A mesh that would have come out sound after many more rounds is written with the damage it had when the budget ran out (the wall check reports it).
+  typical: 1.5.
+"/boundaryLayers taperToBareWall":
+  type: bool
+  default: true
+  tier: advanced
+  tab: Boundary layers
+  label: Thin the layers to nothing where their wall goes on without layers
+  summary: Offset layers - where a wall with layers goes on as a wall without them with no sharp edge between the two (a blade root running out into a hub without layers, a hub going on as a shaft), the layers thin to nothing before that line, as they do before a sharp rim.
+  help: >
+    Layers can end at a height only where their wall ends at a concave corner, where their
+    side stands on the other wall. Where the wall goes on smoothly as a patch without layers,
+    or turns by less than knifeEdgeAngle, they have nowhere to end. They used to roll over the
+    line at their whole thickness (the log warned about it): the outer edge of the stack came
+    down onto the wall without layers within a cell, with squeezed and inside-out cells along
+    the whole line. On a propeller with 14 layers on the blades and none on the hub a flow
+    solver reached 2.6e7 m/s at the blade root within 60 iterations. With this setting on, such
+    a line is treated as a sharp rim is (see rimClearCells) - the layers thin to nothing
+    towards it, growing by knifeEdgeSlope times the distance, and stop rimClearCells cells short
+    of it; the log names the patch in a line 'the layered wall goes on as ...'. The same piece
+    of blade root then meshes in a minute and a half with no damaged wall, and the flow runs.
+    Only towards a wall - at a flat boundary of the domain that is not a wall (an outlet that
+    a wall runs out through at a shallow angle, a run-in plane in front of a plate) the layers
+    end as before. Give the other wall layers as well where the boundary layer matters across
+    the line.
+  use: Leave on. Switch off only to compare with meshes made before 2026-12-19.
+  pros: Layers on one part of a body only (blades without the hub) give a mesh a solver runs on.
+  cons: A strip beside the line, rimClearCells cells wide plus the ramp, has thin layers or none.
+  typical: 'yes'
+"/boundaryLayers rimOneCellBelow":
+  type: scalar
+  default: 0.1
+  range: {min: 0, max: 0.99}
+  tier: advanced
+  tab: Boundary layers
+  label: One cell where the layers are thinner than this share
+  summary: Offset layers - where the layers thin to nothing beside a wall without layers (a rim, a wall that goes on bare), or were thinned further than this where they could not be kept, a stack under this share of the thickness asked for is made as one cell instead of all the layers squeezed into that height (0 - the layers are kept to the end).
+  help: >
+    Towards a rim or a wall that goes on without layers the stack passes through every height
+    down to none. Thinning scales every layer alike, so the last columns held all the layers in
+    a fraction of a micrometre - on a propeller with 14 layers of 1.2 mm, cells of 0.04 to
+    0.2 um on faces of 0.25 mm, a volume ratio of 12 900 to the cell beside them, and a flow
+    solver reached 7e8 m/s in exactly those cells within 10 iterations. Under this share of the
+    thickness asked for a column is one cell from the wall to the outer edge of the stack.
+    Where one cell would not be valid and the stack is lower than half a grid cell there is no
+    column - the cut cell above ends at the wall there, which then stands off the surface by
+    what was left of the stack; where it is higher than that the layers are kept. The same
+    holds where the layers could not be kept and were thinned for it. They are thinned to a
+    tenth there, or to 0.4 of a grid cell where a tenth is more than that (layers several cells
+    thick on fine cells - a column that cannot be made then leaves the wall under half a cell
+    off the surface, which is not a damaged wall), and to a fiftieth where they failed twice.
+    On a propeller with layers of 1.2 mm on tip cells of 0.125 mm a tenth was a whole cell, and
+    the dents left over such columns were what every later stage of the repair tried to mend,
+    in vain - with this rule its wall is sound and the mesh passes. The log counts the faces
+    and the columns made as one cell.
+  use: Leave at the default.
+  pros: No layer cells of a fraction of a micrometre beside full-size cells where layers end.
+  cons: The last columns before the layers end have one cell, not a stack.
+  typical: 0.1.
+
+"/boundaryLayers repairLayerRows":
+  label: Repair interior layer rows
+  type: bool
+  tier: basic
+  tab: Boundary layers
+  summary: Try moving interior rows of a sheet together to improve face decomposition before
+    committing cells.
+  use: Keeps the wall and first row fixed during this repair. Works with enhanced sheet methods
+    in a single process, including threaded runs.
+  cons: Extra geometry checks add time to each split. Other repair stages may still adjust layer
+    heights.
+  typical: Off. Existing dictionaries with a front census or caps default to on to reproduce
+    earlier meshes.
+  readBy: refineBoundaryLayers::readSettings
+
+"/boundaryLayers preserveFirstLayer":
+  label: Protect first height during repair
+  type: bool
+  default: false
+  tier: advanced
+  tab: Boundary layers
+  summary: Offset layers only. Try to preserve first-cell height by compressing or ending outer
+    layers locally.
+  use: Try to merge damaged outer rows before giving up first-layer spacing.
+    Neighbor grading still applies with gradual retraction enabled.
+  cons: Invalid columns can still collapse. Check first heights and full layer coverage after
+    meshing.
+  readBy: cutCellMesher::setOffsetLayers
+
+"/boundaryLayers compareSheetRecovery":
+  label: Compare sheet recovery
+  type: bool
+  default: false
+  tier: basic
+  tab: Boundary layers
+  summary: Try one recovery on the best failing sheet and retain it only if quality improves
+    and wall checks hold.
+  use: For enhanced sheets in a complete single-process run, including threaded runs. Requires
+    automatic sheet recovery, mesh quality and one unused refinement pass. Both candidates must
+    have fewer than 200,000 cells. For cut cells, keep wallCheck enabled. Without measured
+    wall faces the standard result is kept.
+  pros: Keeps the ordinary split and its child checks as the baseline. A losing trial leaves
+    the saved mesh untouched.
+  cons: Can cost one extra mesh. Does not run with closed-wall recovery, interrupted workflows
+    or damaged walls. Improving a failed mesh does not mean it passed.
+  help: Compares per-patch area, coverage, full layer count, first-height cap exceedance and
+    area-weighted first-height percentiles. Cell volume divided by entry area estimates height.
+    The 5th, 50th and 95th percentiles may vary by at most 5 percent. The final written-mesh
+    checks remain mandatory. Existing dictionaries that omit this option keep their direct recovery
+    behavior.

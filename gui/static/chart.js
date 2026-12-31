@@ -86,16 +86,21 @@ export function lineChart(host, opts) {
       y0 = Math.max(y0, f0 - room); y1 = Math.min(y1, f1 + room); clipped = true;
     }
   }
+  // a value that only differs in its seventh digit (the solids in a closed vessel) is a level line, not a hill
+  if (!opts.log && y1 - y0 < 2e-6 * Math.max(Math.abs(y0), Math.abs(y1))) {
+    const middle = (y0 + y1) / 2, half = 0.01 * Math.abs(middle);
+    y0 = middle - half; y1 = middle + half;
+  }
   let yTicks;
   if (opts.log) {
     y0 = Math.floor(y0); y1 = Math.ceil(y1);
     if (y1 === y0) y1 = y0 + 1;
-    const stepDec = Math.max(1, Math.ceil((y1 - y0) / 6));
+    const stepDec = Math.max(1, Math.ceil((y1 - y0) / Math.max(6, ph / 36)));
     yTicks = [];
     for (let t = y0; t <= y1; t += stepDec) yTicks.push(t);
   } else {
     const pad = (y1 - y0) * 0.06;
-    const lt = linearTicks(y0 - pad, y1 + pad, 4);
+    const lt = linearTicks(y0 - pad, y1 + pad, Math.max(4, Math.min(12, ph / 60)));
     y0 = lt.lo; y1 = lt.hi; yTicks = lt.ticks;
   }
   const sx = (x) => m.left + (x - x0) / (x1 - x0) * pw;
@@ -113,7 +118,7 @@ export function lineChart(host, opts) {
     svg += '<text x="' + (m.left - 6) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end" class="chart-tick">' + esc(label) + '</text>';
   }
   // x labels
-  const xt = linearTicks(x0, x1, 4).ticks;
+  const xt = linearTicks(x0, x1, Math.max(4, Math.min(12, pw / 130))).ticks;
   for (const t of xt) {
     if (t < x0 || t > x1) continue;
     svg += '<text x="' + sx(t).toFixed(1) + '" y="' + (m.top + ph + 14) + '" text-anchor="middle" class="chart-tick">' + esc(formatNumber(t)) + '</text>';

@@ -28,6 +28,7 @@ Description
 
 #include "decomposeFaces.H"
 #include "boolList.H"
+#include "threadBudget.H"
 
 # ifdef USE_OMP
 #include <omp.h>
@@ -60,6 +61,199 @@ decomposeFaces::~decomposeFaces()
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 void decomposeFaces::decomposeMeshFaces(const boolList& decomposeFace)
+{
+    // The same faces, points, patches and graph as decomposeMeshFacesSerial,
+    // made on several threads: the faces are visited in the same order
+    // (internal faces, then each patch's faces), the labels of the new faces
+    // and points are counted in that order beforehand, and each face then
+    // writes its own new faces and point (the centre is summed in the same
+    // order as there). A face that is not split is moved, not copied.
+    if( Pstream::parRun() )
+    {
+        decomposeMeshFacesSerial(decomposeFace);
+        return;
+    }
+
+    polyMeshGenModifier meshModifier(mesh_);
+    faceListPMG& faces = meshModifier.facesAccess();
+    if( decomposeFace.size() != faces.size() )
+        FatalErrorIn
+        (
+            "void decomposeFaces::decomposeMeshFaces(const boolList&)"
+        ) << "Incorrect size of the decomposeFace list!" << abort(FatalError);
+
+    const label nIntFaces = mesh_.nInternalFaces();
+    PtrList<boundaryPatch>& boundaries = meshModifier.boundariesAccess();
+
+    // the faces in the order they are visited; a face visited twice (or a
+    // patch outside the list): the serial version
+    label nVisit = Foam::max(nIntFaces, label(0));
+    forAll(boundaries, patchI)
+    {
+        const label start = boundaries[patchI].patchStart();
+        const label size = boundaries[patchI].patchSize();
+        if( start < 0 || size < 0 || start + size > faces.size() )
+        {
+            decomposeMeshFacesSerial(decomposeFace);
+            return;
+        }
+        nVisit += size;
+    }
+    labelList order(nVisit);
+    labelList patchFirst(boundaries.size() + 1);
+    {
+        label k = 0;
+        for(label faceI=0;faceI<nIntFaces;++faceI)
+            order[k++] = faceI;
+        forAll(boundaries, patchI)
+        {
+            patchFirst[patchI] = k;
+            const label start = boundaries[patchI].patchStart();
+            const label end = start + boundaries[patchI].patchSize();
+            for(label bfI=start;bfI<end;++bfI)
+                order[k++] = bfI;
+        }
+        patchFirst[boundaries.size()] = k;
+
+        boolList seen(faces.size(), false);
+        forAll(order, i)
+        {
+            if( seen[order[i]] )
+            {
+                decomposeMeshFacesSerial(decomposeFace);
+                return;
+            }
+            seen[order[i]] = true;
+        }
+    }
+
+    done_ = false;
+
+    const label nPoints = mesh_.points().size();
+    pointFieldPMG& points = mesh_.points();
+    label nFlagged(0);
+    forAll(decomposeFace, fI)
+        if( decomposeFace[fI] )
+            ++nFlagged;
+    points.setSize(nPoints + nFlagged);
+
+    // the first new face and the new point of each visited face
+    labelList firstNew(nVisit + 1), newPoint(nVisit, -1);
+    {
+        label nFaces(0), nNewPoints(nPoints);
+        forAll(order, k)
+        {
+            firstNew[k] = nFaces;
+            if( decomposeFace[order[k]] )
+            {
+                nFaces += faces[order[k]].size();
+                newPoint[k] = nNewPoints++;
+            }
+            else
+            {
+                ++nFaces;
+            }
+        }
+        firstNew[nVisit] = nFaces;
+    }
+    const label nFaces = firstNew[nVisit];
+
+    {
+        labelList rowSize(faces.size(), 0);
+        forAll(order, k)
+            rowSize[order[k]] = firstNew[k + 1] - firstNew[k];
+        newFacesForFace_.setSizeAndRowSize(rowSize);
+    }
+
+    faceList newFaces(nFaces);
+
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) \
+        schedule(dynamic, 1024)
+    # endif
+    for(label k=0;k<nVisit;++k)
+    {
+        const label faceI = order[k];
+        const face& f = faces[faceI];
+        const label first = firstNew[k];
+
+        if( decomposeFace[faceI] )
+        {
+            const label pointI = newPoint[k];
+            forAll(f, pI)
+            {
+                face& nf = newFaces[first + pI];
+                nf.setSize(3);
+                nf[0] = f[pI];
+                nf[1] = f.nextLabel(pI);
+                nf[2] = pointI;
+                newFacesForFace_(faceI, pI) = first + pI;
+            }
+
+            vector _c=vector::zero; forAll(f,_pi) _c+=points[f[_pi]];
+            points[pointI] = _c/f.size();
+        }
+        else
+        {
+            // (the face itself moves to its new place: each old face is
+            // visited once, and is not read again)
+            newFaces[first].transfer(faces[faceI]);
+            newFacesForFace_(faceI, 0) = first;
+        }
+    }
+
+    forAll(boundaries, patchI)
+    {
+        boundaries[patchI].patchStart() = firstNew[patchFirst[patchI]];
+        boundaries[patchI].patchSize() =
+            firstNew[patchFirst[patchI + 1]] - firstNew[patchFirst[patchI]];
+    }
+
+    //- store the faces back into their list
+    faces.setSize(nFaces);
+
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) \
+        schedule(static, 4096)
+    # endif
+    for(label faceI=0;faceI<nFaces;++faceI)
+        faces[faceI].transfer(newFaces[faceI]);
+    newFaces.clear();
+
+    //- update subsets
+    mesh_.updateFaceSubsets(newFacesForFace_);
+
+    //- change the mesh
+    cellListPMG& cells = meshModifier.cellsAccess();
+
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) \
+        schedule(dynamic, 40)
+    # endif
+    forAll(cells, cellI)
+    {
+        cell& c = cells[cellI];
+
+        DynList<label> newC;
+
+        forAll(c, fJ)
+        {
+            const label faceI = c[fJ];
+            forAllRow(newFacesForFace_, faceI, nfI)
+            newC.append(newFacesForFace_(faceI, nfI));
+        }
+
+        c.setSize(newC.size());
+        forAll(newC, fJ)
+        c[fJ] = newC[fJ];
+    }
+
+    meshModifier.clearAll();
+
+    done_ = true;
+}
+
+void decomposeFaces::decomposeMeshFacesSerial(const boolList& decomposeFace)
 {
     done_ = false;
 

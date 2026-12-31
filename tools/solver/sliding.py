@@ -4,7 +4,7 @@
 
     tools/solver/sliding.py assemble --stator CASE --rotor CASE --out CASE
                             [--stator-patch NAME] [--rotor-patch NAME] [--zone rotating]
-                            [--axis "x y z"] [--origin "x y z"] [--rpm N]
+                            [--axis "x y z"] [--origin "x y z"] [--rpm N] [--method slidingMesh|frame]
     tools/solver/sliding.py coverage CASE
     tools/solver/sliding.py periodic CASE --patches A B --angle DEG [--axis "x y z"] [--origin "x y z"]
                           [--allow-partial]
@@ -38,8 +38,12 @@ with a rotational transform: A and B are ordinary patches of one mesh, B turned 
 lands on A (Rotor 37: periodic_1 at +10 degrees, periodic_2 at -10, axis z, angle +20; -20 finds nothing to
 couple). The sides may have different face subdivisions. Their transformed surfaces must cover each other.
 Use --allow-partial only for a designed residual wall. The solver setup leaves this wall on the original
-patches and makes it turn with the rotating frame."""
+patches and makes it turn with the rotating frame. Without --angle the angle and the order of A and B are
+measured on the mesh (measure_periodic: the area-weighted mean azimuth of each side about the axis); the
+Solver tab's "Periodic sides" and the assistant's solver_periodic tool join the sides that way
+(join_periodic)."""
 import argparse
+import contextlib
 import fcntl
 import math
 import os
@@ -121,6 +125,19 @@ def copy_mesh(src, dst):
         raise SlidingError('%s has no system/controlDict' % src)
 
 
+@contextlib.contextmanager
+def all_digits(case):
+    """While meshes are joined in a case: they are written with every digit. (OpenFOAM writes the joined mesh with the digits
+    of the controlDict: with 8 of them, points of a thin layer 100 m from the origin would be in one place.)"""
+    f = Path(case) / 'system' / 'controlDict'
+    text = f.read_bytes()
+    f.write_bytes(text + b'\nwriteFormat binary;\nwritePrecision 17;\n')
+    try:
+        yield
+    finally:
+        f.write_bytes(text)
+
+
 def surface_of(case):
     """The surface file and cell size named in a case's meshDict (None, None without one)."""
     f = Path(case) / 'system' / 'meshDict'
@@ -175,14 +192,16 @@ def describe(stator, rotor, out, renames, check):
 
 
 def assemble(stator, rotor, out, stator_patch=None, rotor_patch=None, zone='rotating', bashrc=None,
-             axis=None, origin=None, rpm=None):
+             axis=None, origin=None, rpm=None, method='slidingMesh'):
     stator, rotor, out = Path(stator).resolve(), Path(rotor).resolve(), Path(out).resolve()
+    if method not in ('slidingMesh', 'frame'):
+        raise SlidingError('method must be slidingMesh or frame')
     bashrc = bashrc or default_bashrc()
     for c, what in ((stator, 'stator'), (rotor, 'rotor')):
         if not (c / 'constant' / 'polyMesh' / 'boundary').exists():
             raise SlidingError('the %s case %s has no mesh' % (what, c))
     if out.exists() and any(out.iterdir()):
-        raise SlidingError('%s exists and is not empty: give a new folder' % out)
+        raise SlidingError('%s exists and is not empty: choose a new folder' % out)
     if not re.fullmatch(r'[A-Za-z_]\w*', zone):
         raise SlidingError('the zone name must be letters, digits and _')
     sp = interface_patch(stator, stator_patch, 'stator')
@@ -209,8 +228,9 @@ def assemble(stator, rotor, out, stator_patch=None, rotor_patch=None, zone='rota
             '    { name %(z)sCells; type cellSet; action new; source boxToCell; box (-1e30 -1e30 -1e30) (1e30 1e30 1e30); }\n'
             '    { name %(z)s; type cellZoneSet; action new; source setToCellZone; set %(z)sCells; }\n);\n' % {'z': zone})
         foam(tmp, bashrc, 'topoSet', 'log.topoSet')
-        foam(out, bashrc, "mergeMeshes -addCases '(\"%s\")'" % tmp, 'log.mergeMeshes')
-        foam(out, bashrc, 'createNonConformalCouples %s %s' % (rp, sp), 'log.createNonConformalCouples')
+        with all_digits(out):
+            foam(out, bashrc, "mergeMeshes -addCases '(\"%s\")'" % tmp, 'log.mergeMeshes')
+            foam(out, bashrc, 'createNonConformalCouples %s %s' % (rp, sp), 'log.createNonConformalCouples')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # a mesh written to a time folder (mergeMeshes without overwrite) would not be the case's mesh
@@ -230,13 +250,17 @@ def assemble(stator, rotor, out, stator_patch=None, rotor_patch=None, zone='rota
     if note:
         result['note'] = note
     if rpm is not None:
+        # method: 'slidingMesh' (the zone's mesh turns, transient) or 'frame' (a rotating frame in the zone, steady;
+        # the interface then only joins the two meshes)
+        frame = method == 'frame'
         m = S.load(out)
-        for path, value in (('physics.time', 'transient'), ('physics.rotation', True), ('physics.rotationMethod', 'slidingMesh'),
+        for path, value in (('physics.time', 'steady' if frame else 'transient'), ('physics.rotation', True),
+                            ('physics.rotationMethod', 'frame' if frame else 'slidingMesh'),
                             ('physics.rotationZone', zone), ('physics.rotationAxis', list(axis or [1.0, 0.0, 0.0])),
                             ('physics.rotationOrigin', list(origin or [0.0, 0.0, 0.0])), ('physics.rotationRpm', float(rpm))):
             m = S.set_value(out, m, path, value)
         S.save(out, m)
-        result['setup'] = 'rotation as a sliding mesh, %g rpm' % float(rpm)
+        result['setup'] = ('a rotating frame (MRF, steady) in zone %s, %g rpm' if frame else 'rotation as a sliding mesh (zone %s), %g rpm') % (zone, float(rpm))
     return result
 
 
@@ -313,7 +337,8 @@ def couple_coverage(text, patches=None):
 
 
 def check_periodic_coverage(cov, a, b, angle, log, allow_partial):
-    low = 0.5 if allow_partial else 1 - NCC_TOLERANCE
+    # allow_partial: True (an average of at least 0.5) or the least average accepted (a number below 1)
+    low = (0.5 if allow_partial is True else float(allow_partial)) if allow_partial else 1 - NCC_TOLERANCE
     high = 1 + NCC_TOLERANCE
     problems = []
     for side, patch in (('source', a), ('target', b)):
@@ -326,7 +351,7 @@ def check_periodic_coverage(cov, a, b, angle, log, allow_partial):
         if not 0 <= lo <= hi or not low <= average <= high or hi > high or (not allow_partial and lo < low):
             problems.append(f'{side} patch {patch} min/average/max coverage {detail}')
     if problems:
-        requirement = ('an average of at least 0.5 and no overcoverage' if allow_partial else
+        requirement = ('an average of at least %g and no overcoverage' % low if allow_partial else
                        f'full coverage within {NCC_TOLERANCE:g}')
         raise SlidingError(f'{a} and {b}: {", ".join(problems)}. Expected {requirement} '
                            f'after turning {b} by {angle:g} degrees onto {a} (see {log})')
@@ -408,6 +433,149 @@ def periodic(case, a, b, angle, axis=(0.0, 0.0, 1.0), origin=(0.0, 0.0, 0.0), na
         os.close(fd)
 
 
+# ------------------------------------------------- the periodic sides from the geometry --
+def suggest_pairs(names, strict=False):
+    """Pairs of patch names that look like the two periodic sides of a sector (setup.periodic_pairs)."""
+    return S.periodic_pairs(names, strict)
+
+
+def _patch_faces(case, names):
+    """Face centres and area vectors of the named patches: {name: (centres (n,3), areas (n,3))}."""
+    import numpy as np
+    sys.path.insert(0, str(REPO / 'tools' / 'summary'))
+    from surface_fidelity import read_boundary, read_faces_flat, read_list
+    mesh = Path(case) / 'constant' / 'polyMesh'
+    spans = {n: (s, c) for n, s, c in read_boundary(mesh / 'boundary')}
+    for n in names:
+        if n not in spans:
+            raise SlidingError('no patch %s in %s' % (n, case))
+        if not spans[n][1]:
+            raise SlidingError('patch %s has no faces' % n)
+    points = np.asarray(read_list(mesh / 'points', 'points'), float)
+    off, lab = read_faces_flat(mesh / 'faces')
+    out = {}
+    for n in names:
+        s, c = spans[n]
+        o = np.asarray(off[s:s + c + 1], np.int64)
+        lo = o - o[0]
+        labels = np.asarray(lab[o[0]:o[-1]], np.int64)
+        count = np.diff(o)
+        face = np.repeat(np.arange(c), count)
+        p = points[labels]
+        centre = np.stack([np.bincount(face, weights=p[:, k], minlength=c) for k in range(3)], 1) / count[:, None]
+        nxt = np.arange(len(labels)) + 1
+        nxt[lo[1:] - 1] = lo[:-1]                     # the last point of each face is followed by its first
+        cr = np.cross(p - centre[face], p[nxt] - centre[face])
+        area = 0.5 * np.stack([np.bincount(face, weights=cr[:, k], minlength=c) for k in range(3)], 1)
+        out[n] = (centre, area)
+    return out
+
+
+def measure_periodic(case, a, b, axis=(0.0, 0.0, 1.0), origin=(0.0, 0.0, 0.0)):
+    """The angle between two periodic sides about an axis, measured on the mesh, in the order sliding.periodic
+    takes them: -> {'patches': [A, B], 'angle', 'axis', 'origin', ...} where B turned by `angle` degrees (positive)
+    about `axis` through `origin` lands on A. The axis is turned to point along the positive direction of its
+    largest component (z for a rotor about -z), which leaves the couple the same; the angle is the difference of
+    the area-weighted mean azimuths of the two sides, and is taken as 360/N where N, the number of such sectors in
+    a full turn, comes within 0.5 % of a whole number. Also the area, mean radius and mean axial position of each
+    side: two sides of one sector agree in them (a 'mismatch' note when they do not)."""
+    import numpy as np
+    axis = np.asarray([float(x) for x in axis], float)
+    origin = np.asarray([float(x) for x in origin], float)
+    if axis.shape != (3,) or origin.shape != (3,) or not np.all(np.isfinite(axis)) or not np.all(np.isfinite(origin)):
+        raise SlidingError('the rotation axis and centre must each contain three finite numbers')
+    if not np.linalg.norm(axis) > 0:
+        raise SlidingError('the rotation axis must have a nonzero length')
+    if a == b:
+        raise SlidingError('a periodic couple requires two different patches')
+    axis = axis / np.linalg.norm(axis)
+    k = int(np.argmax(np.abs(axis)))
+    if axis[k] < 0:
+        axis = -axis
+    axis = np.where(axis == 0, 0.0, axis)            # (no -0 in the dictionary)
+    faces = _patch_faces(case, (a, b))
+    stats, rperp = {}, {}
+    for n in (a, b):
+        centre, area = faces[n]
+        w = np.linalg.norm(area, axis=1)
+        r = centre - origin
+        along = r @ axis
+        perp = r - np.outer(along, axis)
+        rperp[n] = (perp, w)
+        stats[n] = {'faces': int(len(w)), 'area': float(w.sum()),
+                    'radius': float((np.linalg.norm(perp, axis=1) * w).sum() / w.sum()),
+                    'axial': float((along * w).sum() / w.sum())}
+    # the azimuth from a direction between the two sides: no wrap-round for sectors below a full turn
+    mean = sum((p * w[:, None]).sum(0) for p, w in rperp.values())
+    if not np.linalg.norm(mean) > 1e-12 * max(1.0, max(s['radius'] for s in stats.values())):
+        raise SlidingError('the two patches lie on opposite sides of the axis (or on it): the sector angle cannot be measured')
+    e1 = mean / np.linalg.norm(mean)
+    e2 = np.cross(axis, e1)
+    theta = {}
+    for n, (p, w) in rperp.items():
+        th = np.arctan2(p @ e2, p @ e1)
+        theta[n] = float((th * w).sum() / w.sum())
+        stats[n]['azimuthSpread'] = float(np.degrees(th.max() - th.min()))
+    measured = math.degrees(theta[a] - theta[b])
+    first, second = (a, b) if measured > 0 else (b, a)
+    size = abs(measured)
+    if not size > 1e-6:
+        raise SlidingError('%s and %s lie at the same angle about the axis: they are not the periodic boundaries of a sector (check the axis)' % (a, b))
+    sectors = 360.0 / size
+    whole = round(sectors)
+    snapped = whole >= 1 and abs(sectors - whole) <= 0.005 * whole
+    angle = 360.0 / whole if snapped else size
+    notes = []
+    sa, sb = stats[a], stats[b]
+    for key, what in (('area', 'area'), ('radius', 'mean radius')):
+        if abs(sa[key] - sb[key]) > 0.01 * max(sa[key], sb[key]):
+            notes.append('the %s of %s (%.4g) and %s (%.4g) differ by more than 1 %%' % (what, a, sa[key], b, sb[key]))
+    scale = max(sa['radius'], sb['radius'], 1e-300)
+    if abs(sa['axial'] - sb['axial']) > 0.01 * scale:
+        notes.append('%s and %s have different axial positions (%.4g and %.4g)' % (a, b, sa['axial'], sb['axial']))
+    return {'patches': [first, second], 'angle': angle, 'measuredAngle': size,
+            'sectors': whole if snapped else None, 'axis': [float(x) for x in axis],
+            'origin': [float(x) for x in origin], 'sides': stats, 'mismatch': notes}
+
+
+def couple_name(case, wanted='periodic'):
+    """A name for a new couple that no patch of the case uses yet (periodic, periodic2, ...)."""
+    names = {p['name'] for p in S.read_patches(case)}
+    name, i = wanted, 2
+    while any(n.startswith(name + '_on_') for n in names):
+        name, i = '%s%d' % (wanted, i), i + 1
+    return name
+
+
+JOIN_MIN_AVERAGE = 0.999
+
+
+def join_periodic(case, a, b, angle=None, axis=(0.0, 0.0, 1.0), origin=(0.0, 0.0, 0.0), bashrc=None, allow_partial=False):
+    """Join two periodic sides with the order and angle measured on the mesh (a given angle is taken by its size,
+    the sign and order still come from the mesh), only when the coverage passes (periodic): on a cut-cell mesh the
+    two sides never match face for face, so each side must be covered by the other on average to JOIN_MIN_AVERAGE
+    (99.9 %; allow_partial: 50 %) with no overcoverage; what is not covered stays on the original patch. Then the solver setup
+    of the case: the two original patches keep only what the other side does not cover (role slidingInterface:
+    in a frame over the whole mesh they turn with it) and the couple's patches are set by the mesh. -> the measure
+    (measure_periodic) and the couple (periodic), with 'name'."""
+    m = measure_periodic(case, a, b, axis, origin)
+    if angle not in (None, '', 0, 0.0):
+        given = abs(float(angle))
+        if abs(given - m['angle']) > max(0.02 * m['angle'], 0.05):
+            raise SlidingError('the specified angle (%g degrees) differs from the angle between %s and %s on the mesh (%.6g degrees)'
+                               % (given, a, b, m['angle']))
+        m['angle'] = given
+    name = couple_name(case)
+    r = periodic(case, m['patches'][0], m['patches'][1], m['angle'], m['axis'], m['origin'], name, bashrc,
+                 allow_partial=True if allow_partial else JOIN_MIN_AVERAGE)
+    model = S.load(case)
+    for n in (a, b):
+        kept = {k: v for k, v in (model['boundaries'].get(n) or {}).items() if k not in ('role', 'partner', 'angle', 'axisFrom', 'axis', 'origin')}
+        model['boundaries'][n] = dict(kept, role='slidingInterface')
+    S.save(case, model)
+    return dict(r, measure=m, name=name)
+
+
 def vector(text):
     v = [float(x) for x in text.replace(',', ' ').split()]
     if len(v) != 3:
@@ -428,13 +596,16 @@ def main():
     a.add_argument('--axis', type=vector)
     a.add_argument('--origin', type=vector)
     a.add_argument('--rpm', type=float)
+    a.add_argument('--method', choices=['slidingMesh', 'frame'], default='slidingMesh',
+                   help='with --rpm: slidingMesh (the zone turns, transient; default) or frame (a rotating frame, steady)')
     a.add_argument('--bashrc', help='OpenFOAM etc/bashrc (default: that of the mesher build in use)')
     c = sub.add_parser('coverage', help='how well the two sides of the interface fit, from a run\'s log')
     c.add_argument('case')
     q = sub.add_parser('periodic', help='join the two periodic sides of a passage (rotational transform)')
     q.add_argument('case')
     q.add_argument('--patches', nargs=2, required=True, metavar=('A', 'B'))
-    q.add_argument('--angle', type=float, required=True, help='degrees: B turned by this about the axis lands on A')
+    q.add_argument('--angle', type=float, help='degrees: B turned by this about the axis lands on A '
+                                              '(left out: measured on the mesh, with the order of A and B)')
     q.add_argument('--axis', type=vector, default=[0.0, 0.0, 1.0])
     q.add_argument('--origin', type=vector, default=[0.0, 0.0, 0.0])
     q.add_argument('--name', default='periodic')
@@ -443,6 +614,14 @@ def main():
     args = ap.parse_args()
     try:
         if args.cmd == 'periodic':
+            if args.angle is None:
+                m = measure_periodic(args.case, args.patches[0], args.patches[1], args.axis, args.origin)
+                print('%s: measured %s turned by %.10g degrees about (%s) lands on %s%s' % (
+                    args.case, m['patches'][1], m['angle'], ' '.join('%g' % x for x in m['axis']), m['patches'][0],
+                    ' (%d sectors in a turn)' % m['sectors'] if m['sectors'] else ''))
+                for note in m['mismatch']:
+                    print('  note: ' + note)
+                args.patches, args.angle, args.axis = m['patches'], m['angle'], m['axis']
             r = periodic(args.case, args.patches[0], args.patches[1], args.angle, args.axis, args.origin, args.name, args.bashrc,
                          allow_partial=args.allow_partial)
             print('%s: couple %s (%s)' % (args.case, r['couple'], ', '.join(r['patches'])))
@@ -452,7 +631,7 @@ def main():
                 print('  residual area stays on %s and %s as a wall' % tuple(args.patches))
         elif args.cmd == 'assemble':
             r = assemble(args.stator, args.rotor, args.out, args.stator_patch, args.rotor_patch, args.zone, args.bashrc,
-                         args.axis, args.origin, args.rpm)
+                         args.axis, args.origin, args.rpm, args.method)
             print('%s: %s cells, checkMesh %s' % (r['case'], r['cells'], 'OK' if r['meshOK'] else 'FAILED (log.checkMesh)'))
             print('  interface: %s (rotor) coupled to %s (stator); cell zone %s' % (r['rotorPatch'], r['statorPatch'], r['zone']))
             for old, new in r['renamed'].items():
@@ -461,17 +640,16 @@ def main():
                 print('  solver setup: ' + r['setup'])
             if 'note' in r:
                 print('  note: ' + r['note'])
-            print('  next: set the walls inside the rotating region to "turns with the rotating region", then run (transient).')
+            print('  next: set the walls inside the rotating region to "Moves with the rotating region", then run (transient).')
         else:
             r = coverage(args.case)
             for side in ('source', 'target'):
                 o = r[side]
                 print('%s side: last min/average/max %.4g/%.6g/%.4g; over %d reports the lowest minimum %.4g, lowest average %.6g'
                       % ((side,) + o['last'] + (o['reports'], o['worstMin'], o['worstAverage'])))
-            print('the interface fits' if r['fits'] else
-                  'the two sides do NOT fit everywhere: uncovered faces act as walls without friction. Mesh the stator with '
-                  'the snapped mesher and the rotor snapped or with cut cells and offset layers, and check that both use the '
-                  'same interface surface.')
+            print('the interface coverage is complete' if r['fits'] else
+                  'the interface coverage is INCOMPLETE: uncovered faces act as frictionless walls. Mesh the stator with the '
+                  'snapped mesher and the rotor snapped or with cut cells and offset layers, and check that both use the same interface surface.')
     except (SlidingError, S.SetupError, OSError) as e:
         sys.exit('error: %s' % e)
 

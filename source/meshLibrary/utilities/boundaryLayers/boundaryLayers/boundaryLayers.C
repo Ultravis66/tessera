@@ -137,23 +137,14 @@ void boundaryLayers::findPatchesToBeTreatedTogether()
     //- patches must be treated together if there exist a corner where
     //- more than three patches meet
     const labelHashSet& corners = mPart.corners();
+    label nTripleCorners = 0;
     forAllConstIter(labelHashSet, corners, it)
     {
         const label bpI = it.key();
 
-        // Diagnostic: log exact triple-junction corners (nFeat==3)
-        // These are blade/hub/periodic junctions missed by > 3 condition.
-        // Evaluate before changing to >= 3 to avoid over-grouping BL patches.
-        if( mPart.numberOfFeatureEdgesAtPoint(bpI) == 3 )
-        {
-            Info << "BL triple-corner bpI=" << bpI
-                 << " nPatches=" << pPatches.sizeOfRow(bpI)
-                 << " patches=(";
-            forAllRow(pPatches, bpI, ppI)
-                Info << pPatches(bpI, ppI)
-                     << (ppI+1<pPatches.sizeOfRow(bpI) ? "," : "");
-            Info << ")" << endl;
-        }
+        // (corners of exactly three feature edges are counted only; a line for each of them was tens of thousands
+        // of lines on an assembly)
+        if( mPart.numberOfFeatureEdgesAtPoint(bpI) == 3 ) ++nTripleCorners;
         if( mPart.numberOfFeatureEdgesAtPoint(bpI) > 3 )
         {
             labelHashSet commonPatches;
@@ -184,6 +175,9 @@ void boundaryLayers::findPatchesToBeTreatedTogether()
             # endif
         }
     }
+
+    if( nTripleCorners )
+        Info << "BL planning: " << nTripleCorners << " corners where three feature edges meet" << endl;
 
     //- patches must be treated together for concave geometries
     //- edgeClassification map counts the number of convex and concave edges
@@ -531,7 +525,10 @@ void boundaryLayers::findPatchesToBeTreatedTogether()
         const std::pair<label, label>& edgePair = it->first;
         const Pair<label>& nConvexAndConcave = it->second;
 
-        if( nConvexAndConcave.second() != 0 )
+        // (A cylinder turned into a mesh region of its own, 224 edges round its two ends: 224 cells of no volume, which no
+        // smoothing could open with the wall's points held. The untangling, the split of the layers and the repair worked on
+        // them for ten minutes, and every shape that took over twenty had such cells.)
+        if( nConvexAndConcave.second() != 0 || wallPointsStay_ )
         {
             //- number of concave edges is greater than the number
             //- of the convex ones. Treat patches together.
@@ -910,8 +907,9 @@ boundaryLayers::boundaryLayers
         if( meshDict.isDict("cutCell") )
         {
             const dictionary& cutDict = meshDict.subDict("cutCell");
+            wallPointsStay_ = cutDict.lookupOrDefault<bool>("enabled", false);
             slideAtTerminationPlanes_ =
-                cutDict.lookupOrDefault<bool>("enabled", false)
+                wallPointsStay_
              && cutDict.lookupOrDefault<bool>("slideLayersAtEndPlanes", true);
         }
         label globalNLayers(0);
@@ -2934,7 +2932,7 @@ void boundaryLayers::reportBLPlanningPerPatch() const
     // Multi-patch ownership is exactly what we are debugging.
     // Count each boundary point against every patch it belongs to, not
     // only pPatches(bpI,0), otherwise blade/hub/periodic junctions are hidden.
-    const meshSurfacePartitioner mPart(mse);
+    const meshSurfacePartitioner& mPart = surfacePartitioner();
     const VRWGraph& pPatches = mPart.pointPatches();
 
     forAll(bPoints, bpI)
@@ -2992,6 +2990,7 @@ void boundaryLayers::reportBLPlanningPerPatch() const
 
         const label nLayers =
             pI < label(nLayersForPatch_.size()) ? nLayersForPatch_[pI] : -1;
+        if( nLayers == 0 ) continue;        // (nothing planned there)
 
         Info << "  " << boundaries[pI].patchName() << ":" << nl
              << "    nLayers=" << nLayers
@@ -3064,6 +3063,21 @@ void boundaryLayers::addLayerForAllPatches()
 {
     scopeTimer timer_("boundaryLayers::addLayerForAllPatches");
 
+    // No patch asks for layers: nothing to add, and the mesh stays as it is. (What follows goes over the whole wall on one
+    // thread first: 4 s of every pass on a turbine of 900 000 wall faces, a twentieth of the time.)
+    if( patchWiseLayers_ && nLayersForPatch_.size() >= mesh_.boundaries().size() )
+    {
+        bool any = false;
+        forAll(mesh_.boundaries(), patchI) any = any || nLayersForPatch_[patchI] != 0;
+        if( !any )
+        {
+            Info<< "Boundary layers: no patch asks for any" << endl;
+            return;
+        }
+    }
+
+    sectionTimer part_;
+    part_.next("layer: planned");
     if( !geometryAnalysed_ )
         findPatchesToBeTreatedTogether();
 
@@ -3114,7 +3128,9 @@ void boundaryLayers::addLayerForAllPatches()
         reportBLPlanningPerPatch();
 
         //- create bnd layer vertices
+        part_.next("layer: points");
         createNewVertices(treatedPatches);
+        part_.next("layer: points audited");
 
         //- ---- BLVERTEX_AUDIT (report-only): top-vertex existence per patch ----
         //- Column 2 of requested -> topVertexExists -> cellExists.
@@ -3190,6 +3206,7 @@ void boundaryLayers::addLayerForAllPatches()
             Info << "BLVERTEX_AUDIT (top-vertex existence, post-createNewVertices)" << endl;
             forAll(bndVA, p)
             {
+                if( !vaTot[p] ) continue;
                 Info << "  " << bndVA[p].patchName()
                      << ": totalFaces=" << vaTot[p]
                      << " regularCompleteFaces=" << vaRegular[p]
@@ -3201,6 +3218,7 @@ void boundaryLayers::addLayerForAllPatches()
         //- ---- end BLVERTEX_AUDIT ----
 
         //- create bnd layer cells
+        part_.next("layer: cells");
         createLayerCells(treatedPatches);
 
         //- OF12 improvement: quality-based BL rollback disabled (O(n^2) hang)

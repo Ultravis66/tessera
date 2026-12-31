@@ -39,6 +39,7 @@ import sys
 import tempfile
 import time
 import uuid
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -186,25 +187,149 @@ class ToolError(Exception):
 
 # ---------------------------------------------------------------- helpers ----
 
+def is_case(p):
+    """A case: one of the mesher (system/meshDict) or any other of OpenFOAM (system/controlDict)."""
+    s = Path(p) / 'system'
+    return (s / 'meshDict').exists() or (s / 'controlDict').exists()
+
+
+# ------------------------------------------------------- when an AI calls ----
+# The rules for an assistant hold wherever it runs: as a program of its own that started this server (Claude Code, Codex:
+# MESHER_AI=1 in its environment) and inside the GUI's own process, where the user's clicks arrive too (a model used with a
+# key: gui/server.py calls the tools under as_ai()).
+_CALLER = threading.local()
+
+
+@contextmanager
+def as_ai():
+    before = getattr(_CALLER, 'ai', False)
+    _CALLER.ai = True
+    try:
+        yield
+    finally:
+        _CALLER.ai = before
+
+
+def by_ai():
+    return os.environ.get('MESHER_AI') == '1' or getattr(_CALLER, 'ai', False)
+
+
+def assistant_home():
+    """Where the assistant's own scripts, their files and its notes are (abilities.py)."""
+    return WORK_ROOT / '.assistant'
+
+
+# OpenFOAM dictionaries can carry code, commands and libraries, which the solver and the mesher would run with the rights of
+# the user. An assistant's scripts are locked in (abilities.py), so it must not get code to run through a setting or a case.
+_MARKS = ('#', '{', '}', '$', '`', '\n', '\r', '/*', '//')
+_MAY_RUN = r'#[[:space:]]*[A-Za-z]|%s|codeInclude|systemCall|libs|\.assistant/' % '[^[:alnum:]_]*'.join('coded')   # (a first look, by grep)
+_RUNS = re.compile(rb'#\s*(?:calc|codeStream)|(?<![\w.])coded\w*\s*;|\bcodeInclude\b|\bsystemCall\b|\.assistant/')
+# OpenFOAM's directives that bring nothing from outside the file and OpenFOAM's own folders; in a text file any other one
+# counts as code too (what a later version adds), #include by the file it names
+_DIRECTIVE = re.compile(rb'#\s*([A-Za-z]\w*)')
+_HARMLESS = {b'if', b'ifeq', b'else', b'endif', b'remove', b'neg', b'inputMode', b'inputSyntax', b'includeEtc', b'includeFunc',
+             b'includeModel', b'includeFvModel', b'includeFvConstraint', b'include', b'includeIfPresent'}
+_INCLUDE = re.compile(rb'#\s*include(?:IfPresent)?\s+"([^"]*)"')
+_LIBS = re.compile(rb'\blibs\s*\(([^)]*)\)')
+
+
+def no_code(value, where=''):
+    """Refuse a value from an assistant that could be more than a value in an OpenFOAM file."""
+    if not by_ai():
+        return
+    if isinstance(value, dict):
+        for k, v in value.items():
+            no_code(k, where)
+            no_code(v, '%s/%s' % (where, k) if where else str(k))
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            no_code(v, where)
+    elif isinstance(value, str):
+        bad = [x for x in _MARKS if x in value]
+        if bad or value.count('"') % 2 or re.search(r'\blibs\b', value):
+            raise ToolError('%s: %r is not allowed here from an assistant (%s): a setting takes a value, not OpenFOAM code'
+                            % (where or 'value', value[:60], ' '.join(repr(x) for x in bad) or 'quotes, libs'))
+        # (OpenFOAM makes a word of a text by leaving characters out: "co ded" is coded)
+        if re.search(r'^coded$|coded(Fixed|Mixed|Function|Source|Fv|Point)|codeStream|systemCall', re.sub(r'[\s"\'/;]', '', value)):
+            raise ToolError('%s: %r stands for code of its own, which an assistant may not set' % (where or 'value', value[:60]))
+        if 'chemkin' in where and value and (value.startswith('/proc/') or '.assistant' in Path(value).resolve().parts):
+            # (OpenFOAM makes dictionaries of it when the run starts, after the look at the case files)
+            raise ToolError('%s: a mechanism file from the assistant\'s own folder is not used; name a file of the user' % where)
+
+
+def _own_code(text):
+    """Does an OpenFOAM file bring code of its own? Libraries by their name and those of Tessera's add-ons are not that, nor is
+    what OpenFOAM itself keeps for including."""
+    text = re.sub(rb'/\*.*?\*/|//[^\n]*', b' ', text, flags=re.S)
+    if b'\0' not in text and any(x not in _HARMLESS for x in _DIRECTIVE.findall(text)) or _RUNS.search(text) \
+            or _RUNS.search(re.sub(rb'"([^"\n]*)"', lambda m: re.sub(rb'[\s\'/;{}]', b'', m[1]), text)) or any(not x.startswith((b'$FOAM_TUTORIALS/', b'$FOAM_ETC/')) or b'..' in x for x in _INCLUDE.findall(text)):
+        return True
+    own = str(Path(_solver()[0].addon_path('x.so')).parent).encode() + b'/'
+    return any(b'/' in x and (not x.startswith(own) or b'..' in x) for q in _LIBS.findall(text) for x in re.findall(rb'[^\s"]+', q))
+
+
+PLAIN_NAME = re.compile(r'[\w.:+@%=,()-]+')            # a name that means nothing to a dictionary or a shell
+
+
+def no_code_in_case(p, *parts):
+    """An assistant may not start a case that brings its own code: the user can, after a look at it."""
+    if not by_ai():
+        return
+    there = [x for x in parts if (p / x).exists()]
+    if not there:
+        return
+    r = subprocess.run(['grep', '-rlaE', '--exclude-dir=polyMesh', '--exclude-dir=fvMesh', '--exclude-dir=triSurface', _MAY_RUN, *there],
+                       cwd=p, capture_output=True, text=True)
+    if r.returncode not in (0, 1):
+        raise ToolError('the case files could not be checked for code: %s' % r.stderr.strip()[:200])
+    bad = [f for f in r.stdout.split('\n') if f and _own_code((p / f).read_bytes())]
+    # the patch table of the mesh: OpenFOAM reads it as a dictionary, and its names go into files and commands
+    for b in [p / 'constant' / 'polyMesh' / 'boundary', *(p / 'constant').glob('*/polyMesh/boundary')]:
+        if b.is_file():
+            text = b.read_bytes()
+            if _own_code(text) or any(not PLAIN_NAME.fullmatch(n.decode(errors='replace')) for n in re.findall(rb'(?m)^\s*(\S+)\s*\n\s*\{', text)):
+                bad.append(str(b.relative_to(p)))
+    if bad:
+        raise ToolError('this case contains code or includes of its own (%s), which an assistant may not start: ask the user to '
+                        'look at it and start it' % ', '.join(sorted(bad)[:5]))
+
+
 def case_dir(case, *, extra_root=None):
     roots = WORK_ROOTS if extra_root is None or extra_root in WORK_ROOTS else [*WORK_ROOTS, extra_root]
     p = Path(case)
     if not p.is_absolute():
         # relative: below the work root, or a case folder's name ('rotor37_mesh/...')
         cands = [WORK_ROOT / p] + [r.parent / p for r in roots[1:] if p.parts and p.parts[0] == r.name]
-        p = next((c for c in cands if (c / 'system' / 'meshDict').exists()), cands[0])
+        p = next((c for c in cands if is_case(c)), cands[0])
     p = p.resolve()
+    if by_ai() and any(x == '.assistant' for x in p.parts):
+        # (what a script wrote is not a case: the solver would run whatever stands in its files)
+        raise ToolError('the assistant\'s own folder holds no cases; make one with new_case')
     if root_of(p, roots) is None:
         raise ToolError('case must be inside one of the case folders: %s'
                         % ', '.join(map(str, roots)))
-    if not (p / 'system' / 'meshDict').exists():
-        raise ToolError('no system/meshDict in %s' % p)
+    if not is_case(p):
+        raise ToolError('no case in %s: neither system/meshDict nor system/controlDict' % p)
     return p
 
 
+_summary_path = str(REPO / 'tools' / 'summary')
+if _summary_path not in sys.path:
+    sys.path.insert(0, _summary_path)
+
+
+def mesh_status(p):
+    # Shared by the GUI, case list and progress endpoint.
+    from mesh_verdict import mesh_status as verified
+    return verified(p)
+
+
 def read_summary(p):
-    f = p / 'run_summary.json'
-    return json.loads(f.read_text()) if f.exists() else None
+    try:
+        value = json.loads((p / 'run_summary.json').read_text())
+        return value if isinstance(value, dict) else None
+    except (FileNotFoundError, ValueError):
+        return None
 
 
 def schema_entry(path, key):
@@ -269,14 +394,14 @@ def set_path(d, dotted, value):
 
 def summary_line(p):
     s = read_summary(p) or {}
-    status = (p / 'STATUS').read_text().strip() if (p / 'STATUS').exists() else None
+    status = mesh_status(p)
     reg = (s.get('checkMesh') or {}).get('regular') or {}
     # older runs: no summary, but the STATUS line has key=value fields
     fields = dict(x.split('=', 1) for x in (status or '').split() if '=' in x)
     num = lambda v: float(v) if v not in (None, '') else None
     return {
         'case': str(p),
-        'status': status.split()[0] if status else ('running or not run'),
+        'status': status.split()[0] if status else 'running' if is_running(p) else 'not run',
         'cells': reg.get('cells') or (int(fields['cells']) if fields.get('cells', '').isdigit() else None),
         'maxSkew': reg.get('maxSkew') or num(fields.get('maxSkew')),
         'clockTime_s': s.get('clockTime_s'),
@@ -326,10 +451,13 @@ def t_list_cases(args):
     for under in roots:
         if root_of(under) is None:
             raise ToolError('must be inside one of the case folders')
-        found = ([under / 'system' / 'meshDict'] if (under / 'system' / 'meshDict').exists() else []) + \
-            sorted(under.glob('*/system/meshDict')) + sorted(under.glob('*/*/system/meshDict'))
+        found = [f for name in ('meshDict', 'controlDict') for f in
+                 ([under / 'system' / name] if (under / 'system' / name).exists() else []) +
+                 sorted(under.glob('*/system/' + name)) + sorted(under.glob('*/*/system/' + name))]
         for md in found:
             c = md.parent.parent
+            if any(q.startswith('.') for q in c.relative_to(under).parts):
+                continue                                # (.solver/test: the copy a test of the files works in)
             if 'processor' in str(md) or '/runs/' in str(md) or '.mesher_gui_cache' in str(md) or c in seen:
                 continue
             seen.add(c)
@@ -364,6 +492,7 @@ def t_propose_change(args):
     edits = args.get('edits') or {}
     if not edits:
         raise ToolError('edits is empty')
+    no_code(edits)
     before = load(p / 'system' / 'meshDict')
     after = json.loads(json.dumps(before))
     for k, v in edits.items():
@@ -385,6 +514,8 @@ def t_propose_change(args):
 
 
 def t_apply_change(args):
+    if not re.fullmatch(r'\w+', str(args['proposal'])):
+        raise ToolError('proposal: the id that propose_change returned')
     f = PROPOSALS / (args['proposal'] + '.json')
     if not f.exists():
         raise ToolError('unknown proposal %s' % args['proposal'])
@@ -394,7 +525,7 @@ def t_apply_change(args):
     name = args.get('name') or (src.name.replace(' ', '_') + '_' + stamp)
     # next to the source when that stays inside a case folder, else in the work root
     parent = src.parent if root_of(src.parent) is not None and src != root_of(src) else WORK_ROOT
-    if args.get('folder') and os.environ.get('MESHER_AI') != '1':
+    if args.get('folder') and not by_ai():
         # a folder of the user's choosing (it joins the case folders)
         parent = Path(str(args['folder'])).expanduser()
         if not parent.is_dir():
@@ -414,15 +545,26 @@ def t_apply_change(args):
     # inputs only: surfaces and anything the meshDict points at, not results
     if (src / 'constant' / 'triSurface').exists():
         shutil.copytree(src / 'constant' / 'triSurface', dst / 'constant' / 'triSurface')
+    # Regression cases also place the input surface directly in constant.
+    # Carry just those geometry inputs, never a previous mesh or solution.
+    if (src / 'constant').is_dir():
+        for g in (src / 'constant').iterdir():
+            if g.is_file() and g.suffix.lower() in ('.stl', '.fms', '.ftr', '.obj', '.emesh'):
+                (dst / 'constant').mkdir(exist_ok=True)
+                shutil.copy2(g, dst / 'constant' / g.name)
     for g in src.iterdir():
         if g.is_file() and g.suffix.lower() in ('.stl', '.fms', '.ftr', '.obj', '.vtk', '.emesh'):
             shutil.copy2(g, dst / g.name)
     (dst / 'system' / 'meshDict.before').write_text((src / 'system' / 'meshDict').read_text())
     (dst / 'system' / 'meshDict').write_text(dumps(prop['meshDict']))
-    (dst / 'CHANGE.json').write_text(json.dumps(
+    # A case browser may open this folder while the change is being saved.
+    # Publish the record only after the entire JSON file is on disk.
+    pending = dst / '.CHANGE.json.tmp'
+    pending.write_text(json.dumps(
         {'from': str(src), 'edits': prop['edits'], 'reason': prop['reason'],
          'proposal': args['proposal'], 'created': stamp}, indent=1))
     (dst / (dst.name + '.foam')).touch()
+    pending.replace(dst / 'CHANGE.json')
     return {'case': str(dst), 'note': 'Original kept as system/meshDict.before.'}
 
 
@@ -482,6 +624,14 @@ def twod_surface_problem(p):
     return None
 
 
+def solver_run():
+    """tools/solver/run.py: the flow run of a case."""
+    if str(REPO / 'tools' / 'solver') not in sys.path:
+        sys.path.insert(0, str(REPO / 'tools' / 'solver'))
+    import run
+    return run
+
+
 def t_run_mesh(args):
     p = case_dir(args['case'])
     with case_operation(p.parent):
@@ -489,11 +639,26 @@ def t_run_mesh(args):
 
 
 def _run_mesh(p, args):
-    if args.get('overwrite') and os.environ.get('MESHER_AI') == '1':
+    if args.get('overwrite') and by_ai():
         raise ToolError('an AI assistant may not overwrite an existing mesh; '
                         'apply a change to get a new case folder, or ask the user to re-run it')
+    no_code_in_case(p, 'system')
     if is_running(p):
         raise ToolError('a run is already in progress in %s' % p)
+    if (p / '.solver' / 'pid').exists() and solver_run().running(p):
+        raise ToolError('the solver is running on this case, and a new mesh would change its files under it: stop the run first (Simulation page)')
+    if (p / 'system' / 'meshSteps.json').exists():
+        # the mesh went through steps after the mesher (made 2D, mirrored, ...): mesh it and take the same steps again
+        sys.path.insert(0, str(REPO / 'tools' / 'solver'))
+        import meshsteps
+        if (p / 'constant' / 'polyMesh').exists() and not args.get('overwrite'):
+            raise ToolError('case already has a mesh; apply a change to get a new case folder, or pass overwrite=true')
+        solver_run().mesh_replaced(p)
+        try:
+            r = meshsteps.rebuild(p, Path(args['build']).resolve() if args.get('build') else BUILD, int(args.get('threads', 16)))
+        except meshsteps.StepError as e:
+            raise ToolError(str(e))
+        return dict(r, note='poll run_status')
     md = p / 'system' / 'meshDict'
     if md.exists() and re.search(r'^\s*assembledFrom\b', md.read_text(errors='replace'), re.M):
         raise ToolError('this case was assembled from other meshed cases (a sliding mesh, or a solid added for heat transfer) '
@@ -532,6 +697,7 @@ def _run_mesh(p, args):
         raise ToolError('the build %s has no %s' % (build, mesher))
     cmd = [str(RUN_MESHER), str(p), str(build), str(int(args.get('threads', 16))),
            str(int(args.get('timeoutMin', 120))), str(int(args.get('stallMin', 30)))]
+    solver_run().mesh_replaced(p)
     log = open(p / 'log.run_mesher', 'w')
     proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT,
                             start_new_session=True)
@@ -589,7 +755,7 @@ def mesher_processes(p):
         if not d.name.isdigit():
             continue
         try:
-            if (d / 'comm').read_text().strip() in ('cartesianMesh', 'cartesian2DMesh', 'checkMesh') and os.readlink(d / 'cwd') == want:
+            if (d / 'comm').read_text().strip() in ('cartesianMesh', 'cartesian2DMesh', 'checkMesh', 'meshFaceTets') and os.readlink(d / 'cwd') == want:
                 rss = int(re.search(r'VmRSS:\s+(\d+)', (d / 'status').read_text()).group(1))
                 out.append((int(d.name), rss))
         except (OSError, AttributeError, ValueError):
@@ -651,8 +817,9 @@ def t_run_status(args):
         log_file = p / 'log.cartesianMesh'
         if log_file.exists():
             out['silentSec'] = int(max(0, time.time() - log_file.stat().st_mtime))
-    if (p / 'STATUS').exists():
-        out['status'] = (p / 'STATUS').read_text().strip()
+    status = mesh_status(p)
+    if status:
+        out['status'] = status
     s = read_summary(p)
     if s and s.get('passes'):
         last = s['passes'][-1]
@@ -660,6 +827,12 @@ def t_run_status(args):
         out['lastStep'] = last['steps'][-1]['name'] if last['steps'] else None
         if 'quality' in last:
             out['lastPassQuality'] = last['quality']
+    steps_log = p / 'log.meshSteps'
+    if steps_log.exists() and not out['running']:
+        why = re.search(r'(?m)^Stopped: (.*)', steps_log.read_text(errors='replace'))
+        if why:
+            out['reason'] = why.group(1)
+            return out
     log = p / 'log.cartesianMesh'
     if log.exists():
         lines = log.read_text(errors='replace').splitlines()
@@ -682,6 +855,10 @@ def t_quality_report(args):
     s = read_summary(p)
     if s is None:
         raise ToolError('no run_summary.json yet (not run, or run with an older build)')
+    gaps = s.get('sealedGapList')
+    if isinstance(gaps, list) and len(gaps) > 20:       # up to 500 in the file: those with flow first, then by area
+        s['sealedGapList'] = gaps[:20]
+        s['sealedGapListNote'] = 'the first 20 of %d; the others are in run_summary.json' % len(gaps)
     return s
 
 
@@ -713,7 +890,49 @@ def t_geometry_at(args):
     return geometry.at(_geo_case(args), args['point'], args.get('radius'))
 
 
-VIEWER_ACTIONS = ('highlight', 'marker', 'camera', 'clear', 'proposeShape')
+VIEWER_ACTIONS = ('highlight', 'marker', 'camera', 'clear', 'proposeShape', 'getCamera', 'layers', 'picture', 'slice')
+LAYER_KINDS = ('patches', 'slice', 'iso', 'streamlines', 'vectors')
+PICTURE_KEYS = ('style', 'colours', 'background', 'scale', 'width', 'height', 'fill', 'look', 'view', 'camera',
+                'repeat', 'frame', 'save', 'tab', 'hide', 'flat', 'time')
+SLICE_COLOURS = ('faces', 'skewness', 'nonOrtho', 'faceTets', 'logVolume', 'plain')
+
+
+def _viewer_slice(args):
+    """The Mesh tab's slice as its panel sets it (checked here, carried out by the browser)."""
+    a = {'action': 'slice'}
+    if args.get('hide'):
+        a['hide'] = True
+        return a
+    num3 = lambda v: isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) for x in v)
+    if args.get('axis') is not None:
+        if args['axis'] not in ('x', 'y', 'z'):
+            raise ToolError('axis is x, y or z (or give normal: [nx, ny, nz])')
+        a['axis'] = args['axis']
+    elif args.get('normal') is not None:
+        if not num3(args['normal']) or not any(args['normal']):
+            raise ToolError('normal is three numbers, not all zero')
+        a['normal'] = [float(x) for x in args['normal']]
+    else:
+        raise ToolError('give axis (x, y, z) or normal [nx, ny, nz]')
+    if args.get('at') is not None:
+        if not num3(args['at']):
+            raise ToolError('at is a point [x, y, z] on the plane')
+        a['at'] = [float(x) for x in args['at']]
+    elif isinstance(args.get('position'), (int, float)):
+        a['position'] = float(args['position'])
+    else:
+        raise ToolError('give at (a point on the plane) or position (its distance from the origin along the normal)')
+    mode = args.get('mode', 'cells')
+    if mode not in ('cells', 'crinkle', 'section', 'cut'):
+        raise ToolError('mode is cells (whole cells cut by the plane) or section')
+    a['mode'] = 'section' if mode in ('section', 'cut') else 'crinkle'
+    if args.get('colour') is not None:
+        if args['colour'] not in SLICE_COLOURS:
+            raise ToolError('colour is one of %s' % ', '.join(SLICE_COLOURS))
+        a['colour'] = args['colour']
+    if args.get('clip') is not None:
+        a['clip'] = bool(args['clip'])
+    return a
 
 
 def t_viewer(args):
@@ -722,8 +941,51 @@ def t_viewer(args):
     act = args.get('action')
     if act not in VIEWER_ACTIONS:
         raise ToolError('action must be one of %s' % ', '.join(VIEWER_ACTIONS))
+    if act == 'getCamera':
+        cam = geometry.viewer_camera(WORK_ROOT)
+        return {'camera': cam} if cam else {'note': 'the viewer has not reported its camera yet (it does when the view is moved, and with each chat message)'}
+    if act == 'layers':
+        layers = args.get('layers')
+        if not isinstance(layers, list) or not layers or not all(isinstance(q, dict) for q in layers):
+            raise ToolError('layers is a list of {kind, field, ...}')
+        for q in layers:
+            if q.get('kind', 'patches') not in LAYER_KINDS:
+                raise ToolError('a layer kind is one of %s' % ', '.join(LAYER_KINDS))
+        a = {'action': 'layers', 'layers': layers}
+        for k in ('replace', 'cmap', 'levels'):
+            if k in args:
+                a[k] = args[k]
+        geometry.push_viewer_action(WORK_ROOT, a)
+        return {'queued': 'layers', 'note': 'the Results tab shows them with this reply (in the order of the viewer calls)'}
+    if act == 'picture':
+        a = {'action': 'picture'}
+        a.update({k: args[k] for k in PICTURE_KEYS if k in args})
+        if a.get('look') is not None and a['look'] not in ('+x', '-x', '+y', '-y', '+z', '-z'):
+            raise ToolError('look is one of +x, -x, +y, -y, +z, -z')
+        if a.get('repeat') is not None and a['repeat'] != 'wheel' and not isinstance(a['repeat'], (int, float)):
+            raise ToolError("repeat is a number of copies of the sector or 'wheel'")
+        if a.get('hide') is not None and not (isinstance(a['hide'], list) and all(isinstance(x, str) for x in a['hide'])):
+            raise ToolError('hide is a list of patch names')
+        geometry.push_viewer_action(WORK_ROOT, a)
+        if a.get('save'):
+            form_tools.ASKED[Path(str(a['save'])).stem] = time.time()
+        return {'queued': 'picture', 'note': 'the page makes it now' + (
+            ('; saved as <case>/pictures/%s.png (look_at_picture shows it to you)' % a['save']) if a.get('save') else '')}
+    if act == 'slice':
+        a = _viewer_slice(args)
+        geometry.push_viewer_action(WORK_ROOT, a)
+        return {'queued': 'slice', 'note': 'the Mesh tab shows it with this reply (in the order of the viewer calls)'}
     a = {k: v for k, v in args.items() if k in ('action', 'patches', 'points', 'labels', 'at',
-                                                 'shape', 'note')}
+                                                 'shape', 'note', 'position', 'target', 'up', 'fov',
+                                                 'look', 'view')}
+    if act == 'camera':
+        look = args.get('look')
+        if look is not None and look not in ('+x', '-x', '+y', '-y', '+z', '-z'):
+            raise ToolError('look is one of +x, -x, +y, -y, +z, -z (the direction the camera looks along)')
+        for k in ('at', 'position', 'target', 'up'):
+            v = args.get(k)
+            if v is not None and not (isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) for x in v)):
+                raise ToolError('%s is [x, y, z]' % k)
     if act == 'proposeShape':
         sh = args.get('shape') or {}
         if sh.get('dict') not in ('objectRefinements', 'anisotropicSources') or not sh.get('name') \
@@ -928,13 +1190,21 @@ def t_parts(a):
             return P.status(project)
         if action == 'status':
             return P.status(project)
+        if action == 'find':
+            import foamdict
+            got = P.find(project, str(foamdict.load(project / 'system' / 'meshDict').get('surfaceFile', '')).strip('"'))
+            return {k: got[k] for k in ('parts', 'notes')}
+        if action == 'mesh_all':
+            return P.mesh_all(project, BUILD, int(a.get('threads', 8)), bool(a.get('force')))
         if action == 'prepare':
             return P.prepare(project, a['part'], bool(a.get('force')))
         if action == 'assemble':
             return P.assemble(project, bashrc=(BUILD / 'openfoam_bashrc').read_text().strip() if (BUILD / 'openfoam_bashrc').exists() else None)
     except (P.PartsError, KeyError) as e:
         raise ToolError(str(e))
-    raise ToolError('action: define, status, prepare or assemble')
+    raise ToolError('action: find, define, status, prepare, mesh_all or assemble')
+
+
 def t_remesh(a):
     """Prescribed motion of a body given by its walls: where it is when the mesh is replaced, and the meshes for those times."""
     sys.path.insert(0, str(REPO / 'tools' / 'solver'))
@@ -1034,6 +1304,11 @@ def geometry_info(path):
                 with open(path, errors='replace') as f:
                     names = [l.split(None, 1)[1].strip() if len(l.split()) > 1 else 'patch%d' % i
                              for i, l in enumerate(x for x in f if x.lstrip().startswith('solid'))]
+    # the names as the mesher makes words of them (a space, a quote, / ; { } left out): "outer wall" is the patch outerwall
+    names = [re.sub(r'[\s"\'/;{}]', '', n) or 'patch%d' % i for i, n in enumerate(names)]
+    odd = [n for n in names if n[0] == '#' or '$' in n or by_ai() and not PLAIN_NAME.fullmatch(n)]
+    if odd:
+        raise ValueError('it has a patch named %s: rename it in the Pre-processor (letters, digits, _ - .)' % ', '.join(map(repr, odd[:3])))
     lo, hi = pts.min(0), pts.max(0)
     return {'bounds': [lo.tolist(), hi.tolist()], 'diagonal': float(np.linalg.norm(hi - lo)),
             'patches': names}
@@ -1124,7 +1399,7 @@ def new_case(body, *, patch_types=None):
         raise ToolError('give the case a name (letters, digits, _ - .)')
     # where: a folder of the user's choosing (a project folder; it joins the case folders, so that its cases are
     # listed), else the default case folder
-    assistant = os.environ.get('MESHER_AI') == '1'
+    assistant = by_ai()
     custom_root = body.get('folder') and not assistant
     root = WORK_ROOT
     if custom_root:
@@ -1157,7 +1432,9 @@ def new_case(body, *, patch_types=None):
         root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='.new-case-', dir=root) as temporary:
             staged = Path(temporary) / name
-            geom = staged / 'constant' / 'triSurface' / src.name
+            # (its name goes into meshDict: a space there ends the mesher, and what a dictionary or a shell would read as
+            # more than a name must not get in; each becomes _)
+            geom = staged / 'constant' / 'triSurface' / re.sub(r'[^\w.+-]', '_', src.name)
             geom.parent.mkdir(parents=True)
             shutil.copy2(src, geom)
             try:
@@ -1207,7 +1484,14 @@ def _write_new_case(case, geom, info, template, patch_types):
         if info.get('diagonal'):
             h = info['diagonal'] / 40
             if info.get('bounds'):
-                narrow = min(b - a for a, b in zip(*info['bounds']))
+                ext = sorted(b - a for a, b in zip(*info['bounds']))
+                narrow = ext[0]
+                # a slab between two symmetry planes (a wing section in a disk): its thickness is no size for the
+                # cells, which are cut by the planes (the next extent is: 2026-12-10, a 1/32-chord slab gave cells
+                # of 3 mm and 0.8 mm at the walls, 100 million of them)
+                if patch_types and any(k in ('symmetryPlane', 'symmetry', 'empty') for k in patch_types.values()) \
+                        and len(ext) > 1 and narrow < ext[1] / 20:
+                    narrow = ext[1]
                 if narrow > 0:
                     h = min(h, narrow / 10)
             h = round3(h)
@@ -1268,20 +1552,16 @@ def t_new_case(a):
 
 
 def wall_method(p):
-    """How a case meshes its walls: 'snapped', 'cut cells' or 'offset layers' (or 'assembled')."""
+    """How a case meshes its walls: 'snapped' or 'cut cells', each with or without offset layers (or 'assembled')."""
     try:
         md = load(Path(p) / 'system' / 'meshDict')
     except Exception:                                # noqa: BLE001
         return None
     if md.get('assembledFrom'):
         return 'assembled from other cases'
-    bl = md.get('boundaryLayers') if isinstance(md.get('boundaryLayers'), dict) else {}
-    if str(bl.get('boundaryLayerArchitecture', '')) == 'offsetLayers':
-        return 'offset layers'
-    cc = md.get('cutCell') if isinstance(md.get('cutCell'), dict) else {}
-    if cc.get('enabled') in (True, 1, 'true', 'on', 'yes'):
-        return 'cut cells'
-    return 'snapped'
+    import layer_plan
+    path = 'cut cells' if layer_plan.uses_cut_cells(md) else 'snapped'
+    return path + (', offset layers' if layer_plan.uses_offset_layers(md) else '')
 
 
 def _browser_refresh(what, case):
@@ -1421,6 +1701,7 @@ def t_solver_set(a):
     values = a.get('values')
     if not isinstance(values, dict) or not values:
         raise ToolError('values: an object of path -> value, e.g. {"physics.turbulence": "laminar"}')
+    no_code(values)
     f = p / S_.SETUP_FILE
     saved = f.read_text() if f.exists() else None
     before = _form_values(S_.form(p, S_.load(p)))
@@ -1505,14 +1786,19 @@ def _start_solver(p):
     if todo:
         raise ToolError('the case files are not written as the setup stands (%s): solver_write first'
                         % ', '.join(todo[:8]) + (' and %d more' % (len(todo) - 8) if len(todo) > 8 else ''))
+    no_code_in_case(p, 'system', 'constant', '0')
+    from mesh_verdict import launch_warning
+    mesh = launch_warning(p)
     try:
-        st = R_.start(p, model, _bashrc())
+        st = R_.start(p, model, _bashrc(), mesh=mesh)
     except (R_.RunError, S_.SetupError) as e:
         raise ToolError(str(e))
     _browser_refresh('solve', p)
     return {'case': str(p), 'state': st['state'], 'cores': int(model['run']['cores']),
             'continuing': bool([t for t in st.get('times', []) if float(t) != 0]),
-            'note': 'started in the background; follow it with solver_status'}
+            'warnings': (["The mesh did not pass its checks (%s). %s" % (mesh['verdict'], mesh['text'])] if mesh else [])
+                        + [x['message'] for x in S_.problems(p, model) if x.get('risk')],
+            'note': 'started in the background; follow it with solver_status. Tell the user the warnings, if any'}
 
 
 def t_solver_stop(a):
@@ -1592,22 +1878,70 @@ def t_solver_status(a):
     run = model['run']
     if model['physics'].get('time') in ('steady', 'pseudo'):
         d = p / '.solver'
-        stop = {'on': bool(run.get('steadyStop', True)), 'window': int(run.get('steadyWindow', 300)),
-                'bandPercent': float(run.get('steadyBand', 0.05))}
+        from automatic import steady_test
+        window, band = steady_test(p, model)
+        stop = {'on': bool(run.get('steadyStop', True)), 'window': window, 'bandPercent': band}
         if (d / 'steady').exists():
             stop['reached'] = (d / 'steady').read_text().strip()
         elif stop['on'] and mon:
             fixed = ('velocityInlet', 'massFlowInlet', 'farField')
             flow_is_result = not any(b.get('role') in fixed for b in (model.get('boundaries') or {}).values())
             try:
-                s = R_.steady_state(mon, stop['window'], stop['bandPercent'], flow_is_result)
+                # (the gentle start's rotation ramp is not judged, as by the run's watcher)
+                s = R_.steady_state(mon, stop['window'], stop['bandPercent'], flow_is_result, R_.steady_since(None, model))
                 stop['now'] = {'steady': s['steady'], 'text': s.get('text', '')}
             except Exception:                        # noqa: BLE001
                 pass
         if (d / 'pseudoRamp').exists():
             stop['pseudoRamp'] = (d / 'pseudoRamp').read_text().strip()
         out['steadyStop'] = stop
+    # a run in stages (staged start, sweep): the stage running and one row per finished stage
+    if st.get('stages'):
+        if st.get('stage'):
+            out['stage'] = {k: st['stage'].get(k) for k in ('number', 'total', 'label', 'start')}
+        rec = st.get('stageRecord') or {}
+        out['stageRows'] = [{k: r.get(k) for k in ('index', 'label', 'rpm', 'target', 'value', 'iterations', 'time', 'converged',
+                                                  'failed', 'stopped', 'massFlow', 'performance', 'performanceError') if k in r}
+                            for r in rec.get('rows', [])]
+        out['stageRecordFile'] = '.solver/stages.json'
     return out
+
+
+def t_solver_periodic_check(a):
+    """The periodic sides of a sector: the name pairs that suggest them and, for the pair asked, the angle and order
+    measured on the mesh (nothing is changed)."""
+    p = _solver_case(a)
+    sys.path.insert(0, str(REPO / 'gui'))
+    _solver()
+    import solve as SV_
+    try:
+        return SV_.periodic_measure(p, a.get('a') or '', a.get('b') or '', a.get('axis'), a.get('origin'))
+    except SV_.SolveError as e:
+        raise ToolError(str(e))
+
+
+def t_solver_periodic_join(a):
+    """Join the two periodic sides of a sector (as the Solver tab's "Periodic sides" dialog does)."""
+    p = _solver_case(a)
+    sys.path.insert(0, str(REPO / 'gui'))
+    _solver()
+    import solve as SV_
+    if not a.get('a') or not a.get('b'):
+        raise ToolError('a and b: the two periodic sides (solver_periodic_check suggests them)')
+    with case_operation(p.parent):
+        try:
+            r = SV_.periodic_join(p, {k: a.get(k) for k in ('a', 'b', 'angle', 'axis', 'origin', 'allowPartial')}, _bashrc())
+        except SV_.SolveError as e:
+            raise ToolError(str(e))
+    _browser_refresh('solve', p)
+    q = r['periodic']
+    m = q['measure']
+    return {'case': str(p), 'couple': q['couple'], 'patches': q['patches'], 'turned': '%s turned by %g degrees about (%s) lands on %s'
+            % (m['patches'][1], m['angle'], ' '.join('%g' % x for x in m['axis']), m['patches'][0]),
+            'sectors': m['sectors'], 'coverage': {k: {'min': v[0], 'average': v[1], 'max': v[2]} for k, v in q['coverage'].items()},
+            'mismatch': m['mismatch'], 'ready': r['ready'], 'problems': _problems(r['problems']),
+            'note': 'the mesh now has the couple; %s and %s keep what the other side does not cover (role slidingInterface). '
+                    'Write the files (solver_write) before the run.' % tuple(m['patches'])}
 
 
 # ------------------------------------------------------- pre-processing ----
@@ -1639,21 +1973,24 @@ def geometry_file(path):
 
 def _prep_run(a):
     PP = _prep()
+    ops = a.get('ops') or []
+    if not isinstance(ops, list):
+        raise ToolError('ops: a list of {op, ...arguments}')
+    src = None
     if a.get('case'):
         p = case_dir(a['case'])
         src = p / str(load(p / 'system' / 'meshDict').get('surfaceFile', '')).strip('"')
     elif a.get('file'):
         src = geometry_file(a['file'])
-    else:
-        raise ToolError('give a geometry file (file) or a case (its surface)')
-    ops = a.get('ops') or []
-    if not isinstance(ops, list):
-        raise ToolError('ops: a list of {op, ...arguments}')
+    elif not (ops and isinstance(ops[0], dict) and ops[0].get('op') in getattr(PP, 'NEW_SHAPE_OPS', ())):
+        # (a new geometry may start from a shape: add_airfoil, add_box, add_sphere, add_cylinder)
+        raise ToolError('give a geometry file (file) or a case (its surface), or start with a shape (add_airfoil, add_box, ...)')
     st = PP.new_session()
-    try:
-        PP.open_file(src, st)
-    except PP.PrepError as e:
-        raise ToolError(str(e))
+    if src is not None:
+        try:
+            PP.open_file(src, st)
+        except PP.PrepError as e:
+            raise ToolError(str(e))
     for i, o in enumerate(ops):
         if not isinstance(o, dict) or not o.get('op'):
             raise ToolError('operation %d: give op and its arguments' % (i + 1))
@@ -1776,14 +2113,15 @@ TOOLS = {
                {'case': {'type': 'string'}, 'action': {'type': 'string', 'enum': ['places', 'meshes']},
                 'threads': {'type': 'integer'}, 'force': {'type': 'boolean'}}, ['case']),
     'parts': (t_parts, 'Mesh a geometry part by part. The case is the project: its surface holds all patches. '
-              'action "define" with parts [{name, kind: fluid|solid, patches: [...], mesh: {meshDict entries}}]: the patches of '
+              'action "find": a part for every closed volume of the surface, with its patches and a guess of fluid or solid (check the guess), to pass to "define". "define" with parts [{name, kind: fluid|solid, patches: [...], mesh: {meshDict entries}}]: the patches of '
               'a part must close its volume; a patch named by two parts is the interface between them (fluid/fluid: a '
-              'non-conformal couple, also for a part that turns; fluid/solid: a wall that conducts heat). "prepare" with '
+              'non-conformal couple, also for a part that turns; fluid/solid and solid/solid: heat passes, with a contact resistance or a thin layer if the setup gives one). "mesh_all": '
+              'meshes every part that has no mesh or an old one (force: all of them) and returns when done. "prepare" with '
               'part: writes that part as a case of its own under <case>/parts/<part> and returns its folder; mesh it with '
               'run_mesh on that folder (only that part is meshed). "status": each part not prepared / not meshed / meshed / '
               'stale. "assemble": joins the meshed parts into <case>/assembled (one fluid mesh with a cell zone per part, '
               'solid parts as regions, the couples made).',
-              CASE | {'action': {'type': 'string'}, 'part': {'type': 'string'}, 'force': {'type': 'boolean'},
+              CASE | {'action': {'type': 'string'}, 'part': {'type': 'string'}, 'force': {'type': 'boolean'}, 'threads': {'type': 'integer'},
                       'parts': {'type': 'array', 'items': {'type': 'object'}}}, ['case']),
     'run_status': (t_run_status, 'Progress of a run: running or finished, current pass and '
                    'step, STATUS line, last log lines, memory in use.', CASE, ['case']),
@@ -1839,12 +2177,44 @@ TOOLS = {
                             'radius': {'type': 'number'}}, ['case', 'point']),
     'viewer': (t_viewer, "Show things in the user's 3D view with your reply: action highlight "
                "(patches: names), marker (points: [[x,y,z],...], labels), camera (at: [x,y,z], fly "
-               "there), clear, or proposeShape (shape: {dict: objectRefinements|anisotropicSources, "
+               "there; or exactly: position, target, up [x,y,z] and fov; or look: +x|-x|+y|-y|+z|-z, "
+               "the whole view seen along that direction; or view: the name of a saved view of the "
+               "case, see results_view), getCamera (the camera when the user last wrote: position, "
+               "target, up, fov), clear, or proposeShape (shape: {dict: objectRefinements|anisotropicSources, "
                "name, fields: {type: box|cone|sphere|..., centre, lengthX, ..., cellSize}}) - a "
-               "refinement shape the user sees, can drag, and applies or rejects as a pending edit.",
+               "refinement shape the user sees, can drag, and applies or rejects as a pending edit. "
+               "Results tab: layers (layers: [{kind: patches|slice|iso|streamlines|vectors, field (a field id of "
+               "results_info or the Results tab, e.g. p, or turbo:MaRel / turbo:loss once the turbomachinery setup is "
+               "kept), patches, axis x|y|z with at (a coordinate) or pos (0-1), normal, of and value (iso), seed (a "
+               "patch, or 'tipgap': leakage paths over a blade tip), count, opacity, meshLines (slice: the cell edges), range [lo, hi]}], replace "
+               "(default true), cmap (viridis, coolwarm, ...), levels); picture (the picture style and a PNG into "
+               "<case>/pictures/ as the Picture dialog: style true, colours grey|pastel, background white|dark, "
+               "width and height (px) or scale 1-4, fill (frame tightly, default true), look, view (a saved view), "
+               "camera {position, target, up}, repeat (copies of the sector round the axis, or 'wheel'), frame "
+               "(frame the view on screen), tab (mesher|results), hide (mesh patches left out, in the mesher tab: e.g. "
+               "shroud, inlet, outlet, periodic_1, periodic_2 for the blades and hub), flat (colours unlit, exactly as in "
+               "the scale), time (the solution time on the picture, default false), save (the file name)); a layer may "
+               "carry its own cmap (e.g. plasma, magma_r reversed): each coloured quantity gets its own scale. Mesh tab: "
+               "slice (axis x|y|z or normal [nx,ny,nz]; at [x,y,z] a point on the plane or position (distance along the "
+               "normal); mode cells|section; colour faces|skewness|nonOrtho|faceTets|logVolume|plain (in the picture style "
+               "the cells are grey with thin edges unless a quality is chosen); clip (cut the surfaces away on the far "
+               "side); hide true takes the slice away). Actions run in order after your reply.",
                {'action': {'type': 'string'}, 'patches': {'type': 'array', 'items': {'type': 'string'}},
                 'points': {'type': 'array'}, 'labels': {'type': 'array', 'items': {'type': 'string'}},
                 'at': {'type': 'array', 'items': {'type': 'number'}}, 'shape': {'type': 'object'},
+                'position': {'type': ['array', 'number'], 'items': {'type': 'number'}},
+                'target': {'type': 'array', 'items': {'type': 'number'}},
+                'up': {'type': 'array', 'items': {'type': 'number'}}, 'fov': {'type': 'number'},
+                'look': {'type': 'string'}, 'view': {'type': 'string'},
+                'layers': {'type': 'array', 'items': {'type': 'object'}}, 'replace': {'type': 'boolean'},
+                'cmap': {'type': 'string'}, 'levels': {'type': 'integer'},
+                'style': {'type': 'boolean'}, 'colours': {'type': 'string'}, 'background': {'type': 'string'},
+                'scale': {'type': 'number'}, 'width': {'type': 'integer'}, 'height': {'type': 'integer'},
+                'fill': {'type': 'boolean'}, 'camera': {'type': 'object'}, 'repeat': {'type': ['integer', 'string']}, 'frame': {'type': 'boolean'},
+                'save': {'type': 'string'}, 'tab': {'type': 'string'},
+                'hide': {'type': ['array', 'boolean'], 'items': {'type': 'string'}}, 'flat': {'type': 'boolean'},
+                'time': {'type': 'boolean'}, 'axis': {'type': 'string'}, 'normal': {'type': 'array', 'items': {'type': 'number'}},
+                'mode': {'type': 'string'}, 'colour': {'type': 'string'}, 'clip': {'type': 'boolean'},
                 'note': {'type': 'string'}}, ['action']),
     'new_case': (t_new_case, "Start a NEW case from a geometry file, as the GUI's New case does (only after the user "
                  "agreed): file (.stl .fms .ftr .obj .vtk; copied into the case, the original is not touched), name (the "
@@ -1857,12 +2227,14 @@ TOOLS = {
                      '(nothing written). ops: [{op, ...arguments}] in order, op one of: scale {factor}, translate {vector}, '
                      'rotate {axis: x|y|z|[x,y,z], angle (deg), origin}, mirror {axis, position, keep}, rename_patch {patch, '
                      'name}, set_type {patch, type: wall|patch|symmetryPlane|symmetry|cyclic|wedge|empty}, merge_patches '
-                     '{patches, name}, delete_patch {patch}, split_by_angle {patch, angle}, split_bodies {patches}, flip_patch '
+                     '{patches, name}, delete_patch {patch}, split_by_angle {patch, angle}, split_in_region {patch, p0, p1, radius, inner_radius, name, type}, split_thin {patch, thickness, name, type: the part thinner than that}, split_bodies {patches}, flip_patch '
                      '{patch}, pattern {patches, count, vector | axis and angle, origin, separate}, boolean {operation: '
                      'union|difference|intersection, a: [patches], b: [patches], name}, add_file {path, prefix, type}, add_box '
-                     '{min, max, name, faces: 6 names, type}, add_sphere {centre, radius, name, type}, add_cylinder {p0, p1, '
-                     'radius, name, ends: 2 names, type}, weld {tolerance}, fill_holes {max_size, name}, cut_plane {axis, '
-                     'position, keep: +|-, cap, name, type}.',
+                     '{min, max, name, faces: 6 names (xMin xMax yMin yMax zMin zMax; a name repeated: those faces are one patch), type}, add_sphere {centre, radius, name, type}, add_cylinder {p0, p1, '
+                     'radius, name, ends: 2 names, type}, add_airfoil {code (NACA 4 digits, e.g. "0012"), chord, z0, z1 '
+                     '(span between two planes), alpha (deg, nose up about pivot x chord), pivot, origin, points, blunt, '
+                     'names: [upper, lower, base, tip], type} (with nothing open it starts a new geometry), weld '
+                     '{tolerance}, fill_holes {max_size, name}, cut_plane {axis, position, keep: +|-, cap, name, type}.',
                      {'file': {'type': 'string'}, 'case': {'type': 'string'},
                       'ops': {'type': 'array', 'items': {'type': 'object'}}}, []),
     'prep_apply': (_guarded(t_prep_apply), 'Pre-processing with a result (only after the user agreed): file or case and ops as '
@@ -1889,10 +2261,36 @@ TOOLS = {
     'solver_status': (_guarded(t_solver_status), 'The flow run of a case: running or not, state, steps, computing time, first '
                       'and last residual per field, Courant number, last monitored values (forces and coefficients, mass '
                       'flows and balance, pressures, temperatures, heat), the steady stop (a steady run ends when the '
-                      'monitored values settle), last log lines.', CASE, ['case']),
+                      'monitored values settle), last log lines; for a run in stages the stage running (stage) and one row per '
+                      'finished stage or sweep point (stageRows: rpm, value, iterations, result time, converged, mass flow, '
+                      'performance), as recorded in .solver/stages.json.', CASE, ['case']),
+    'solver_periodic_check': (_guarded(t_solver_periodic_check), 'The periodic sides of a sector (a rotor passage) of a case, '
+                              'changing nothing: the patches that can be one, the pairs their names suggest, the axis of the '
+                              'Rotation section, and for the pair a, b (default: the first suggested) the angle and the order '
+                              'measured on the mesh (which side turned by how much about the axis lands on the other, sectors in '
+                              'a turn, areas and radii of both sides, mismatch notes). axis/origin: three numbers to use another axis.',
+                              CASE | {'a': {'type': 'string'}, 'b': {'type': 'string'}, 'axis': {'type': 'array', 'items': {'type': 'number'}},
+                                      'origin': {'type': 'array', 'items': {'type': 'number'}}}, ['case']),
+    'solver_periodic_join': (_guarded(t_solver_periodic_join), 'Join the two periodic sides a and b of a sector by a rotational '
+                             'non-conformal couple (only after the user agreed; it changes the mesh of the case): the angle and the '
+                             'order are measured on the mesh (a given angle is checked against it), about the axis of the Rotation '
+                             'section unless axis/origin are given; the coverage is checked (each side covered by the other on '
+                             'average to 99.9 %, allowPartial: 50 %). Afterwards the couple\'s patches periodic_on_<a>/<b> and '
+                             'nonConformalError_on_<a>/<b> are set by the mesh and a, b keep role slidingInterface for what is not '
+                             'covered. Refused while the solver runs. Then solver_write.',
+                             CASE | {'a': {'type': 'string'}, 'b': {'type': 'string'}, 'angle': {'type': 'number'},
+                                     'axis': {'type': 'array', 'items': {'type': 'number'}},
+                                     'origin': {'type': 'array', 'items': {'type': 'number'}}, 'allowPartial': {'type': 'boolean'}},
+                             ['case', 'a', 'b']),
     'solver_set': (_guarded(t_solver_set), 'Change solver settings of a case in place (only after the user agreed): values '
-                   '{path: value, ...}, paths from solver_get; a patch\'s condition is boundaries.<patch>.role; a recorded '
-                   'view\'s interval scenes.<name>.every (steps | time), .steps, .interval, .record. Applied in '
+                   '{path: value, ...}, paths from solver_get; a patch\'s condition is boundaries.<patch>.role (role periodic with '
+                   'boundaries.<patch>.partner marks the two periodic sides of a sector; solver_periodic_join joins them); a recorded '
+                   'view\'s interval scenes.<name>.every (steps | time), .steps, .interval, .record. A steady run in stages: '
+                   'run.stageList [{speed: % of physics.rotationRpm, value: number or "" (keeps the one before), iterations, '
+                   'steady: may end sooner when steady}, ...] (switches run.staged on), run.stageTarget "<patch>.<key>" (the one '
+                   'boundary value the stages and the sweep set, such as the outlet\'s back pressure), run.sweep true with '
+                   'run.sweepValues [numbers] (in order), run.sweepIterations, run.sweepSteady; solver_start then goes through '
+                   'all of them, each from the result of the one before. Applied in '
                    'order, all or nothing; an invalid value is refused with the reason. Returns what changed (with knock-on '
                    'changes), fields that appeared or disappeared, the problems afterwards. Saved in the setup the Solve tab '
                    'shows; no OpenFOAM file is written (solver_write).',
@@ -1924,18 +2322,38 @@ TOOLS = {
 # (propose_change and prep_inspect write nothing). MESHER_ACCESS=write (default for
 # direct MCP use): also create cases (apply_change, new_case, prep_apply), run the
 # mesher, pin, change and write a case's solver setup and start or stop its flow run.
+# MESHER_ACCESS=full (only the GUI's assistant, when the user chose it): also the abilities of abilities.py: scripts of its own
+# in a locked room, reading web pages, GitHub (each time with the user's yes on the page), notes, waiting for long runs.
 # MESHER_AI=1 marks an AI client: it may never overwrite an existing mesh (a human decision).
 READ_TOOLS = {'layer_coverage',
               'list_cases', 'get_settings', 'explain_setting', 'validate', 'propose_change',
               'run_status', 'quality_report', 'locate', 'compare_runs', 'debug_catalog',
               'debug_probe', 'debug_pins', 'app_help', 'geometry_summary', 'geometry_gaps',
               'geometry_measure', 'geometry_at', 'viewer',
-              'prep_inspect', 'solver_get', 'solver_explain', 'solver_problems', 'solver_status'}
+              'prep_inspect', 'solver_get', 'solver_explain', 'solver_problems', 'solver_status',
+              'solver_periodic_check'}
+
+# the Results tab's turbomachinery views (results_tools.py)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import results_tools  # noqa: E402
+_rt_tools, _rt_read = results_tools.bind(sys.modules[__name__])
+TOOLS.update(_rt_tools)
+READ_TOOLS |= _rt_read
+# the lists of a solver setup, and looking at pictures (form_tools.py)
+import form_tools  # noqa: E402
+_ft_tools, _ft_read = form_tools.bind(sys.modules[__name__])
+TOOLS.update(_ft_tools)
+READ_TOOLS |= _ft_read
+# scripts, web, GitHub, notes, waiting (abilities.py)
+import abilities  # noqa: E402
+_ab_tools, FULL_TOOLS = abilities.bind(sys.modules[__name__])
+TOOLS.update(_ab_tools)
+ACCESS = ('read', 'write', 'full')
 
 
 def allowed_tools(access=None):
     access = access or os.environ.get('MESHER_ACCESS', 'write')
-    return [n for n in TOOLS if access == 'write' or n in READ_TOOLS]
+    return [n for n in TOOLS if n in READ_TOOLS or access == 'full' or (access == 'write' and n not in FULL_TOOLS)]
 
 
 def tool_list(access=None):
@@ -1960,7 +2378,9 @@ def handle(msg):
                                   'then apply_change (always a new case folder). '
                                   'Geometry preparation: prep_inspect, prep_apply, new_case. '
                                   'Flow solver: solver_get and solver_problems first, then '
-                                  'solver_set, solver_write, solver_start, solver_status.'}
+                                  'solver_set, solver_write, solver_start, solver_status. '
+                                  'Periodic sides of a sector: solver_periodic_check, '
+                                  'then solver_periodic_join.'}
     elif method == 'ping':
         result = {}
     elif method == 'tools/list':
@@ -1973,8 +2393,11 @@ def handle(msg):
                               '(unknown, or not allowed at this access level)' % name}}
         try:
             value = TOOLS[name][0](args)
+            image = value.pop(form_tools.IMAGE, None) if isinstance(value, dict) else None
             result = {'content': [{'type': 'text', 'text': json.dumps(value, indent=1, default=str)}],
                       'isError': False}
+            if image:
+                result['content'].append({'type': 'image', 'data': image['data'], 'mimeType': image['mime']})
         except (ToolError, KeyError, OSError, ValueError) as e:
             result = {'content': [{'type': 'text', 'text': 'error: %s' % e}], 'isError': True}
     else:

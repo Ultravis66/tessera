@@ -5,7 +5,7 @@
 #   tests/tools/run_mesher.sh <case dir> <build prefix> [threads] [timeout minutes] [stall minutes]
 #
 # Writes <case>/STATUS (one line) and exits with:
-#   0 mesher finished, checkMesh passed      1 mesher finished, checkMesh failed
+#   0 mesh accepted                         1 mesh failed or needs review
 #   2 mesher exited with an error            3 mesher killed: crash signal
 #   4 timeout                                5 stalled: log stopped growing
 #   6 stopped by the user (<case>/STOP)      7 stopped: the machine ran out of memory
@@ -27,6 +27,11 @@ TIMEOUT_MIN=${4:-90}; STALL_MIN=${5:-20}
 # the OpenFOAM the build was made with (build.sh records it), else 13
 BASHRC=$(cat "$PREFIX/openfoam_bashrc" 2>/dev/null || echo /opt/openfoam13/etc/bashrc)
 source "$BASHRC" >/dev/null 2>&1
+# Bound the total active OpenMP team, including nested loops. Respect a
+# smaller site limit if set by the operator.
+if ! [[ ${OMP_THREAD_LIMIT:-} =~ ^[1-9][0-9]*$ ]] || (( OMP_THREAD_LIMIT > THREADS )); then
+    export OMP_THREAD_LIMIT=$THREADS
+fi
 export OMP_NUM_THREADS=$THREADS LD_LIBRARY_PATH=$PREFIX/lib:$LD_LIBRARY_PATH
 cd "$CASE" || exit 2
 SUMMARY_TOOL="$HERE/../../tools/summary/add_checkmesh.py"
@@ -34,6 +39,10 @@ SUMMARY_TOOL="$HERE/../../tools/summary/add_checkmesh.py"
 GAP_TOOL="$HERE/../../tools/summary/add_gapfill.py"
 # record STATUS, checkMesh results and (with gapFill) the cells across each gap
 LAYER_TOOL="$HERE/../../tools/summary/layer_report.py"
+layer_options=()
+if [ "${MESHER_EXE:-cartesianMesh}" = cartesianMesh ] && [ -x "$PREFIX/bin/meshLayerWalk" ]; then
+    layer_options=(--native "$PREFIX/bin/meshLayerWalk")
+fi
 REFINEMENT_TOOL="$HERE/../../tools/summary/layer_refinement_status.py"
 # and, when this run made a mesh, the boundary layers it has (measured: first layer, ratio, stack)
 finish() {
@@ -47,7 +56,7 @@ s=json.load(open("run_summary.json")) if __import__("os").path.exists("run_summa
 s["layerReport"]=json.load(open(".layerReport.json")).get("layerReport", {})
 open("run_summary.json","w").write(json.dumps(s, indent=1))' 2>/dev/null || true
         else
-            python3 "$LAYER_TOOL" . --into run_summary.json > log.layerReport 2>&1 || true
+            python3 "$LAYER_TOOL" . "${layer_options[@]}" --into run_summary.json > log.layerReport 2>&1 || true
         fi
     fi
     rm -f .layerReport.json .checking
@@ -55,6 +64,8 @@ open("run_summary.json","w").write(json.dumps(s, indent=1))' 2>/dev/null || true
 }
 # Every derived report belongs to one invocation, including early refusals on
 # a reused case. Keep the existing mesh until the mesher writes its successor.
+rm -f .meshAcceptance.json faceTetFailures.csv boundaryEdgeFailures.csv boundaryPointFailures.csv squashedFaces.csv log.meshFaceTets \
+    postProcessing/checkMesh/constant/tesseraFaceTets.vtk || exit 2
 rm -f STATUS STOP .checking .layerReport.json run_summary.json \
     boundary_acceptance.json boundary_acceptance.json.tmp log.boundaryAcceptance \
     log.checkMesh log.checkMesh.all log.gapFill log.layerReport || exit 2
@@ -65,7 +76,9 @@ start=$(date +%s)
 pid=$!
 last_size=-1; last_change=$(date +%s); verdict=""
 while kill -0 $pid 2>/dev/null; do
-    sleep 5
+    # Keep the watchdog cadence on large runs, but notice short runs promptly.
+    if (( SECONDS < 30 )); then sleep 0.25; else sleep 2; fi
+    kill -0 "$pid" 2>/dev/null || break
     now=$(date +%s)
     if [ -f STOP ]; then verdict="STOPPED"; pkill -P $pid; kill $pid; break; fi
     if [ "${MEMORY_GUARD:-1}" != "0" ]; then
@@ -114,10 +127,18 @@ touch .checking
 # 1.9 GB against the mesher's 3.7 GB), so they run one after the other when less than three times that is free
 # (CHECKS_SIDE_BY_SIDE=0: always one after the other).
 rm -f .layerReport.json
+# checkMesh with a quick count of the regions of the mesh, the same numbers (source/quickRegions). That count took seven of
+# the eight minutes of the check of 15 million cells (QUICK_REGIONS=0: OpenFOAM's own).
+quick_regions=${LD_PRELOAD:-}
+if [ -f "$PREFIX/lib/libtesseraQuickRegions.so" ] && [ "${QUICK_REGIONS:-1}" != 0 ]; then
+    with_quick="$PREFIX/lib/libtesseraQuickRegions.so${LD_PRELOAD:+:$LD_PRELOAD}"
+    # (only where checkMesh starts with it)
+    if LD_PRELOAD="$with_quick" checkMesh -help > /dev/null 2>&1; then quick_regions=$with_quick; fi
+fi
 # A tool may print its normal verdict and then fail during output or cleanup.
 # Keep that failure in the log so standalone JSON re-parsing agrees with STATUS.
 run_check_mesh() {
-    checkMesh "$@" && return 0
+    LD_PRELOAD="$quick_regions" checkMesh "$@" && return 0
     local rc=$?
     echo "checkMesh exited with code $rc"
     return "$rc"
@@ -127,12 +148,12 @@ mem_free=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
 if [ "${CHECKS_SIDE_BY_SIDE:-1}" != 0 ] && [ -n "$memory" ] && [ -n "$mem_free" ] && [ "$mem_free" -ge $((3 * memory)) ]; then
     side=1
     if [ "${EXTENDED:-0}" = 1 ]; then
-        checkMesh -constant -allGeometry -allTopology -writeSets -writeSurfaces -surfaceFormat vtk > log.checkMesh.all 2>&1 &
+        LD_PRELOAD="$quick_regions" checkMesh -constant -allGeometry -allTopology -writeSets -writeSurfaces -surfaceFormat vtk > log.checkMesh.all 2>&1 &
         extended_pid=$!
         bg="$bg $extended_pid"
     fi
     if [ -f constant/polyMesh/faces ] && [ "${LAYER_REPORT:-1}" != 0 ]; then
-        python3 "$LAYER_TOOL" . --into .layerReport.json > log.layerReport 2>&1 &
+        python3 "$LAYER_TOOL" . "${layer_options[@]}" --into .layerReport.json > log.layerReport 2>&1 &
         bg="$bg $!"
     fi
 fi
@@ -178,11 +199,41 @@ if [ -n "$side" ]; then
     done
 elif [ "${EXTENDED:-0}" = 1 ]; then
     run_check_mesh -constant -allGeometry -allTopology -writeSets -writeSurfaces -surfaceFormat vtk > log.checkMesh.all 2>&1
+    rc=$?
+    if [ "$rc" -ne 0 ]; then echo "checkMesh exited with code $rc" >> log.checkMesh.all; fi
 fi
 if [ -e system/boundaryAcceptance.json ] || [ -L system/boundaryAcceptance.json ]; then
     if ! python3 "$HERE/../../tools/summary/boundary_acceptance.py" . > log.boundaryAcceptance 2>&1; then
-        if [ "$result" = PASS ]; then result="FAIL(boundary-acceptance)"; fi
+        if [[ "$result" == PASS* ]]; then result="FAIL(boundary-acceptance)"; fi
     fi
 fi
-echo "$result cells=$cells maxSkew=$skew skewFaces=${nskew:-0} maxNonOrtho=$north severe70=${severe:-0} qualityPasses=$passes time=$elapsed memKB=$memory" > STATUS
-[ "$result" = PASS ] && finish 0 || finish 1  # PASS-NO-LAYERS / -LAYERS-UNSPLIT count as failures
+# The native check sees the final geometry, including projection, renumbering
+# and any repair performed on disk. Never run a second heavy check beside it.
+verdict_tool="$HERE/../../tools/summary/mesh_verdict.py"
+# Include the written face counts when skewness is the only ordinary failure.
+# Require the completed check from this invocation. Keep FAIL on every exit.
+inspect=0
+if [[ "$result" == PASS* ]] || { [ "$check_code" -eq 0 ] && [[ "$result" == "FAIL(1)"* ]] &&
+    python3 "$verdict_tool" --skew-only; }; then
+    inspect=1
+fi
+native=1
+if [ "$inspect" -eq 1 ] && [ -x "$PREFIX/bin/meshFaceTets" ]; then
+    "$PREFIX/bin/meshFaceTets" > log.meshFaceTets 2>&1
+    native=$?
+fi
+if [ -e STOP ]; then
+    rm -f STOP
+    echo "STOPPED by the user during the mesh check" > STATUS
+    finish 6
+fi
+if [ "$inspect" -eq 1 ]; then
+    decision=$(python3 "$verdict_tool" "$result" "$cells" "$skew" \
+        "$native" "${EXTENDED:-0}" "${MESHER_EXE:-cartesianMesh}") || decision="REVIEW(incomplete)"
+    if [[ "$result" == PASS* ]]; then result="$decision"; fi
+fi
+tets=$(sed -n 's/^Final face tets: \([1-9][0-9]*\) faces.*/ faceTets=\1/p' log.meshFaceTets 2>/dev/null)
+# wall faces a little off the input surface (less than damage), and how far the worst stands in m
+steps=$(sed -n 's/^Wall check: \([1-9][0-9]*\) wall faces of this mesh stand a little off the input surface, up to \([^ ]*\) m.*/ wallSteps=\1 wallStepMax=\2/p' log.cartesianMesh 2>/dev/null | tail -n 1)
+echo "$result cells=$cells maxSkew=$skew skewFaces=${nskew:-0} maxNonOrtho=$north severe70=${severe:-0} qualityPasses=$passes time=$elapsed memKB=$memory$tets$steps" > STATUS
+[ "$result" = PASS ] && finish 0 || finish 1

@@ -29,58 +29,14 @@ License
 #include "polyMeshGen.H"
 #include "polyMeshGenAddressing.H"
 #include "threadBudget.H"
+#include "cellBoxTree.H"
 
+#include <algorithm>
 #include <cmath>
-#include <unordered_map>
 #include <vector>
 
 namespace Foam
 {
-
-namespace
-{
-
-//- closest point on triangle abc to p (Ericson, Real-Time Collision Detection)
-point closestOnTriangle(const point& p, const point& a, const point& b, const point& c)
-{
-    const vector ab = b - a, ac = c - a, ap = p - a;
-    const scalar d1 = ab & ap, d2 = ac & ap;
-    if (d1 <= 0 && d2 <= 0) return a;
-    const vector bp = p - b;
-    const scalar d3 = ab & bp, d4 = ac & bp;
-    if (d3 >= 0 && d4 <= d3) return b;
-    const scalar vc = d1*d4 - d3*d2;
-    if (vc <= 0 && d1 >= 0 && d3 <= 0) return a + ab*(d1 - d3 > VSMALL ? d1/(d1 - d3) : 0);
-    const vector cp = p - c;
-    const scalar d5 = ab & cp, d6 = ac & cp;
-    if (d6 >= 0 && d5 <= d6) return c;
-    const scalar vb = d5*d2 - d1*d6;
-    if (vb <= 0 && d2 >= 0 && d6 <= 0) return a + ac*(d2 - d6 > VSMALL ? d2/(d2 - d6) : 0);
-    const scalar va = d3*d6 - d5*d4;
-    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
-        return b + (c - b)*((d4 - d3) + (d5 - d6) > VSMALL ? (d4 - d3)/((d4 - d3) + (d5 - d6)) : 0);
-    if( mag(va + vb + vc) < VSMALL ) {return a; }
-    const scalar denom = 1/(va + vb + vc);
-    return a + ab*(vb*denom) + ac*(vc*denom);
-}
-
-//- uniform hash grid of triangle bounding boxes
-struct triGrid
-{
-    scalar h;
-    std::unordered_map<long long, std::vector<label>> cells;
-
-    static long long key(const long i, const long j, const long k)
-    {
-        typedef long long int64;
-        return (int64(i & 0x1FFFFF) << 42) | (int64(j & 0x1FFFFF) << 21)
-             | int64(k & 0x1FFFFF);
-    }
-    long ix(const scalar v) const { return long(std::floor(v/h)); }
-};
-
-} // End anonymous namespace
-
 
 List<gapFill::entry> gapFill::read(const dictionary& meshDict)
 {
@@ -123,22 +79,96 @@ label gapFill::coreCells(const label cells)
 }
 
 
-label gapFill::refinementLevels(const entry& e, const scalar gap, const scalar maxCellSize)
+static bool isSide(const word& patch, const word& asked)
+{
+    if (patch == asked) return true;
+    const std::string::size_type us = patch.rfind('_');
+    return us != std::string::npos && us + 1 < patch.size()
+        && patch.find_first_not_of("0123456789", us + 1) == std::string::npos
+        && patch.compare(0, us, asked) == 0 && us == asked.size();
+}
+
+static label sheetCount(const dictionary& meshDict, const word& patch)
+{
+    if (!meshDict.isDict("boundaryLayers")) return 0;
+    // Match boundaryLayers::addLayerForAllPatches. A patch with zero
+    // requested rows has no sheet to contribute to the final count.
+    const dictionary& bl = meshDict.subDict("boundaryLayers");
+    const label global = bl.lookupOrDefault<label>("nLayers", 0);
+    if (!bl.isDict("patchBoundaryLayers")) return global;
+    const dictionary& per = bl.subDict("patchBoundaryLayers");
+    return per.isDict(patch)
+        ? per.subDict(patch).lookupOrDefault<label>("nLayers", global) : global;
+}
+
+
+label gapFill::snappedGridCells(const dictionary& meshDict, const entry& e)
+{
+    // meshOctreeAddressing uses the intersected leaves only when requested.
+    // With grid-aligned walls the default extractor removes a full row on
+    // each side. Snapping moves the remaining boundary, without adding rows.
+    const bool keep = meshDict.lookupOrDefault<bool>("keepCellsIntersectingBoundary", false)
+                   || meshDict.lookupOrDefault<bool>("nonManifoldMeshing", false);
+    const label lost = keep ? 0 : 2;
+    const label from = e.from == e.to ? 0 : sheetCount(meshDict,e.from);
+    const label to = e.from == e.to ? 0 : sheetCount(meshDict,e.to);
+    const bool split = e.layersInGap && from > 0;
+    const label first = split ? min(e.cells, from) : label(from > 0);
+    const label minimum = split ? coreCells(e.cells) : 2;
+    const label rows = max(minimum, e.cells - first - label(to > 0));
+    return min(rows, labelMax - lost) + lost;
+}
+
+
+boolList gapFill::splitRim
+(
+    const dictionary& meshDict, const entry& e, const triSurf& surf,
+    const label gridCells, label& rimCells
+)
+{
+    rimCells = gridCells;
+    if (!e.layersInGap || e.from == e.to) return boolList();
+    entry unsplit(e);
+    unsplit.layersInGap = false;
+    rimCells = snappedGridCells(meshDict,unsplit);
+    if (rimCells <= gridCells) return boolList();
+
+    // A split can stop at a neutral side. Credit one sheet at this rim
+    // instead of counting on rows the height-aware cap may suppress.
+    // Exclude the target pair even when one side requests no layers.
+    boolList side(surf.patches().size(),false);
+    forAll(surf.patches(),p)
+    {
+        const word& name = surf.patches()[p].name();
+        side[p] = !isSide(name,e.from) && !isSide(name,e.to) && sheetCount(meshDict,name) <= 0;
+    }
+    boolList rim(surf.points().size(),false);
+    forAll(surf,t)
+    {
+        const label r = surf[t].region();
+        if (r<0 || r>=side.size() || !side[r]) continue;
+        for (label i=0; i<3; ++i) rim[surf[t][i]]=true;
+    }
+    return rim;
+}
+
+
+label gapFill::refinementLevels
+(
+    const entry& e,
+    const scalar gap,
+    const scalar maxCellSize,
+    const label gridCells
+)
 {
     if( e.layersInGap )
     {
-        // octree cells no larger than gap/core; the layers make up the rest
-        const scalar cs = gap/coreCells(e.cells);
+        const scalar cs = gap/gridCells;
         label n = 0;
         while( maxCellSize/std::pow(2.0, n) > cs && n < 60 ) ++n;
         return n;
     }
-    // no layers in the gap: each wall still keeps one unsplit layer cell
-    // there, so the octree supplies cells - 2; the level whose cell size is
-    // closest (in ratio) to gap/(cells - 2)
-    const label octreeCells = max(label(2), e.cells - 2);
-    const scalar x = std::log2(maxCellSize*octreeCells/max(gap, VSMALL));
-    return max(label(0), label(std::floor(x + 0.5)));
+    return gridLevels(gap, gridCells, 1, maxCellSize);
 }
 
 
@@ -157,6 +187,17 @@ label gapFill::gridLevels
 }
 
 
+// Empty sides selects the existing automatic thin-part/clearance test.
+// Otherwise each participating patch has bit 1, bit 2 or both set.
+static scalarField measureOpposed
+(
+    const triSurf& surf,
+    const scalarField& radius,
+    const std::vector<unsigned char>& sides,
+    std::vector<signed char>* side = nullptr
+);
+
+
 scalarField gapFill::triangleGaps
 (
     const triSurf& surf,
@@ -165,106 +206,51 @@ scalarField gapFill::triangleGaps
     const scalar searchRadius
 )
 {
-    scalarField gap(surf.size(), GREAT);
     // The surface's patches of a side: the patch of that name, and the pieces the mesher made of it
     // (name_<number>: a surface read from an .fms file has its patches under such names). Looked up
     // by the plain name only, the gap of such a surface was not found ("no gap ... nothing to fill"),
     // it was not refined, and a blade tip under a casing was lost from the mesh.
-    auto isSide = [](const word& patch, const word& asked) -> bool
-    {
-        if (patch == asked) return true;
-        const std::string::size_type us = patch.rfind('_');
-        return us != std::string::npos && us + 1 < patch.size()
-            && patch.find_first_not_of("0123456789", us + 1) == std::string::npos
-            && patch.compare(0, us, asked) == 0 && us == asked.size();
-    };
-    std::vector<char> inA(surf.patches().size(), 0), inB(surf.patches().size(), 0);
-    bool anyA = false, anyB = false;
+    std::vector<unsigned char> sides(surf.patches().size(), 0);
+    unsigned char found = 0;
     forAll(surf.patches(), pI)
     {
-        if (isSide(surf.patches()[pI].name(), a)) { inA[pI] = 1; anyA = true; }
-        if (isSide(surf.patches()[pI].name(), b)) { inB[pI] = 1; anyB = true; }
+        if (isSide(surf.patches()[pI].name(), a)) sides[pI] |= 1;
+        if (isSide(surf.patches()[pI].name(), b)) sides[pI] |= 2;
+        found |= sides[pI];
     }
-    if (!anyA || !anyB || searchRadius <= 0) return gap;
+    if (found != 3 || !(searchRadius > 0)) return scalarField(surf.size(), GREAT);
 
-    const pointField& pts = surf.points();
-
-    // one grid per side, cell size = search radius (at least the mean
-    // triangle size, so big triangles do not land in thousands of cells)
-    auto build = [&](const std::vector<char>& in)
-    {
-        scalar meanEdge = 0;
-        label n = 0;
-        forAll(surf, tI)
-        {
-            if (surf[tI].region() < 0 || !in[surf[tI].region()]) continue;
-            meanEdge += mag(pts[surf[tI][1]] - pts[surf[tI][0]]);
-            ++n;
-        }
-        triGrid g;
-        g.h = max(searchRadius, n ? meanEdge/n : searchRadius);
-        forAll(surf, tI)
-        {
-            if (surf[tI].region() < 0 || !in[surf[tI].region()]) continue;
-            point lo = pts[surf[tI][0]], hi = lo;
-            for (label k = 1; k < 3; ++k)
-            {
-                lo = min(lo, pts[surf[tI][k]]);
-                hi = max(hi, pts[surf[tI][k]]);
-            }
-            for (long i = g.ix(lo.x()); i <= g.ix(hi.x()); ++i)
-                for (long j = g.ix(lo.y()); j <= g.ix(hi.y()); ++j)
-                    for (long k = g.ix(lo.z()); k <= g.ix(hi.z()); ++k)
-                        g.cells[triGrid::key(i, j, k)].push_back(tI);
-        }
-        return g;
-    };
-    const triGrid gridA = build(inA), gridB = build(inB);
-
-    std::vector<label> todo;
+    scalarField radius(surf.size(), 0);
     forAll(surf, tI)
-        if (surf[tI].region() >= 0 && (inA[surf[tI].region()] || inB[surf[tI].region()])) todo.push_back(tI);
-
-    # ifdef USE_OMP
-    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64)
-    # endif
-    for (size_t n = 0; n < todo.size(); ++n)
     {
-        const label tI = todo[n];
-        const triGrid& g = inA[surf[tI].region()] ? gridB : gridA;
-        const point c =
-            (pts[surf[tI][0]] + pts[surf[tI][1]] + pts[surf[tI][2]])/3;
-        scalar best = sqr(searchRadius);
-        bool found = false;
-        const long r = long(std::ceil(searchRadius/g.h));
-        for (long i = g.ix(c.x()) - r; i <= g.ix(c.x()) + r; ++i)
-            for (long j = g.ix(c.y()) - r; j <= g.ix(c.y()) + r; ++j)
-                for (long k = g.ix(c.z()) - r; k <= g.ix(c.z()) + r; ++k)
-                {
-                    const auto it = g.cells.find(triGrid::key(i, j, k));
-                    if (it == g.cells.end()) continue;
-                    for (const label oI : it->second)
-                    {
-                        const point q = closestOnTriangle
-                        (
-                            c, pts[surf[oI][0]], pts[surf[oI][1]], pts[surf[oI][2]]
-                        );
-                        const scalar d2 = magSqr(q - c);
-                        if (d2 < best) { best = d2; found = true; }
-                    }
-                }
-        if (found) gap[tI] = std::sqrt(best);
+        const label r = surf[tI].region();
+        if (r >= 0 && r < surf.patches().size() && sides[r]) radius[tI] = searchRadius;
     }
-    return gap;
+    return measureOpposed(surf, radius, sides);
 }
 
 
 scalarField gapFill::triangleThickness
 (
     const triSurf& surf,
-    const scalarField& radius
+    const scalarField& radius,
+    std::vector<signed char>* side
 )
 {
+    if (side) side->assign(surf.size(), 0);
+    return measureOpposed(surf, radius, {}, side);
+}
+
+
+static scalarField measureOpposed
+(
+    const triSurf& surf,
+    const scalarField& radius,
+    const std::vector<unsigned char>& sides,
+    std::vector<signed char>* side
+)
+{
+    const bool named = !sides.empty();
     scalarField thick(surf.size(), GREAT);
     const pointField& pts = surf.points();
 
@@ -280,62 +266,153 @@ scalarField gapFill::triangleThickness
         ++n;
     }
     if (!n) return thick;
-    triGrid g;
-    g.h = max(meanR/n, meanEdge/n);
+    cellBoxTree::grid g;
+    // A named search may reach across thousands of triangles. Retain their
+    // spatial ordering in the tree instead of binning the entire patch together.
+    g.h = max((named ? 1e-6 : 1.0)*meanR/n, meanEdge/n);
     std::vector<label> todo;
     forAll(surf, tI)
-    {
-        if (radius[tI] <= 0) continue;
-        todo.push_back(tI);
-        point lo = pts[surf[tI][0]], hi = lo;
-        for (label k = 1; k < 3; ++k)
-        {
-            lo = min(lo, pts[surf[tI][k]]);
-            hi = max(hi, pts[surf[tI][k]]);
-        }
-        for (long i = g.ix(lo.x()); i <= g.ix(hi.x()); ++i)
-            for (long j = g.ix(lo.y()); j <= g.ix(hi.y()); ++j)
-                for (long k = g.ix(lo.z()); k <= g.ix(hi.z()); ++k)
-                    g.cells[triGrid::key(i, j, k)].push_back(tI);
-    }
+        if (radius[tI] > 0) todo.push_back(tI);
     auto unitNormal = [&](const label tI) -> vector
     {
         const vector a = (pts[surf[tI][1]] - pts[surf[tI][0]]) ^ (pts[surf[tI][2]] - pts[surf[tI][0]]);
         return a/max(mag(a), VSMALL);
     };
 
+    // every triangle's cells (as a triGrid of that cell size would list it)
+    // and its normal, once
+    std::vector<cellBoxTree::box> boxes(todo.size());
+    std::vector<vector> normal(todo.size());
     # ifdef USE_OMP
-    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64)
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static) if(todo.size()>=512)
+    # endif
+    for (size_t m = 0; m < todo.size(); ++m)
+    {
+        const label tI = todo[m];
+        point lo = pts[surf[tI][0]], hi = lo;
+        for (label k = 1; k < 3; ++k)
+        {
+            lo = min(lo, pts[surf[tI][k]]);
+            hi = max(hi, pts[surf[tI][k]]);
+        }
+        for (direction d = 0; d < 3; ++d)
+        {
+            boxes[m].lo[d] = g.ix(lo[d]);
+            boxes[m].hi[d] = g.ix(hi[d]);
+        }
+        normal[m] = unitNormal(tI);
+    }
+    const cellBoxTree tree
+    (
+        boxes,
+        normal,
+        [&](const label m, point& lo, point& hi)
+        {
+            const label tI = todo[m];
+            lo = hi = pts[surf[tI][0]];
+            for (label k = 1; k < 3; ++k)
+            {
+                lo = min(lo, pts[surf[tI][k]]);
+                hi = max(hi, pts[surf[tI][k]]);
+            }
+        }
+    );
+    std::vector<cellBoxTree::box>().swap(boxes);
+
+    // A nearest point found on a triangle may stray from the bounds of its
+    // points by rounding, by far less than this. The bounds are widened by
+    // it, so a group passed over below could not have given anything.
+    scalar tol = 0;
+    forAll(pts, i) tol = max(tol, cmptMax(cmptMag(pts[i])));
+    const scalar contact2 = sqr(16*SMALL*tol) + VSMALL;
+    tol = 1e-9*tol + VSMALL;
+
+    // The triangles looked at are those whose cells overlap the cells
+    // within the search radius, the same as before the tree. The nearest
+    // that counts wins, so the order they come in does not matter. A group
+    // is passed over when it cannot hold one that counts and is nearer
+    // than the nearest found so far (most groups near a triangle lie on its
+    // own side, and a part thicker than the search radius has none).
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64) if(todo.size()>=512)
     # endif
     for (size_t m = 0; m < todo.size(); ++m)
     {
         const label tI = todo[m];
         const point c = (pts[surf[tI][0]] + pts[surf[tI][1]] + pts[surf[tI][2]])/3;
-        const vector nrm = unitNormal(tI);
+        const vector& nrm = normal[m];
         const scalar rad = radius[tI];
         scalar best = sqr(rad);
-        bool found = false;
+        bool found = false, ahead = false;
         const long r = long(std::ceil(rad/g.h));
-        for (long i = g.ix(c.x()) - r; i <= g.ix(c.x()) + r; ++i)
-            for (long j = g.ix(c.y()) - r; j <= g.ix(c.y()) + r; ++j)
-                for (long k = g.ix(c.z()) - r; k <= g.ix(c.z()) + r; ++k)
-                {
-                    const auto it = g.cells.find(triGrid::key(i, j, k));
-                    if (it == g.cells.end()) continue;
-                    for (const label oI : it->second)
+        cellBoxTree::box range;
+        for (direction d = 0; d < 3; ++d)
+        {
+            range.lo[d] = g.ix(c[d]) - r;
+            range.hi[d] = g.ix(c[d]) + r;
+        }
+        // a group's lower bound of d2 below: the squared distance from c to
+        // its widened point bounds, less a share far above rounding.
+        // VGREAT where nothing in it can pass the tests below: no normal in
+        // its range faces the other way (each term is at most that of any
+        // normal in the range, so the sum is at most every triangle's own
+        // normal & nrm, rounding included), or no point of it lies within
+        // 45 degrees of the normal's line (with the same margin)
+        auto bound = [&](const cellBoxTree::node& b) -> scalar
+        {
+            const scalar facing =
+                (nrm.x() >= 0 ? b.nLo.x() : b.nHi.x())*nrm.x()
+              + (nrm.y() >= 0 ? b.nLo.y() : b.nHi.y())*nrm.y()
+              + (nrm.z() >= 0 ? b.nLo.z() : b.nHi.z())*nrm.z();
+            // Named CAD patches need not have consistent winding.
+            if (!named && facing > -0.5) return VGREAT;
+            scalar s = 0, lo = 0, hi = 0;
+            for (direction d = 0; d < 3; ++d)
+            {
+                const scalar a = b.pLo[d] - tol - c[d], z = b.pHi[d] + tol - c[d];
+                const scalar gap = max(max(a, -z), scalar(0));
+                s += gap*gap;
+                lo += min(nrm[d]*a, nrm[d]*z);
+                hi += max(nrm[d]*a, nrm[d]*z);
+            }
+            if (sqr(max(-lo, hi)) < 0.5*s*(1 - 1e-9)) return VGREAT;
+            return s*(1 - 1e-9);
+        };
+        tree.forNear(range, bound, best, [&](const label o)
+        {
+            if (o == label(m)) return;
+            const label oI = todo[o];
+            const scalar alignment = normal[o] & nrm;
+            if (named)
+            {
+                if ((sides[surf[tI].region()] | sides[surf[oI].region()]) != 3) return;
+                if (mag(alignment) < 0.5) return;
+            }
+            else if (alignment > -0.5) return;
+            const point q = closestOnTriangle
+            (
+                c, pts[surf[oI][0]], pts[surf[oI][1]], pts[surf[oI][2]]
+            );
+            const vector d = q - c;
+            const scalar d2 = magSqr(d);
+            if (d2 >= best || sqr(d & nrm) < 0.5*d2) return;
+            if (named)
+            {
+                // A tangential return, coincident sheet, or common crease
+                // is not a clearance. Discard only this triangle pair: the
+                // same two patches can face each other somewhere else.
+                if (d2 <= contact2 || sqr(d & normal[o]) < 0.25*d2) return;
+                for (direction i = 0; i < 3; ++i)
+                    for (direction j = 0; j < 3; ++j)
                     {
-                        if (oI == tI || (unitNormal(oI) & nrm) > -0.5) continue;
-                        const point q = closestOnTriangle
-                        (
-                            c, pts[surf[oI][0]], pts[surf[oI][1]], pts[surf[oI][2]]
-                        );
-                        const vector d = q - c;
-                        const scalar d2 = magSqr(d);
-                        if (d2 >= best || sqr(d & nrm) < 0.5*d2) continue;
-                        best = d2; found = true;
+                        const label x = surf[tI][i], y = surf[oI][j];
+                        if (x == y || magSqr(pts[x] - pts[y]) <= contact2) return;
                     }
-                }
+            }
+            best = d2; found = true; ahead = (d & nrm) > 0;
+        });
         if (found) thick[tI] = std::sqrt(best);
+        if (found && side) (*side)[tI] = ahead ? 1 : -1;
     }
     return thick;
 }
@@ -376,7 +453,7 @@ labelList gapFill::cellsAcross
         if( bnd[pI].patchName() == from ) pFrom = pI;
         if( bnd[pI].patchName() == to ) pTo = pI;
     }
-    if( pFrom < 0 || pTo < 0 )
+    if( pFrom < 0 || pTo < 0 || pFrom == pTo || !(maxLength > 0) )
     {
         if( lengths ) lengths->clear();
         return labelList();
@@ -423,7 +500,7 @@ labelList gapFill::cellsAcross
     if( lengths ) lengths->setSize(size, -1);
 
     # ifdef USE_OMP
-    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64)
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64) if(size>=256)
     # endif
     for( label i = 0; i < size; ++i )
     {
@@ -448,11 +525,21 @@ labelList gapFill::cellsAcross
             t = tNext;
             if( exitFace >= nInternal )
             {
-                if( exitFace >= toStart && exitFace < toEnd )
-                {
-                    count[i] = n;
-                    if( lengths ) (*lengths)[i] = t;
-                }
+                if( exitFace < toStart || exitFace >= toEnd ) break;
+                // The reached wall must face back across the fluid. A
+                // neighbouring face on an acute shared seam can intersect
+                // the ray too, but it does not bound a separate clearance.
+                const scalar area = mag(fA[exitFace]);
+                if( area <= VSMALL || (d & fA[exitFace]) < 0.5*area ) break;
+                const face& src = faces[f0];
+                const face& dst = faces[exitFace];
+                bool adjacent = false;
+                forAll(src, a)
+                    forAll(dst, b)
+                        if( src[a] == dst[b] ) adjacent = true;
+                if( adjacent ) break;
+                count[i] = n;
+                if( lengths ) (*lengths)[i] = t;
                 break;
             }
             c = own[exitFace] == c ? nei[exitFace] : own[exitFace];

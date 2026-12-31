@@ -29,6 +29,12 @@ Description
 #include "triSurf.H"
 #include "boundBox.H"
 #include "labelLongList.H"
+#include "threadBudget.H"
+#include "partsAround.H"
+#include "patchKinds.H"
+#include <algorithm>
+#include <cmath>
+#include <vector>
 
 # ifdef USE_OMP
 #include <omp.h>
@@ -43,10 +49,13 @@ namespace Foam
 
 meshOctreeInsideOutside::meshOctreeInsideOutside
 (
-    meshOctree& octree
+    meshOctree& octree,
+    const bool cutOffBoxes,
+    const dictionary* meshDictPtr
 )
 :
     octreeModifier_(octree),
+    meshDictPtr_(meshDictPtr),
     cubeGroup_(octree.numberOfLeaves(), -1),
     cubesInGroup_(),
     groupType_(),
@@ -64,6 +73,8 @@ meshOctreeInsideOutside::meshOctreeInsideOutside
     reviseDataBoxes();
 
     markInsideCubes();
+
+    if( cutOffBoxes ) takeInCutOffBoxes();
 
     label nInternal(0), nUnknown(0), nData(0), nOutside(0);
 
@@ -829,6 +840,8 @@ void meshOctreeInsideOutside::markInsideCubes()
 
     } while( keepUpdating );
 
+    leaveOutClosedBodies();
+
     //- set INSIDE type to the cubes in INSIDE groups
     for
     (
@@ -852,6 +865,299 @@ void meshOctreeInsideOutside::markInsideCubes()
                 );
         }
     }
+}
+
+void meshOctreeInsideOutside::leaveOutClosedBodies()
+{
+    // A group of boxes was marked INSIDE above because it touches a box of
+    // the surface that has the outside of the domain on its other side. The
+    // inside of a body that stands on a boundary of the domain does so too: a
+    // car on its road (DrivAer, one closed surface of 8.5 million triangles
+    // whose tyres end in the plane of the road) was filled with 5.8 million
+    // boxes, and every second grid point near its wall contradicted the
+    // surface. So the groups are asked how many closed pieces of the surface
+    // they lie in, by the solid angle each piece fills: in the domain that is
+    // one, the piece round it; in a body inside the domain it is two. (Three,
+    // a hollow of a body or two bodies that overlap: left as it is.)
+    // Where two pieces cross, one of them a body that sticks out of the
+    // other, what lies in the body alone is no part of the domain either. (A
+    // block of terrain that reaches past every side of the box over it:
+    // larger than the air above it, and it was the terrain that a snapped
+    // mesh filled with cells.) Which of the two is the body: the patch types
+    // say, or the body has at least twice the share of its surface inside
+    // the other that the other has inside it (as for cut cells,
+    // cutDistanceField.H).
+    const meshOctree& octree = octreeModifier_.octree();
+    if( Pstream::parRun() ) return;
+
+    const triSurf& surf = octree.surface();
+    const pointField& sp = surf.points();
+    const VRWGraph& edgeFacets = surf.edgeFacets();
+    const label nTri = surf.size();
+
+    //- the pieces, joined over the edges, and which of them are closed
+    labelLongList piece(nTri);
+    forAll(piece, tI) piece[tI] = tI;
+    auto root = [](labelLongList& parent, label x)
+    {
+        while( parent[x] != x ) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+    };
+    forAll(edgeFacets, eI)
+        for( label i = 1; i < edgeFacets.sizeOfRow(eI); ++i )
+        {
+            const label a = root(piece, edgeFacets(eI, 0)), b = root(piece, edgeFacets(eI, i));
+            if( a != b ) piece[max(a, b)] = min(a, b);
+        }
+    labelLongList closedPiece(nTri, 0);
+    forAll(edgeFacets, eI)
+        if( edgeFacets.sizeOfRow(eI) % 2 ) closedPiece[root(piece, edgeFacets(eI, 0))] = -1;
+    label nClosed = 0;
+    for( label tI = 0; tI < nTri; ++tI )
+        if( root(piece, tI) == tI && closedPiece[tI] == 0 ) closedPiece[tI] = ++nClosed;
+    if( nClosed < 2 ) return;
+    forAll(piece, tI) piece[tI] = root(piece, tI);
+
+    //- the groups that hang together (each thread made its own above), and
+    //- for the largest of them the largest box, whose centre is asked
+    const LongList<meshOctreeCube*>& leaves = octreeModifier_.leavesAccess();
+    labelLongList together(neighbouringGroups_.size());
+    forAll(together, gI) together[gI] = gI;
+    forAll(neighbouringGroups_, gI)
+        forAllRow(neighbouringGroups_, gI, i)
+        {
+            const label a = root(together, gI), b = root(together, neighbouringGroups_(gI, i));
+            if( a != b ) together[max(a, b)] = min(a, b);
+        }
+    std::map<label, std::pair<label, label> > sets;     // (boxes, the largest)
+    forAll(together, gI)
+    {
+        if( !(groupType_[gI] & meshOctreeCube::INSIDE) ) continue;
+        std::pair<label, label>& s = sets.insert(std::make_pair(root(together, gI), std::make_pair(0, -1))).first->second;
+        forAllRow(cubesInGroup_, gI, i)
+        {
+            const label leafI = cubesInGroup_(gI, i);
+            ++s.first;
+            if( s.second < 0 || leaves[leafI]->level() < leaves[s.second]->level() ) s.second = leafI;
+        }
+    }
+    //- (a pocket of a few boxes is all near the surface, where the cut goes
+    //- by the surface; and a limit to the time this takes)
+    const label fewest = 8, most = 256;
+    std::vector<std::pair<label, label> > asked;        // (-boxes, set)
+    for( const auto& s : sets )
+        if( s.second.first >= fewest ) asked.push_back(std::make_pair(-s.second.first, s.first));
+    std::sort(asked.begin(), asked.end());
+    if( label(asked.size()) > most ) asked.resize(most);
+    if( asked.empty() ) return;
+
+    const label nAsked = asked.size();
+    std::vector<point> at(nAsked);
+    for( label q = 0; q < nAsked; ++q ) at[q] = leaves[sets[asked[q].second].second]->centre(octree.rootBox());
+    std::vector<scalar> angle(size_t(nAsked)*(nClosed + 1), 0);
+    # ifdef USE_OMP
+    # pragma omp parallel if( nTri > 1000 )
+    # endif
+    {
+        std::vector<scalar> mine(angle.size(), 0);
+        # ifdef USE_OMP
+        # pragma omp for schedule(static) nowait
+        # endif
+        for( label tI = 0; tI < nTri; ++tI )
+        {
+            const label c = closedPiece[piece[tI]];
+            if( c < 1 ) continue;
+            const labelledTri& tri = surf[tI];
+            for( label q = 0; q < nAsked; ++q )
+            {
+                const vector a = sp[tri[0]] - at[q], b = sp[tri[1]] - at[q], d = sp[tri[2]] - at[q];
+                const scalar la = mag(a), lb = mag(b), ld = mag(d);
+                mine[size_t(q)*(nClosed + 1) + c] += 2.0*std::atan2
+                (
+                    a & (b ^ d),
+                    la*lb*ld + (a & b)*ld + (b & d)*la + (d & a)*lb
+                );
+            }
+        }
+        # ifdef USE_OMP
+        # pragma omp critical(meshOctreeClosedBodies)
+        # endif
+        for( size_t i = 0; i < mine.size(); ++i ) angle[i] += mine[i];
+    }
+
+    std::map<label, bool> solid;
+    label nBodies = 0, nBoxes = 0, nPast = 0, nPastBoxes = 0;
+    std::map<label, std::vector<label> > alone;         // closed piece: the places that lie in it and in no other
+    for( label q = 0; q < nAsked; ++q )
+    {
+        label depth = 0, last = 0;
+        for( label c = 1; c <= nClosed; ++c )
+            if( mag(angle[size_t(q)*(nClosed + 1) + c]) > 2.0*M_PI ) { ++depth; last = c; }
+        if( depth == 1 ) alone[last].push_back(q);
+        if( depth != 2 ) continue;
+        solid[asked[q].second] = true;
+        ++nBodies;
+        nBoxes -= asked[q].first;
+    }
+    if( alone.size() > 1 )
+    {
+        // the triangles of those pieces, some of each: which share of the surface lies in each other piece
+        const vectorField& normals = surf.facetNormals();
+        std::vector<label> rootOf(nClosed + 1, -1), nOf(nClosed + 1, 0), place(nClosed + 1, 0);
+        for( label tI = 0; tI < nTri; ++tI )
+        {
+            const label c = closedPiece[piece[tI]];
+            if( c > 0 ) { rootOf[c] = piece[tI]; ++nOf[c]; }
+        }
+        const std::vector<char> kindOf = patchKinds(surf, meshDictPtr_ ? *meshDictPtr_ : dictionary());
+        std::vector<char> kind(nClosed + 1, 2);
+        struct sample { label tri, piece; };
+        std::vector<sample> some;
+        std::vector<point> points;
+        const label enough = 4096;
+        scalar size = 0;
+        {
+            point lo = sp[0], hi = sp[0];
+            forAll(sp, i) { lo = Foam::min(lo, sp[i]); hi = Foam::max(hi, sp[i]); }
+            size = mag(hi - lo);
+        }
+        for( label tI = 0; tI < nTri; ++tI )
+        {
+            const label c = closedPiece[piece[tI]];
+            if( c < 1 || !alone.count(c) ) continue;
+            const label r = surf[tI].region();
+            kind[c] = min(kind[c], r >= 0 && r < label(kindOf.size()) ? kindOf[r] : char(0));
+            if( place[c]++ % (nOf[c]/enough + 1) || mag(normals[tI]) < VSMALL ) continue;
+            // (on either side of the triangle: one that lies on the other piece's surface is in neither)
+            const point x = (sp[surf[tI][0]] + sp[surf[tI][1]] + sp[surf[tI][2]])/3.0;
+            const vector d = (1e-5*size/mag(normals[tI]))*normals[tI];
+            some.push_back(sample{tI, c});
+            points.push_back(x + d);
+            points.push_back(x - d);
+        }
+        const partsAround within(surf, points, threadBudget::requested());
+        std::map<std::pair<label, label>, std::pair<scalar, scalar> > area;     // (piece, other): its area inside, outside
+        for( size_t i = 0; i < some.size(); ++i )
+        {
+            const std::vector<label> a = within(label(2*i)), b = within(label(2*i) + 1);
+            const scalar m = mag(normals[some[i].tri]);
+            for( const auto& other : alone )
+            {
+                if( other.first == some[i].piece ) continue;
+                const bool inA = std::find(a.begin(), a.end(), rootOf[other.first]) != a.end();
+                const bool inB = std::find(b.begin(), b.end(), rootOf[other.first]) != b.end();
+                if( inA != inB ) continue;
+                std::pair<scalar, scalar>& s = area[std::make_pair(some[i].piece, other.first)];
+                (inA ? s.first : s.second) += m;
+            }
+        }
+        for( const auto& body : alone )
+            for( const auto& round : alone )
+            {
+                if( body.first == round.first || solid.count(asked[body.second[0]].second) ) continue;
+                const auto a = area[std::make_pair(body.first, round.first)], b = area[std::make_pair(round.first, body.first)];
+                if( a.first <= 0 || a.second <= 0 ) continue;
+                const bool byTypes = kind[body.first] == 2 && kind[round.first] == 1;
+                const bool byTypesNot = kind[body.first] == 1 && kind[round.first] == 2;
+                if( byTypesNot || (!byTypes && b.first*(a.first + a.second) > 0.5*a.first*(b.first + b.second)) ) continue;
+                for( const label q : body.second )
+                {
+                    solid[asked[q].second] = true;
+                    ++nPast;
+                    nPastBoxes -= asked[q].first;
+                }
+            }
+    }
+    if( solid.empty() ) return;
+    forAll(together, gI)
+        if( (groupType_[gI] & meshOctreeCube::INSIDE) && solid.count(root(together, gI)) )
+            groupType_[gI] = meshOctreeCube::UNKNOWN;
+    if( nPast )
+        Info << "Inside of closed bodies that stick out through the boundary of the domain, past it: " << nPastBoxes
+             << " boxes in " << nPast << " places are no part of the domain" << endl;
+    if( nBodies )
+        Info << "Inside of closed bodies that touch a boundary of the domain: " << nBoxes
+             << " boxes in " << nBodies << " places are no part of the domain" << endl;
+}
+
+void meshOctreeInsideOutside::takeInCutOffBoxes()
+{
+    // The marks above spread from box to box through those clear of the
+    // surface. In a passage a few boxes wide the middle ones are clear of it
+    // here and there only, with boxes at the wall all round: nothing led to
+    // them, and they were left out of the mesh as the inside of a body is.
+    // The cells at the wall were there, and had a wall in mid-air on the
+    // side of the missing ones (RVAT turbine: the hollow struts, 5.5 mm
+    // wide, cells of 0.5 to 2 mm; 350 faces up to 2.5 cells off the
+    // surface). So each such group is asked which pieces of the surface it
+    // lies in: the same as the domain, and it is part of it.
+    const meshOctree& octree = octreeModifier_.octree();
+    if( Pstream::parRun() ) return;
+    const LongList<meshOctreeCube*>& leaves = octreeModifier_.leavesAccess();
+    const triSurf& surf = octree.surface();
+    const label nt = threadBudget::requested();
+
+    //- the groups that hang together, and the largest box of each
+    labelLongList together(neighbouringGroups_.size());
+    forAll(together, gI) together[gI] = gI;
+    auto root = [](labelLongList& parent, label x)
+    {
+        while( parent[x] != x ) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+    };
+    forAll(neighbouringGroups_, gI)
+        forAllRow(neighbouringGroups_, gI, i)
+        {
+            const label a = root(together, gI), b = root(together, neighbouringGroups_(gI, i));
+            if( a != b ) together[max(a, b)] = min(a, b);
+        }
+    struct set { label boxes = 0, box = -1; bool inside = false; };
+    std::vector<set> sets(together.size());
+    forAll(together, gI)
+    {
+        const std::map<label, direction>::const_iterator type = groupType_.find(gI);
+        if( type == groupType_.end() || !(type->second & (meshOctreeCube::INSIDE | meshOctreeCube::UNKNOWN)) ) continue;
+        set& s = sets[root(together, gI)];
+        if( type->second & meshOctreeCube::INSIDE ) s.inside = true;
+        forAllRow(cubesInGroup_, gI, i)
+        {
+            const label leafI = cubesInGroup_(gI, i);
+            ++s.boxes;
+            if( s.box < 0 || leaves[leafI]->level() < leaves[s.box]->level() ) s.box = leafI;
+        }
+    }
+    // (the first asked: a box of the domain)
+    std::vector<label> asked(1, -1);
+    for( label i = 0; i < label(sets.size()); ++i )
+    {
+        if( !sets[i].boxes ) continue;
+        if( !sets[i].inside ) asked.push_back(i);
+        else if( asked[0] < 0 || sets[i].boxes > sets[asked[0]].boxes ) asked[0] = i;
+    }
+    if( asked[0] < 0 || asked.size() < 2 ) return;
+
+    const label nAsked = asked.size();
+    std::vector<point> at(nAsked);
+    for( label q = 0; q < nAsked; ++q ) at[q] = leaves[sets[asked[q]].box]->centre(octree.rootBox());
+    const partsAround within(surf, at, nt);
+    const std::vector<label> domain = within(0);
+    if( domain.empty() ) return;
+    std::vector<char> take(sets.size(), 0);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(nt) schedule(dynamic, 64)
+    # endif
+    for( label q = 1; q < nAsked; ++q ) if( within(q) == domain ) take[asked[q]] = 1;
+
+    label nSets = 0, nBoxes = 0;
+    for( size_t i = 0; i < sets.size(); ++i ) if( take[i] ) { ++nSets; nBoxes += sets[i].boxes; }
+    if( !nSets ) return;
+    forAll(together, gI)
+    {
+        if( !take[root(together, gI)] ) continue;
+        groupType_[gI] = meshOctreeCube::INSIDE;
+        forAllRow(cubesInGroup_, gI, i) leaves[cubesInGroup_(gI, i)]->setCubeType(meshOctreeCube::INSIDE);
+    }
+    Info << "Boxes of the domain that only boxes at the surface lead to: " << nBoxes << " in " << nSets << " places" << endl;
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

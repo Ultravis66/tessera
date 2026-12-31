@@ -26,6 +26,7 @@ Description
 \*---------------------------------------------------------------------------*/
 
 #include "triSurfacePatchManipulator.H"
+#include "parallelLists.H"
 #include "helperFunctions.H"
 #include "demandDrivenData.H"
 #include "checkMeshDict.H"
@@ -109,12 +110,13 @@ const triSurf* triSurfacePatchManipulator::surfaceWithPatches
     }
     else
     {
+        //- (the triangles of a patch are all of one patch of the original)
         forAll(facetsInPatch, patchI)
         {
-            forAllRow(facetsInPatch, patchI, fpI)
+            if( facetsInPatch.sizeOfRow(patchI) )
             {
                 const label origPatchI =
-                    surf_[facetsInPatch(patchI, fpI)].region();
+                    surf_[facetsInPatch(patchI, 0)].region();
                 newPatches[patchI].name() =
                     surf_.patches()[origPatchI].name() + '_' +
                     help::scalarToText(patchI);
@@ -129,13 +131,20 @@ const triSurf* triSurfacePatchManipulator::surfaceWithPatches
     labelLongList newFacetLabel(newTriangles.size(), -1);
 
     forAll(facetsInPatch, patchI)
-        forAllRow(facetsInPatch, patchI, tI)
+    {
+        const label nHere = facetsInPatch.sizeOfRow(patchI);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(nHere)) if( nHere > 20000 ) schedule(static)
+        # endif
+        for( label tI = 0; tI < nHere; ++tI )
         {
-            newFacetLabel[facetsInPatch(patchI, tI)] = counter;
+            newFacetLabel[facetsInPatch(patchI, tI)] = counter + tI;
             labelledTri tria = surf_[facetsInPatch(patchI, tI)];
             tria.region() = patchI;
-            newTriangles[counter++] = tria;
+            newTriangles[counter + tI] = tria;
         }
+        counter += nHere;
+    }
 
     //- create and return a new surface mesh
     triSurf* newSurfPtr =
@@ -198,12 +207,8 @@ const triSurf* triSurfacePatchManipulator::surfaceWithPatches
         List<labelHashSet> patchToNewPatches(origPatches.size());
         forAll(facetsInPatch, patchI)
         {
-            forAllRow(facetsInPatch, patchI, fI)
-            {
-                const label opatchI = surf_[facetsInPatch(patchI, fI)].region();
-
-                patchToNewPatches[opatchI].insert(patchI);
-            }
+            if( facetsInPatch.sizeOfRow(patchI) )
+                patchToNewPatches[surf_[facetsInPatch(patchI, 0)].region()].insert(patchI);
         }
 
         forAll(patchToNewPatches, patchI)

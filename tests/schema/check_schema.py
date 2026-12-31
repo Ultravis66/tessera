@@ -9,7 +9,7 @@
    (experimental ones may still be undocumented);
 3. the regression cases' meshDicts have no type or range errors
    (dead keys are reported, not failed);
-4. only Offset layers overrides an explicit disabled cut-cell switch.
+4. every layer method but original legacy goes with the cut-cell switch on, off or left out.
 
     python3 tests/schema/check_schema.py
 """
@@ -54,6 +54,19 @@ def main():
         failures.append('undocumented settings')
 
     schema = Schema()
+    # Chained readers and optional settings must survive schema regeneration.
+    # A retained hand-written entry alone can hide the loss of its actual reader.
+    for path, key in [('/boundaryLayers', 'localLayerRepair'),
+                      ('/boundaryLayers', 'repairBudget'),
+                      ('/cutCell', 'optimiseVolume'),
+                      ('/boundaryLayers', 'preserveFirstLayer'),
+                      ('/boundaryLayers', 'compareSheetRecovery'),
+                      ('/boundaryLayers', 'repairLayerRows')]:
+        if not schema.index.get((path, key), {}).get('readAt'):
+            failures.append('missing reader for %s/%s' % (path, key))
+    for path, key in [('/cutCell', 'optimiseVolume'), ('/boundaryLayers', 'repairLayerRows')]:
+        if 'default' in schema.index.get((path, key), {}):
+            failures.append('static default for dependent setting %s/%s' % (path, key))
     for md in sorted((ROOT / 'tests').glob('**/system/meshDict')):
         fs = validate(load(md), schema)
         bad = [f for f in fs if f['level'] == 'error' and 'not read' not in f['message']]
@@ -65,20 +78,42 @@ def main():
         if bad:
             failures.append(str(md))
 
-    settings = {'boundaryLayers': {'boundaryLayerArchitecture': 'offsetLayers'}}
-    for method in ('offsetLayers', 'legacyEnhanced', 'constraintPlanner'):
-        settings['boundaryLayers']['boundaryLayerArchitecture'] = method
+    for method in ('offsetLayers', 'legacyEnhanced', 'constraintPlanner', 'legacy'):
         for value in (None, False, 0, 'no', 'off', True, 'yes'):
-            settings['cutCell'] = {} if value is None else {'enabled': value}
-            effective_cut_warnings = [
-                f for f in validate(settings, schema)
-                if f['setting'] == '/cutCell/enabled' and f['level'] == 'warning'
-                and 'requires cut cells' in f['message']
-            ]
-            expect_warning = method == 'offsetLayers' and value in (False, 0, 'no', 'off')
-            if bool(effective_cut_warnings) != expect_warning:
-                failures.append('unexpected cut-cell override warning for %s with enabled=%r' % (method, value))
-    print('4. checked cut-cell switch overrides')
+            settings = {'boundaryLayers': {'boundaryLayerArchitecture': method, 'nLayers': 0},
+                        'cutCell': {} if value is None else {'enabled': value}}
+            found = [f['message'] for f in validate(settings, schema)
+                     if f['setting'] == '/cutCell/enabled' or 'cut cells' in f['message']]
+            if bool(found) != (method == 'legacy' and value in (True, 'yes')):
+                failures.append('unexpected findings for %s with enabled=%r: %s' % (method, value, found))
+    print('4. checked layer methods with the cut-cell switch')
+
+    sheet = {'heightFirstQualityRepair': True, 'compareSheetRecovery': True}
+    cap = {'useHardBLBLCapVertexInsertion': True}
+    offset = {'boundaryLayerArchitecture': 'offsetLayers', 'preserveFirstLayer': True,
+              'nLayers': 3, 'maxFirstLayerThickness': 0.001}
+    for bl, expected in [
+        (sheet, set(sheet)),
+        (dict(sheet, preRefBLAutoRepair='yes'), set()),
+        (cap, set(cap)),
+        (dict(cap, useHardBLBLCapCells='yes', useHardBLBLReducedCells=True), set()),
+        ({'preserveFirstLayer': True}, {'preserveFirstLayer'}),
+        (offset, set()),
+        (dict(offset, repairLayerRows='on'), {'repairLayerRows'}),
+    ]:
+        warnings = {f['setting'].split('/')[-1] for f in validate({'boundaryLayers': bl}, schema)
+                    if f['level'] == 'warning' and f['setting'].startswith('/boundaryLayers/')}
+        if warnings != expected:
+            failures.append('unexpected repair dependency warnings for %s: %s' % (bl, warnings))
+    for active in (False, True):
+        for flag in (True, False, 'off'):
+            settings = dict(boundaryLayers=dict(sheet, preRefBLAutoRepair=True),
+                            cutCell=dict(enabled=active, wallCheck=flag))
+            warning = any(f['setting'].endswith('/compareSheetRecovery') and 'wallCheck' in f['message']
+                          for f in validate(settings, schema))
+            if warning != (active and flag is not True):
+                failures.append('wall measurement prerequisite incorrect for %s' % settings)
+    print('5. checked sheet and offset repair prerequisites')
 
     print('FAIL: ' + '; '.join(failures) if failures else 'schema checks OK')
     sys.exit(1 if failures else 0)

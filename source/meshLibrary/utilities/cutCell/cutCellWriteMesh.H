@@ -61,7 +61,9 @@ bool remapFaceSelections
         bool claimed = false;
         for( const label f : bucket->second )
         {
-            if( (f >= nInternal) != bool(boundary[i]) || !face::compare(originals[f], candidate) ) continue;
+            const int same = face::compare(originals[f], candidate);
+            // (two wall faces back to back have the same points: the direction tells them apart)
+            if( (f >= nInternal) != bool(boundary[i]) || !same || (same < 0 && boundary[i]) ) continue;
             if( claimed || mapped[f] != -1 ) return false;
             mapped[f] = row;
             claimed = true;
@@ -87,15 +89,122 @@ bool writeMesh
     label& nNewPoints, label& nInternal, label& nBnd, const bool keepSelections = false
 )
 {
-    std::vector<label> orderF(nf.size());
-    std::iota(orderF.begin(), orderF.end(), 0);
-    std::stable_sort(orderF.begin(), orderF.end(), [&](label x, label y)
+    sectionTimer sub_;
+    sub_.next("  write: order");
+    std::vector<label> orderF;
+    makeRoom(orderF, nf.size());
+    orderF.resize(nf.size());
+    auto lessF = [&](label x, label y)
     {
         if( nfBoundary[x] != nfBoundary[y] ) return nfBoundary[x] < nfBoundary[y];
         if( nfBoundary[x] ) return nfPatch[x] < nfPatch[y];
         if( nfOwn[x] != nfOwn[y] ) return nfOwn[x] < nfOwn[y];
         return nfNei[x] < nfNei[y];
-    });
+    };
+    // The stable sort by lessF, done as counting sorts (stable, so the
+    // order is the same): the internal faces by owner, each owner's by
+    // neighbour; the boundary faces by patch. (Anything out of the usual
+    // ranges: the sort itself.)
+    {
+        const label nF = nf.size();
+        label nOdd = 0, pMin = labelMax, pMax = labelMin;
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(nF)) schedule(static) reduction(+ : nOdd) reduction(min : pMin) reduction(max : pMax)
+        # endif
+        for( label f = 0; f < nF; ++f )
+        {
+            if( nfBoundary[f] == 0 )
+            {
+                if( nfOwn[f] < 0 || nfOwn[f] >= nNewCells || nfNei[f] < 0 || nfNei[f] >= nNewCells ) ++nOdd;
+            }
+            else if( nfBoundary[f] == 1 ) { pMin = min(pMin, nfPatch[f]); pMax = max(pMax, nfPatch[f]); }
+            else ++nOdd;
+        }
+        bool plain = !nOdd;
+        if( pMax < pMin ) { pMin = 0; pMax = -1; }      // (no boundary faces)
+        if( plain && (long long)(pMax) - (long long)(pMin) > 100000 ) plain = false;
+        if( !plain )
+        {
+            std::iota(orderF.begin(), orderF.end(), 0);
+            std::stable_sort(orderF.begin(), orderF.end(), lessF);
+        }
+        else
+        {
+            // (start of each owner's internal faces, then of each patch's. On several threads:
+            // the internal faces counted and put in their owner's part in any order, each part
+            // then sorted by neighbour and face, which is the stable order by neighbour; the
+            // boundary faces counted by piece of the faces, each piece's then put after those
+            // of the pieces before it, in their order)
+            const label nPk = pMax >= pMin ? pMax - pMin + 1 : 0;
+            rawList<label> start;
+            fillList(start, size_t(nNewCells) + nPk + 1, label(0));
+            label nT = 1;
+            # ifdef USE_OMP
+            nT = max(label(1), label(threadBudget::requested()));
+            # endif
+            std::vector<label> pieceAt(nT*nPk, 0);          // by piece and patch: its first place
+            # ifdef USE_OMP
+            # pragma omp parallel num_threads(nT)
+            # endif
+            {
+                label t = 0, nTeam = 1;
+                # ifdef USE_OMP
+                t = omp_get_thread_num(); nTeam = omp_get_num_threads();
+                # endif
+                // (the pieces: one per thread, the same in both passes; a smaller team takes them all)
+                for( label p = t; p < nT; p += nTeam )
+                {
+                    const label f0 = label((long long)(nF)*p/nT), f1 = label((long long)(nF)*(p + 1)/nT);
+                    label* const mine = pieceAt.data() + p*nPk;
+                    for( label f = f0; f < f1; ++f )
+                    {
+                        if( nfBoundary[f] ) ++mine[nfPatch[f] - pMin];
+                        else __atomic_add_fetch(&start[1 + nfOwn[f]], 1, __ATOMIC_RELAXED);
+                    }
+                }
+            }
+            for( label q = 0; q < nPk; ++q )
+                for( label p = 0; p < nT; ++p ) start[1 + nNewCells + q] += pieceAt[p*nPk + q];
+            runningSums(start, 0, start.size());
+            for( label q = 0; q < nPk; ++q )
+            {
+                label at = start[nNewCells + q];
+                for( label p = 0; p < nT; ++p ) { const label n = pieceAt[p*nPk + q]; pieceAt[p*nPk + q] = at; at += n; }
+            }
+            rawList<label>& pos = start;
+            # ifdef USE_OMP
+            # pragma omp parallel num_threads(nT)
+            # endif
+            {
+                label t = 0, nTeam = 1;
+                # ifdef USE_OMP
+                t = omp_get_thread_num(); nTeam = omp_get_num_threads();
+                # endif
+                for( label p = t; p < nT; p += nTeam )
+                {
+                    const label f0 = label((long long)(nF)*p/nT), f1 = label((long long)(nF)*(p + 1)/nT);
+                    label* const mine = pieceAt.data() + p*nPk;
+                    for( label f = f0; f < f1; ++f )
+                    {
+                        if( nfBoundary[f] ) orderF[mine[nfPatch[f] - pMin]++] = f;
+                        else orderF[__atomic_fetch_add(&pos[nfOwn[f]], 1, __ATOMIC_RELAXED)] = f;
+                    }
+                }
+                # ifdef USE_OMP
+                # pragma omp barrier
+                # pragma omp for schedule(dynamic, 1024)
+                # endif
+                for( label c = 0; c < nNewCells; ++c )
+                {
+                    // (pos[c] now ends owner c's part, and pos[c - 1] starts it)
+                    const label s = c ? pos[c - 1] : label(0), e = pos[c];
+                    if( e - s > 1 )
+                        std::sort(orderF.begin() + s, orderF.begin() + e,
+                                  [&](label x, label y) { return nfNei[x] < nfNei[y] || (nfNei[x] == nfNei[y] && x < y); });
+                }
+            }
+        }
+    }
 
     savedFaceSets faceSets;
     if( keepSelections && !remapFaceSelections(mesh, nf, nfBoundary, orderF, faceSets) )
@@ -104,10 +213,66 @@ bool writeMesh
         return false;
     }
 
-    // compact points
-    std::vector<label> newPoint(P.size(), -1);
+    sub_.next("  write: compact points");
+    // compact points: numbered in the order the faces, in their new order, first use them.
+    // In parallel: where each point is first used (the least place, the same in any order),
+    // how many points each face uses first, and from those counts each face's first number.
+    rawList<label> newPoint;
+    fillList(newPoint, P.size(), label(-1));
     nNewPoints = 0;
-    for( const label fI : orderF ) for( const label v : nf[fI] ) if( newPoint[v] < 0 ) newPoint[v] = nNewPoints++;
+    {
+        const label nOrd = orderF.size();
+        rawList<unsigned long long> firstUse;
+        fillList(firstUse, P.size(), ~0ULL);
+        rawList<label> nFirst(nOrd + 1);
+        nFirst[0] = 0;
+        # ifdef USE_OMP
+        # pragma omp parallel num_threads(threadBudget::requested())
+        # endif
+        {
+            # ifdef USE_OMP
+            # pragma omp for schedule(static, 4096)
+            # endif
+            for( label k = 0; k < nOrd; ++k )
+            {
+                const poly& pf = nf[orderF[k]];
+                for( size_t i = 0; i < pf.size(); ++i )
+                {
+                    const unsigned long long at = (static_cast<unsigned long long>(k) << 24) | i;
+                    unsigned long long cur = __atomic_load_n(&firstUse[pf[i]], __ATOMIC_RELAXED);
+                    while( at < cur && !__atomic_compare_exchange_n(&firstUse[pf[i]], &cur, at, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED) ) {}
+                }
+            }
+            # ifdef USE_OMP
+            # pragma omp for schedule(static, 4096)
+            # endif
+            for( label k = 0; k < nOrd; ++k )
+            {
+                const poly& pf = nf[orderF[k]];
+                label n = 0;
+                for( size_t i = 0; i < pf.size(); ++i )
+                    if( firstUse[pf[i]] == ((static_cast<unsigned long long>(k) << 24) | i) ) ++n;
+                nFirst[k + 1] = n;
+            }
+        }
+        runningSums(nFirst, 1, nOrd);
+        # ifdef USE_OMP
+        # pragma omp parallel num_threads(threadBudget::requested())
+        # endif
+        {
+            # ifdef USE_OMP
+            # pragma omp for schedule(static, 4096)
+            # endif
+            for( label k = 0; k < nOrd; ++k )
+            {
+                const poly& pf = nf[orderF[k]];
+                label n = nFirst[k];
+                for( size_t i = 0; i < pf.size(); ++i )
+                    if( firstUse[pf[i]] == ((static_cast<unsigned long long>(k) << 24) | i) ) newPoint[pf[i]] = n++;
+            }
+        }
+        nNewPoints = nFirst[nOrd];
+    }
 
     // subsets refer to the old points, faces and cells: they do not survive
     // the rebuild (replaceBoundary would remap them with stale labels)
@@ -131,52 +296,128 @@ bool writeMesh
     polyMeshGenModifier meshModifier(mesh);
     pointFieldPMG& outPoints = meshModifier.pointsAccess();
     outPoints.setSize(nNewPoints);
-    for( size_t v = 0; v < P.size(); ++v ) if( newPoint[v] >= 0 ) outPoints[newPoint[v]] = P[v];
+    {
+        const label nP = P.size();
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static, 4096)
+        # endif
+        for( label v = 0; v < nP; ++v ) if( newPoint[v] >= 0 ) outPoints[newPoint[v]] = P[v];
+    }
 
-    nInternal = 0;
-    for( const label fI : orderF ) if( !nfBoundary[fI] ) ++nInternal;
+    label nInside = 0;
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nf.size())) schedule(static) reduction(+ : nInside)
+    # endif
+    for( label f = 0; f < label(nf.size()); ++f ) if( !nfBoundary[f] ) ++nInside;
+    nInternal = nInside;
     nBnd = orderF.size() - nInternal;
 
+    sub_.next("  write: faces and cells");
     faceListPMG& outFaces = meshModifier.facesAccess();
     outFaces.setSize(nInternal);
-    std::vector<std::vector<label>> cellFaces(nNewCells);
+    // (each face on its own, in parallel)
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 4096)
+    # endif
     for( label k = 0; k < nInternal; ++k )
     {
+        // (written in place: no face made first and copied)
         const label fI = orderF[k];
-        face f(nf[fI].size());
+        face& f = outFaces[k];
+        f.setSize(nf[fI].size());
         forAll(f, i) f[i] = newPoint[nf[fI][i]];
-        outFaces[k] = f;
-        cellFaces[nfOwn[fI]].push_back(k);
-        cellFaces[nfNei[fI]].push_back(k);
     }
+    // the faces of each cell in the order of the faces, as appended one by one
     cellListPMG& outCells = meshModifier.cellsAccess();
     outCells.setSize(nNewCells);
-    for( label c = 0; c < nNewCells; ++c )
     {
-        outCells[c].setSize(cellFaces[c].size());
-        forAll(outCells[c], i) outCells[c][i] = cellFaces[c][i];
+        // (into one flat list first, cell after cell, then each cell's part
+        // of it copied in parallel)
+        // (counted and filled on several threads, then each cell's part sorted: the faces in
+        // their order, as appending them one by one gives)
+        rawList<label> startC, flat;
+        fillList(startC, size_t(nNewCells) + 1, label(0));
+        # ifdef USE_OMP
+        # pragma omp parallel num_threads(threadBudget::requested())
+        # endif
+        {
+            # ifdef USE_OMP
+            # pragma omp for schedule(static, 4096)
+            # endif
+            for( label k = 0; k < nInternal; ++k )
+            {
+                __atomic_add_fetch(&startC[nfOwn[orderF[k]] + 1], 1, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&startC[nfNei[orderF[k]] + 1], 1, __ATOMIC_RELAXED);
+            }
+        }
+        runningSums(startC, 1, nNewCells);
+        flat.resize(startC[nNewCells]);
+        rawList<label>& pos = startC;
+        # ifdef USE_OMP
+        # pragma omp parallel num_threads(threadBudget::requested())
+        # endif
+        {
+            # ifdef USE_OMP
+            # pragma omp for schedule(static, 4096)
+            # endif
+            for( label k = 0; k < nInternal; ++k )
+            {
+                const label fI = orderF[k];
+                flat[__atomic_fetch_add(&pos[nfOwn[fI]], 1, __ATOMIC_RELAXED)] = k;
+                flat[__atomic_fetch_add(&pos[nfNei[fI]], 1, __ATOMIC_RELAXED)] = k;
+            }
+            // (pos[c] now ends cell c's part: start c + 1 is the end of c, so the start of c
+            // is the end of c - 1)
+            # ifdef USE_OMP
+            # pragma omp for schedule(dynamic, 4096)
+            # endif
+            for( label c = 0; c < nNewCells; ++c )
+            {
+                const label s = c ? pos[c - 1] : label(0), e = pos[c];
+                std::sort(flat.begin() + s, flat.begin() + e);
+                outCells[c].setSize(e - s);
+                forAll(outCells[c], i) outCells[c][i] = flat[s + i];
+            }
+        }
     }
 
     // the cached addressing (owner/neighbour, number of internal faces)
     // belongs to the old mesh: recompute it from the new faces and cells
+    sub_.next("  write: clear and check");
     meshModifier.clearAll();
 
     // consistency of the rebuilt topology (cheap; refuse rather than crash)
     {
-        std::vector<label> uses(nInternal, 0);
-        label nEmpty = 0, nBadFace = 0;
-        for( label c = 0; c < nNewCells; ++c )
+        // (counts: the same on any number of threads)
+        rawList<label> uses;
+        fillList(uses, nInternal, label(0));
+        label nEmpty = 0, nBadFace = 0, nBadUse = 0;
+        # ifdef USE_OMP
+        # pragma omp parallel num_threads(threadBudget::requested())
+        # endif
         {
-            if( cellFaces[c].empty() ) ++nEmpty;
-            for( const label f : cellFaces[c] ) ++uses[f];
-        }
-        label nBadUse = 0;
-        for( label f = 0; f < nInternal; ++f )
-        {
-            if( uses[f] != 2 ) ++nBadUse;
-            const face& ff = outFaces[f];
-            if( ff.size() < 3 ) ++nBadFace;
-            forAll(ff, i) if( ff[i] < 0 || ff[i] >= nNewPoints ) { ++nBadFace; break; }
+            # ifdef USE_OMP
+            # pragma omp for schedule(static, 4096) reduction(+:nEmpty)
+            # endif
+            for( label c = 0; c < nNewCells; ++c )
+            {
+                if( outCells[c].empty() ) ++nEmpty;
+                forAll(outCells[c], i)
+                {
+                    const label f = outCells[c][i];
+                    if( f >= 0 && f < nInternal ) __atomic_add_fetch(&uses[f], 1, __ATOMIC_RELAXED);
+                }
+            }
+            # ifdef USE_OMP
+            # pragma omp for schedule(static, 4096) reduction(+:nBadUse, nBadFace)
+            # endif
+            for( label f = 0; f < nInternal; ++f )
+            {
+                if( uses[f] != 2 ) ++nBadUse;
+                const face& ff = outFaces[f];
+                if( ff.size() < 3 ) ++nBadFace;
+                forAll(ff, i) if( ff[i] < 0 || ff[i] >= nNewPoints ) { ++nBadFace; break; }
+            }
         }
         if( nEmpty || nBadUse || nBadFace || mesh.nInternalFaces() != nInternal )
             Info<< "Cut cells: topology check: " << nEmpty << " cells without internal faces, "
@@ -185,18 +426,29 @@ bool writeMesh
                 << nInternal << ")" << endl;
     }
 
+    sub_.next("  write: boundary");
+    // (the same rows as appended one after another, filled on several threads)
     VRWGraph bFaces;
-    labelLongList bOwner, bPatch;
+    labelLongList bOwner(nBnd), bPatch(nBnd);
+    {
+        labelList rowSize(nBnd);
+        for( label k = 0; k < nBnd; ++k ) rowSize[k] = nf[orderF[nInternal + k]].size();
+        bFaces.setSizeAndRowSize(rowSize);
+    }
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static, 4096)
+    # endif
     for( label k = 0; k < nBnd; ++k )
     {
         const label fI = orderF[nInternal + k];
-        labelLongList row;
-        for( const label v : nf[fI] ) row.append(newPoint[v]);
-        bFaces.appendList(row);
-        bOwner.append(nfOwn[fI]);
-        bPatch.append(max(nfPatch[fI], label(0)));
+        const poly& pf = nf[fI];
+        for( size_t i = 0; i < pf.size(); ++i ) bFaces(k, label(i)) = newPoint[pf[i]];
+        bOwner[k] = nfOwn[fI];
+        bPatch[k] = max(nfPatch[fI], label(0));
     }
+    sub_.next("  write: replace boundary");
     meshModifier.replaceBoundary(patchNames, bFaces, bOwner, bPatch);
+    sub_.next("  write: clear, subsets");
     meshModifier.clearAll();
     for( const auto& selection : faceSets )
     {

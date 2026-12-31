@@ -51,7 +51,9 @@ def exercise(root, build, name, *, region='body', tolerance=.035, extra='', refu
     (case / 'system/meshDict').write_text(
         f'{HEADER}\nsurfaceFile "fins.fms";\nmaxCellSize {size};\n'
         'cutCell { enabled true; thinPartLevels 0; cutThinParts true; recoverSharpEdges true; '
-        f'recoverClosedWall {region}; recoveryMaxDistance {tolerance}; }}\n{extra}\n')
+        f'recoverClosedWall {region}; recoveryMaxDistance {tolerance}; }}\n'
+        # (the gap between the fins is not closed first)
+        f'narrowGaps {{ maxLevels 0; seal no; }}\n{extra}\n')
     result = subprocess.run([RUNNER, case, build, '16', '5', '2'], capture_output=True, text=True)
     status = (case / 'STATUS').read_text().strip()
     log = (case / 'log.cartesianMesh').read_text()

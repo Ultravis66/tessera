@@ -10,6 +10,7 @@
 // ===========================================================================
 
 #include "scopeTimer.H"
+#include "backToWall.H"
 #include <stdexcept>
 #include <string>
 #include <cstdlib>
@@ -50,8 +51,46 @@ namespace Foam
 {
 
 
+// The points that untangling and smoothing took off the walls go back onto them, as far as their cells allow
+void cartesianMeshGenerator::goBackToWall()
+{
+    scopeTimer timer_("cartesianMeshGenerator::goBackToWall");
+    // (cells of moderate quality: what the way back takes is not there for the repairs that follow. For the same reason a
+    // point goes all the way or not at all: along a notch the points on half the way left cells that nothing could mend)
+    const backToWall back(mesh_, *octreePtr_, 2, 70);
+    Info<< "Back to the wall: " << back.nAsked << " points were off it, by " << back.farthest << " cells at most; "
+        << back.nBack << " are back on it" << endl;
+    leftOffWall_ = back.left;
+    traceWalls("going back to the wall");
+}
+
 void cartesianMeshGenerator::optimiseFinalMesh()
 {
+    // Points that no face uses any more can be left without a position: memory that was never written, which OpenFOAM
+    // fills with NaN. The steps below compare all points before and after, and the first such point ended the program
+    // (two spheres almost touching, snapped). They get the place of the first point.
+    {
+        pointFieldPMG& pts = polyMeshGenModifier(mesh_).pointsAccess();
+        const auto unset = [](const point& p)
+        {
+            for( direction d = 0; d < 3; ++d )
+            {
+                unsigned long long bits;
+                std::memcpy(&bits, &p[d], sizeof(bits));
+                if( ((bits >> 52) & 0x7ff) == 0x7ff ) return true;
+            }
+            return false;
+        };
+        if( pts.size() && !unset(pts[0]) )
+        {
+            const point first = pts[0];
+            # ifdef USE_OMP
+            # pragma omp parallel for schedule(static)
+            # endif
+            forAll(pts, pI) if( unset(pts[pI]) ) pts[pI] = first;
+        }
+    }
+
     scopeTimer timer_("cartesianMeshGenerator::optimiseFinalMesh");
 
 
@@ -80,11 +119,11 @@ void cartesianMeshGenerator::optimiseFinalMesh()
         const labelList bPoints(mse.boundaryPoints());
         meshOptimizer mo(mesh_);
         mo.lockPoints(bPoints);
-        // with the boundary locked the untangler cannot cure the bad faces
-        // at the wall (the cut-cell repair does that): it used to run all
-        // ten global iterations on the same ~1000 faces
-        mo.stopUntanglingWhenStagnant(2);
-        mo.optimizeMeshFV();
+        // with the boundary locked the untangler cannot cure the bad faces at the wall (the cut-cell repair does that):
+        // what it can mend is mended in the first few iterations. One round, without the turns for the surface, which
+        // is locked, and no waiting for more (it used to take most of the time of a mesh with layers)
+        mo.stopUntanglingWhenStagnant(3);
+        mo.optimizeMeshFV(5, 1, 50, 0);
         mo.optimizeLowQualityFaces();
         mesh_.clearAddressingData();
         Info<< "Cut cells: final optimisation of the volume only ("
@@ -203,6 +242,8 @@ void cartesianMeshGenerator::optimiseFinalMesh()
 
 
     //- final optimisation
+    traceWalls("optimisation of the surface");
+
     meshOptimizer optimizer(mesh_);
     if( enforceConstraints )
         optimizer.enforceConstraints();
@@ -277,12 +318,28 @@ void cartesianMeshGenerator::optimiseFinalMesh()
         }
     }
 
+    const bool onWalls = octreePtr_ && !Pstream::parRun()
+        && mesh_.boundaries().size() == octreePtr_->surface().patches().size();
     {
-        optimizer.optimizeMeshFV();
-
-
+        // (a round ends after two iterations without a gain, not after five and more: most of the time of a snapped
+        // mesh went into rounds that stood still, 184 iterations for spheres packed in a box)
+        optimizer.stopUntanglingWhenStagnant(2);
+        // First one round with the points of the walls sliding on them, then with these points free. The way back to the
+        // walls is short that way (three bodies through each other: 240 wall faces off by up to 1.6 cells without it, on a
+        // wall that lay on the surface before)
+        if( onWalls )
+        {
+            optimizer.keepOnSurface(*octreePtr_);
+            optimizer.optimizeMeshFV(5, 1);
+            traceWalls("optimisation of the volume");
+            optimizer.letGo();
+            if( optimizer.nBadFacesLeft() ) optimizer.untangleMeshFV();
+        }
+        else optimizer.optimizeMeshFV();
+        traceWalls("untangling with the points free");
         optimizer.optimizeLowQualityFaces();
-
+        traceWalls("optimisation of poor faces");
+        if( onWalls ) goBackToWall();
 
         // Second constrained pass: user requested surface-constrained
         // optimization but it was skipped due to pre-existing negVol.
@@ -299,7 +356,10 @@ void cartesianMeshGenerator::optimiseFinalMesh()
     // Post-optimizer surface re-projection: re-project drifted single-patch
     // boundary points while octree is still live. Tolerance-filtered and
     // validated -- same pattern as snapSurfaceBeforeBLRefinement.
-    if( octreePtr_ )
+    // (the way back in small steps of before: where it is asked for by its keys, or the patches are not the surface's)
+    // schema-path: layerSettings = /boundaryLayers
+    const dictionary layerSettings = meshDict_.subOrEmptyDict("boundaryLayers");
+    if( octreePtr_ && (!onWalls || layerSettings.found("postOptimizerReprojStepFraction") || layerSettings.found("postOptimizerReprojPasses")) )
     {
         scalar reprojTol = 1e-6;
         if( meshDict_.isDict("boundaryLayers") )
@@ -392,6 +452,31 @@ void cartesianMeshGenerator::optimiseFinalMesh()
              << " points near existing bad cells/faces (incl. 1-ring)" << endl;
 
         labelLongList reprojPoints;
+
+        // (the nearest points of the surface, all of them at once)
+        pointField nearestAt(bPtsR.size());
+        scalarField nearestDsq(bPtsR.size(), scalar(-1));
+        # ifdef USE_OMP
+        # pragma omp parallel for schedule(dynamic, 32) if( bPtsR.size() > 200 )
+        # endif
+        forAll(bPtsR, bpI)
+        {
+            const label meshPtI = bPtsR[bpI];
+            if( meshPtI < 0 || meshPtI >= label(mesh_.points().size()) )
+                continue;
+            if( pPatchesR.sizeOfRow(bpI) != 1 || protectedPts.found(meshPtI) )
+                continue;
+            label nt;
+            octreePtr_->findNearestSurfacePointInRegion
+            (
+                nearestAt[bpI],
+                nearestDsq[bpI],
+                nt,
+                pPatchesR(bpI, 0),
+                mesh_.points()[meshPtI]
+            );
+        }
+
         forAll(bPtsR, bpI)
         {
             const label meshPtI = bPtsR[bpI];
@@ -407,17 +492,7 @@ void cartesianMeshGenerator::optimiseFinalMesh()
             // during post-optimizer STL re-projection.
 
             const label patchI = pPatchesR(bpI, 0);
-            point testPt;
-            scalar testDsq;
-            label testNt;
-            octreePtr_->findNearestSurfacePointInRegion
-            (
-                testPt,
-                testDsq,
-                testNt,
-                patchI,
-                mesh_.points()[meshPtI]
-            );
+            const scalar testDsq = nearestDsq[bpI];
             const scalar drift = Foam::sqrt(testDsq);
             if( drift > 1e-6 )
             {
@@ -581,6 +656,30 @@ void cartesianMeshGenerator::optimiseFinalMesh()
                     pointFieldPMG& reprojPts =
                         reprojMeshModifier.pointsAccess();
 
+                    // (a point is moved once: the nearest points of the
+                    // surface, all of them at once)
+                    pointField snapPts(reprojPoints.size());
+                    scalarField snapDsqs(reprojPoints.size(), scalar(0));
+                    # ifdef USE_OMP
+                    # pragma omp parallel for schedule(dynamic, 32) \
+                        if( reprojPoints.size() > 200 )
+                    # endif
+                    forAll(reprojPoints, rpI)
+                    {
+                        const label meshPtI = bPtsR[reprojPoints[rpI]];
+                        if( meshPtI < 0 ||
+                            meshPtI >= label(mesh_.points().size()) )
+                            continue;
+                        label nt;
+                        octreePtr_->findNearestSurfacePointInRegion
+                        (
+                            snapPts[rpI],
+                            snapDsqs[rpI],
+                            nt,
+                            pPatchesR(reprojPoints[rpI], 0),
+                            mesh_.points()[meshPtI]
+                        );
+                    }
                     forAll(reprojPoints, rpI)
                     {
                         const label bpI = reprojPoints[rpI];
@@ -592,17 +691,8 @@ void cartesianMeshGenerator::optimiseFinalMesh()
                             continue;
 
                         const label patchI = pPatchesR(bpI, 0);
-                        point snapPt;
-                        scalar snapDsq;
-                        label snapNt;
-                        octreePtr_->findNearestSurfacePointInRegion
-                        (
-                            snapPt,
-                            snapDsq,
-                            snapNt,
-                            patchI,
-                            mesh_.points()[meshPtI]
-                        );
+                        const point& snapPt = snapPts[rpI];
+                        const scalar snapDsq = snapDsqs[rpI];
                         if( snapDsq < reprojTolSq )
                             continue;
                         // Skip protected fragile zones
@@ -1300,6 +1390,7 @@ void cartesianMeshGenerator::optimiseFinalMesh()
 
 
     mesh_.clearAddressingData();
+    if( onWalls ) goBackToWall();
 
     if( modSurfacePtr_ )
     {

@@ -13,7 +13,7 @@ export async function run(ctx, app, endInMonitor) {
     const panel = t.one('#solvePanel');
     await t.until(() => t.all('details[data-sec]', panel).length > 0, 'the setup form');
     const sections = t.all('details[data-sec]', panel).map((d) => d.dataset.sec);
-    t.check(sections.join(',') === 'physics,fluid,rotation,boundaries,initial,numerics,run,monitors,files', 'sections: ' + sections.join(', '));
+    t.check(sections.join(',') === 'physics,fluid,rotation,boundaries,initial,startup,numerics,xSchemes,xLinearsolvers,xRelaxation,xAlgorithm,extras,run,xFilesandcores,monitors,scenes,files', 'sections: ' + sections.join(', '));
     const patches = t.all('details.bpatch', panel).map((d) => d.dataset.patch);
     t.check(patches.length >= 3, 'boundary patches listed: ' + patches.join(', '));
     await t.until(() => groups.solve.children.length > 0, 'the patch surfaces');
@@ -48,6 +48,19 @@ export async function run(ctx, app, endInMonitor) {
     t.change(t.one('[data-path="physics.time"]'), timeBefore);
     await t.until(() => !!t.one('[data-path="run.iterations"]'), 'the steady run fields');
     t.check(!!t.one('[data-path="run.iterations"]'), 'switching back restores iterations');
+
+    // a transition model: its fields, the held stream, the pressure solve; and back
+    const model = () => t.one('[data-path="physics.turbulence"]');
+    const was = model().value;
+    for (const [name, field] of [['kOmegaSSTLM', 'gammaInt'], ['kkLOmega', 'kl']]) {
+      t.change(model(), name);
+      await t.until(() => !!t.one('[data-path="physics.holdTurbulence"]') && panel.textContent.includes(field), name);
+      t.check(model().value === name && !!t.one('[data-path="physics.holdTurbulence"]') && panel.textContent.includes(field), 'turbulence model ' + name + ': its fields and "Hold the incoming turbulence"');
+    }
+    t.change(model(), was);
+    await t.until(() => !t.one('[data-path="physics.holdTurbulence"]'), 'the model before');
+    t.check(model().value === was && !t.one('[data-path="physics.holdTurbulence"]'), 'back to ' + was + ': nothing to hold');
+    t.check(!!t.one('[data-path="numerics.pressureRelTol"]'), 'Numerics has "Pressure solve, down to"');
     // motion: prescribed (RBM) and by the flow (DFBI) each show their fields only when ticked
     const rbm = () => t.one('[data-path="physics.rotation"]'), dfbi = () => t.one('[data-path="physics.bodyMotion"]');
     // (the form has just been drawn again: under load the motion choices come a moment after the run fields)
@@ -126,6 +139,10 @@ export async function run(ctx, app, endInMonitor) {
     t.one('#ctxmenu').hidden = true;
 
     // dialogs
+    t.click('#solveCopy');
+    await t.until(() => t.modalOpen(), 'the copy dialog');
+    t.check(t.modalOpen() && !!t.one('#cpResult') && !t.one('#cpResult').checked, 'Copy this case offers to take the latest result along, not ticked');
+    t.modalButton('Cancel'); await t.sleep(200);
     t.click('#solveWrite');
     await t.until(() => t.modalOpen(), 'the write dialog');
     t.check(t.modalOpen() && t.all('#modalBody table.sreview tr').length > 5, 'Write files lists the files (' + t.all('#modalBody table.sreview tr').length + ' rows)');
@@ -134,10 +151,10 @@ export async function run(ctx, app, endInMonitor) {
     const files = t.one('details[data-sec="files"]'); files.open = true;
     await t.until(() => t.all('#solveFiles .item').length > 0, 'the file list');
     t.check(t.all('#solveFiles .item').length > 5, 'the case files are listed (' + t.all('#solveFiles .item').length + ')');
-    t.click(t.all('#solveFiles .item').find((x) => x.dataset.file === 'system/fvSchemes'));
-    await t.until(() => t.modalOpen() && t.one('#solveFileText'), 'the file dialog');
-    t.check(!!t.one('#solveFileText') && t.one('#solveFileText').value.includes('divSchemes'), 'a file opens with its text');
-    t.modalButton('Close'); await t.sleep(200);
+    t.click(t.all('#solveFiles .ffile').find((x) => x.dataset.file === 'system/fvSchemes'));
+    await t.until(() => t.one('#feText') && t.one('#feText').value.includes('divSchemes'), 'the file editor');
+    t.check(!!t.one('#feText') && t.one('#feText').value.includes('divSchemes'), 'a file opens with its text');
+    t.click('#feClose'); await t.sleep(200);
 
     // monitor
     t.click('#solveShowMonitor');
@@ -147,7 +164,8 @@ export async function run(ctx, app, endInMonitor) {
     t.check(t.all('#monRes .chart-legend span').length >= 3, 'and a legend (' + t.all('#monRes .chart-legend span').map((x) => x.textContent).join(', ') + ')');
     t.check(!!t.one('#monCont svg'), 'the continuity chart is drawn');
     t.check(!!t.one('#monFlow svg') && !t.one('#monFlow').hidden, 'the mass-flow chart is drawn');
-    t.check(t.one('#monLog').textContent.length > 50, 'the latest solver output is shown');
+    t.check(!t.one('#logdock').hidden, 'the solver output is docked at the bottom');
+    await t.until(() => /Time = /.test(t.one('#logBody').textContent), 'the solver output');
     t.note('monitor state: ' + t.one('#monState').textContent + ' | ' + t.one('#monStats').textContent);
     const hit = t.one('#monRes .chart-hit');
     if (hit) {

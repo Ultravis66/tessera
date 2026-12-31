@@ -25,6 +25,7 @@ Description
 
 \*---------------------------------------------------------------------------*/
 
+#include "safeEigen.H"
 #include "quadricFitting.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -54,7 +55,7 @@ void quadricFitting::calculateNormalVector()
     //- eigenvalues into ascending order and stores the corresponding
     //- eigenvectors as tensor rows.  Therefore the first row
     //- (xx, xy, xz) is the eigenvector for the smallest eigenvalue.
-    const tensor evMat = eigenVectors(mat);
+    const tensor evMat = safeEigenVectors(mat);
     normal_ = vector(evMat.xx(), evMat.xy(), evMat.xz());
 }
 
@@ -74,7 +75,7 @@ void quadricFitting::calculateCoordinateSystem()
     bool valid(false);
 
     label pI(0);
-    while( !valid )
+    while( !valid && pI < otherPoints_.size() )
     {
         const point vp = pl.nearestPoint(otherPoints_[pI]);
         vecX_ = vp - origin_;
@@ -92,12 +93,10 @@ void quadricFitting::calculateCoordinateSystem()
 
     if( !valid )
     {
-        FatalErrorIn
-        (
-            "void quadricFitting::calculateCoordinateSystem()"
-        ) << "Cannot find a valid coordinate system!" << endl;
-
+        // (no other point beside this one: nothing to fit, no curvature)
         normal_ = vecX_ = vecY_ = vector::zero;
+        transformedPoints_.clear();
+        return;
     }
 
     //- transform other points to this new coordinate system
@@ -156,6 +155,14 @@ void quadricFitting::calculateQuadricCoeffs()
     }
 
     coefficients_ = mat.LUsolve();
+
+    // (points on one line do not determine the surface: no curvature)
+    forAll(coefficients_, i)
+        if( !(mag(coefficients_[i]) < 1e100) )
+        {
+            coefficients_ = 0.0;
+            break;
+        }
 }
 
 void quadricFitting::calculateBestFit()
@@ -221,17 +228,7 @@ inline quadricFitting::quadricFitting
 
     if( magSqr(normal_) < VSMALL )
     {
-        FatalErrorIn
-        (
-            "template<class ListType>\n"
-            "inline quadricFitting::quadricFitting"
-            "(const point& origin, const vector normal,"
-            " const ListType& otherPoints)"
-        ) << "Cannot construct the quadric surface for point "
-            << origin_ << " because the normal does not exist!"
-            << "\nThis indicates that the input"
-            << " surface mesh is of poor quality" << exit(FatalError);
-
+        // (a point of a sheet, where the two sides cancel, or of triangles without area: no curvature. The mesher ended here)
         normal_ = vector::zero;
     }
     else
@@ -278,6 +275,15 @@ inline const vector& quadricFitting::normal() const
     return normal_;
 }
 
+inline scalar quadricFitting::curvatureAngle() const
+{
+    const scalar d = stabilise(coefficients_[0] - coefficients_[1], VSMALL);
+    // (the same curvature along both axes: the quotient was too large for a number, and the mesher ended here)
+    if( mag(coefficients_[2]) > 1e100*mag(d) )
+        return (coefficients_[2] > 0) == (d > 0) ? 0.25*constant::mathematical::pi : -0.25*constant::mathematical::pi;
+    return 0.5*Foam::atan(coefficients_[2]/d);
+}
+
 //- Return min curvature
 inline scalar quadricFitting::minCurvature() const
 {
@@ -313,12 +319,7 @@ inline scalar quadricFitting::gaussianCurvature() const
 //- Return min curvature vector
 inline vector quadricFitting::minCurvatureVector() const
 {
-    const scalar theta =
-    0.5 * Foam::atan
-    (
-        coefficients_[2] /
-        stabilise(coefficients_[0] - coefficients_[1], VSMALL)
-    );
+    const scalar theta = curvatureAngle();
 
     return Foam::cos(theta) * vecX_ + Foam::sin(theta) * vecY_;
 }
@@ -326,12 +327,7 @@ inline vector quadricFitting::minCurvatureVector() const
 //- Return max curvature vector
 inline vector quadricFitting::maxCurvatureVector() const
 {
-    const scalar theta =
-        0.5 * Foam::atan
-        (
-            coefficients_[2] /
-            stabilise(coefficients_[0] - coefficients_[1], VSMALL)
-        );
+    const scalar theta = curvatureAngle();
 
     return Foam::sin(theta) * vecX_ + Foam::cos(theta) * vecY_;
 }

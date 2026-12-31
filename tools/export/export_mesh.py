@@ -32,6 +32,9 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'summary'))
 
+# (both formats hold 32-bit numbers)
+SHORT = 'Coordinates have seven digits in this format: far from the origin, points of a very thin layer can end up in one place.'
+
 FORMATS = {
     'fluent': dict(label='ANSYS Fluent (.msh)', reads='Fluent, STAR-CCM+, CFX (via Fluent import)',
                    note='Polyhedral cells are kept as they are.'),
@@ -40,8 +43,8 @@ FORMATS = {
     'su2': dict(label='SU2 (.su2)', reads='SU2',
                 note='SU2 has no polyhedral cells: cells that are not a tetrahedron, pyramid, prism or hexahedron '
                      'are divided into pyramids and tetrahedra, so the cell count rises.'),
-    'vtk': dict(label='VTK unstructured grid', reads='ParaView, VisIt, PyVista, in-house tools', note='Polyhedral cells are kept as they are.'),
-    'ensight': dict(label='EnSight Gold', reads='EnSight, ParaView, Tecplot', note='Polyhedral cells are kept as they are.'),
+    'vtk': dict(label='VTK unstructured grid', reads='ParaView, VisIt, PyVista, in-house tools', note='Polyhedral cells are kept as they are. ' + SHORT),
+    'ensight': dict(label='EnSight Gold', reads='EnSight, ParaView, Tecplot', note='Polyhedral cells are kept as they are. ' + SHORT),
 }
 
 

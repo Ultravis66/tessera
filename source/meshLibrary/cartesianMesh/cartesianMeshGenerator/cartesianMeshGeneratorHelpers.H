@@ -39,10 +39,13 @@ Description
 
 #include "cartesianMeshGenerator.H"
 #include "threadBudget.H"
+#include "parallelLists.H"
 #include "pyramidPointFaceRef.H"
 #include "tetPointRef.H"
+#include "tetSide.H"
 #include "triSurf.H"
 #include "triSurfacePatchManipulator.H"
+#include "triSurfaceDetectFeatureEdges.H"
 #include "demandDrivenData.H"
 #include "meshOctreeCreator.H"
 #include "cartesianMeshExtractor.H"
@@ -226,30 +229,48 @@ inline void rawCellVolumeStats
     const labelList&   own    = mesh.owner();
     const cellListPMG& cells  = mesh.cells();
 
-    forAll(cells, cellI)
-    {
-        const cell& c = cells[cellI];
-        if( c.size() == 0 ) continue;
-
-        vector cEst(vector::zero);
-        forAll(c, fI)
-            cEst += fCtrs[c[fI]];
-        cEst /= c.size();
-
-        scalar cellVol(0.0);
-        forAll(c, fI)
+    struct volumes { scalar least = GREAT, negative = 0; label nNegative = 0, nSmall = 0; };
+    std::vector<volumes> all;
+    sumByGroup
+    (
+        cells.size(), 1, all, volumes(),
+        [&](const label cellI, std::vector<volumes>& sums)
         {
-            scalar pyr3Vol = fAreas[c[fI]] & (fCtrs[c[fI]] - cEst);
-            if( own[c[fI]] != cellI )
-                pyr3Vol *= -1.0;
-            cellVol += pyr3Vol;
-        }
-        cellVol /= 3.0;
+            const cell& c = cells[cellI];
+            if( c.size() == 0 ) return;
 
-        if( cellVol < minVol ) minVol = cellVol;
-        if( cellVol < 0 )      { ++nNeg; negMag -= cellVol; }
-        if( cellVol < VSMALL ) ++nBelowVS;
-    }
+            vector cEst(vector::zero);
+            forAll(c, fI)
+                cEst += fCtrs[c[fI]];
+            cEst /= c.size();
+
+            scalar cellVol(0.0);
+            forAll(c, fI)
+            {
+                scalar pyr3Vol = fAreas[c[fI]] & (fCtrs[c[fI]] - cEst);
+                if( own[c[fI]] != cellI )
+                    pyr3Vol *= -1.0;
+                cellVol += pyr3Vol;
+            }
+            cellVol /= 3.0;
+
+            volumes& v = sums[0];
+            if( cellVol < v.least ) v.least = cellVol;
+            if( cellVol < 0 )       { ++v.nNegative; v.negative -= cellVol; }
+            if( cellVol < VSMALL )  ++v.nSmall;
+        },
+        [](volumes& a, const volumes& b)
+        {
+            a.least = Foam::min(a.least, b.least);
+            a.negative += b.negative;
+            a.nNegative += b.nNegative;
+            a.nSmall += b.nSmall;
+        }
+    );
+    minVol = Foam::min(minVol, all[0].least);
+    negMag += all[0].negative;
+    nNeg += all[0].nNegative;
+    nBelowVS += all[0].nSmall;
 }
 
 
@@ -431,38 +452,12 @@ struct CFMitchOFHardQuality
     labelHashSet badPyramidFaces;
     labelHashSet errorNonOrthFaces;
 
-    // CFMitch V5.1b -- exact IDs of advanced FV warning populations.
-    // Report-only.  Used for provenance classification at Q1.
-    labelHashSet smallWeightFaceSet;
-    labelHashSet smallVolRatioFaceSet;
-    labelHashSet smallDeterminantCellSet;
-
     // CFMitch V5.1c -- OpenFOAM Foundation face-tet parity.
     labelHashSet badFaceTetFaceSet;
     // CFMitch V5.1e: independent audit populations, not legacy gates.
-    labelHashSet fanNegativeCells, fanSevereFaces, fanSkewFaces;
-    // V5.1p: exact internal non-orthogonality angle for every face
-    // entering the 70-degree warning/error population.
-    std::map<label, scalar> fanNonOrthDegrees;
-    std::map<label, scalar> fanSevereSkew;
-
-    // ========================================================
-    // CFMITCH V10E V3 TRANSACTIONAL PROVENANCE
-    //
-    // Exact Foundation skew>4 values for every selected face.
-    // fanSevereSkew is only a restricted diagnostic subset.
-    // ========================================================
+    labelHashSet fanNegativeCells, fanSkewFaces;
+    // the skewness of the faces of fanSkewFaces (only with collectFanData)
     std::map<label, scalar> fanSkewValues;
-    scalarField fanAllNonOrthDegrees;
-    // V5.1x: exact Foundation face-tet margins for failing faces.  Owner
-    // edge quality must be < -sqr(SMALL), neighbour edge quality must be
-    // > sqr(SMALL), and the shared-base margin must be > sqr(SMALL).
-    std::map<label, scalar> faceTetOwnerWorst;
-    std::map<label, scalar> faceTetNeighbourWorst;
-    std::map<label, scalar> faceTetBestShared;
-    std::map<label, label> faceTetBestSharedBase;
-    std::map<label, point> fanCentres;
-    scalarField fanVolumes;
     label fanNonFinite = 0;
 
     label pyramidErrors;
@@ -527,6 +522,110 @@ struct CFMitchQ1FaceTetProbe
 };
 
 
+//- The i in [0, n) where pred(i) holds, in rising order. Each thread takes
+//  one stretch of the range (schedule static: the stretches in the order of
+//  the threads), so the lists joined in that order are in rising order.
+template<class Pred>
+inline void qualityCollectInOrder
+(
+    const label n,
+    const int nT,
+    const Pred& pred,
+    std::vector<label>& out
+)
+{
+    out.clear();
+    std::vector<std::vector<label>> part;
+    # ifdef USE_OMP
+    # pragma omp parallel num_threads(nT)
+    # endif
+    {
+        # ifdef USE_OMP
+        # pragma omp single
+        part.resize(omp_get_num_threads());
+        const int t = omp_get_thread_num();
+        # pragma omp for schedule(static)
+        # else
+        part.resize(1);
+        const int t = 0;
+        # endif
+        for(label i = 0; i < n; ++i)
+            if( pred(i) )
+                part[t].push_back(i);
+    }
+    for(const std::vector<label>& p : part)
+        out.insert(out.end(), p.begin(), p.end());
+}
+
+//- r = op(r, value(i)) for i rising from 0, r starting at 'init', as one
+//  loop makes it. On the threads, each its stretch, the stretches then taken
+//  in order: the same value, as min and max are associative (with their own
+//  rule for equal values) as long as no value is not a number. If one is
+//  not, the loop runs as one loop (the order decides the result there).
+template<class Value, class Op>
+inline scalar qualityFoldInOrder
+(
+    const scalar init,
+    const label n,
+    const int nT,
+    const Value& value,
+    const Op& op
+)
+{
+    std::vector<scalar> partVal;
+    std::vector<char> partHas;
+    bool nan = false;
+    # ifdef USE_OMP
+    # pragma omp parallel num_threads(nT) reduction(||: nan)
+    # endif
+    {
+        # ifdef USE_OMP
+        # pragma omp single
+        {
+            partVal.assign(omp_get_num_threads(), 0);
+            partHas.assign(omp_get_num_threads(), 0);
+        }
+        const int t = omp_get_thread_num();
+        # else
+        partVal.assign(1, 0);
+        partHas.assign(1, 0);
+        const int t = 0;
+        # endif
+        scalar acc = 0;
+        bool has = false;
+        # ifdef USE_OMP
+        # pragma omp for schedule(static)
+        # endif
+        for(label i = 0; i < n; ++i)
+        {
+            const scalar v = value(i);
+            if( v != v )
+                nan = true;
+            else if( has )
+                acc = op(acc, v);
+            else
+            {
+                acc = v;
+                has = true;
+            }
+        }
+        partVal[t] = acc;
+        partHas[t] = has;
+    }
+    scalar r = init;
+    if( nan )
+    {
+        for(label i = 0; i < n; ++i)
+            r = op(r, value(i));
+        return r;
+    }
+    forAll(partVal, t)
+        if( partHas[t] )
+            r = op(r, partVal[t]);
+    return r;
+}
+
+
 inline void evaluateOpenFOAMHardQualityNow
 (
     const polyMeshGen& mesh,
@@ -541,23 +640,10 @@ inline void evaluateOpenFOAMHardQualityNow
 
     result.badPyramidFaces.clear();
     result.errorNonOrthFaces.clear();
-    result.smallWeightFaceSet.clear();
-    result.smallVolRatioFaceSet.clear();
-    result.smallDeterminantCellSet.clear();
     result.badFaceTetFaceSet.clear();
     result.fanNegativeCells.clear();
-    result.fanSevereFaces.clear();
-    result.fanNonOrthDegrees.clear();
-    result.fanSevereSkew.clear();
     result.fanSkewValues.clear();
-    result.fanAllNonOrthDegrees.clear();
-    result.faceTetOwnerWorst.clear();
-    result.faceTetNeighbourWorst.clear();
-    result.faceTetBestShared.clear();
-    result.faceTetBestSharedBase.clear();
     result.fanSkewFaces.clear();
-    result.fanCentres.clear();
-    result.fanVolumes.clear();
     result.fanNonFinite = 0;
 
     result.pyramidErrors = 0;
@@ -580,6 +666,8 @@ inline void evaluateOpenFOAMHardQualityNow
     result.minVolRatio = 1.0;
     result.minDeterminant = GREAT;
 
+    sectionTimer part_;
+    part_.next("eval: owner");
     const labelList& own = mesh.owner();
     const labelList& nei = mesh.neighbour();
 
@@ -588,12 +676,13 @@ inline void evaluateOpenFOAMHardQualityNow
 
     const label nCells = mesh.cells().size();
     const label nInternalFaces = mesh.nInternalFaces();
-    if( collectFanData )
-        result.fanAllNonOrthDegrees.setSize(nInternalFaces, -1.0);
+    // (every entry is written below, on the threads)
+    part_.next("eval: face geometry");
 
     // OpenFOAM 13 face::areaAndCentre().
-    vectorField faceCtrs(faces.size(), vector::zero);
-    vectorField faceAreas(faces.size(), vector::zero);
+    // (not set to zero first: every entry is written below, on the threads)
+    vectorField faceCtrs(faces.size());
+    vectorField faceAreas(faces.size());
     const int nEvalThreads = threadBudget::requested();
 
     // one result per face: exact in parallel
@@ -666,50 +755,113 @@ inline void evaluateOpenFOAMHardQualityNow
 
     if( collectFanData )
     {
-        result.fanVolumes.setSize(nCells);
-        forAll(faceCtrs, i)
+        // (a count: the same in any order)
+        label nNonFinite = 0;
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)             reduction(+ : nNonFinite)
+        # endif
+        for(label i = 0; i < faceCtrs.size(); ++i)
             for(label k=0; k<3; ++k)
                 if( !std::isfinite(faceCtrs[i][k])
                  || !std::isfinite(faceAreas[i][k]) )
-                    ++result.fanNonFinite;
+                    ++nNonFinite;
+        result.fanNonFinite += nNonFinite;
     }
 
+    part_.next("eval: cell faces");
     // OpenFOAM primitiveMesh::makeCellCentresAndVols().
-    vectorField cEst(nCells, vector::zero);
-    labelList nCellFaces(nCells, 0);
+    vectorField cEst(nCells);
+    labelList nCellFaces(nCells);
 
     // The faces of every cell, the ones it owns first, each group in rising
     // face order. The sums below were once made face by face (first all
     // owners, then all neighbours); cell by cell in this order they add the
     // same numbers in the same order, so the result is the same to the last
     // bit, and the cells can be done in parallel.
-    labelList cfStart(nCells + 1, 0);
-    labelList cfOwned(nCells, 0);
-    forAll(own, faceI)
+    // (counted and filled in parallel, each cell's two groups then put in rising
+    // order: the same lists as made face by face, one after the other)
+    // (the lists set to zero on the threads, not in one loop each)
+    labelList cfStart(nCells + 1);
+    labelList cfOwned(nCells);
     {
-        ++cfStart[own[faceI] + 1];
-        ++cfOwned[own[faceI]];
+        labelList cfNei(nCells);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
+        # endif
+        for(label cellI=0; cellI<nCells; ++cellI)
+        {
+            cfOwned[cellI] = 0;
+            cfNei[cellI] = 0;
+        }
+        cfStart[0] = 0;
+        const label nOwnFaces = own.size();
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
+        # endif
+        for(label faceI=0; faceI<nOwnFaces; ++faceI)
+        {
+            # ifdef USE_OMP
+            # pragma omp atomic
+            # endif
+            ++cfOwned[own[faceI]];
+            if( faceI < nInternalFaces )
+            {
+                # ifdef USE_OMP
+                # pragma omp atomic
+                # endif
+                ++cfNei[nei[faceI]];
+            }
+        }
+        for(label cellI=0; cellI<nCells; ++cellI)
+            cfStart[cellI + 1] = cfStart[cellI] + cfOwned[cellI] + cfNei[cellI];
     }
-    for(label faceI=0; faceI<nInternalFaces; ++faceI)
-        ++cfStart[nei[faceI] + 1];
-    for(label cellI=0; cellI<nCells; ++cellI)
-        cfStart[cellI + 1] += cfStart[cellI];
     labelList cfFaces(cfStart[nCells]);
     {
         labelList nextOwned(nCells), nextNei(nCells);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
+        # endif
         for(label cellI=0; cellI<nCells; ++cellI)
         {
             nextOwned[cellI] = cfStart[cellI];
             nextNei[cellI] = cfStart[cellI] + cfOwned[cellI];
         }
-        forAll(own, faceI)
-            cfFaces[nextOwned[own[faceI]]++] = faceI;
-        for(label faceI=0; faceI<nInternalFaces; ++faceI)
-            cfFaces[nextNei[nei[faceI]]++] = faceI;
+        const label nOwnFaces = own.size();
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
+        # endif
+        for(label faceI=0; faceI<nOwnFaces; ++faceI)
+        {
+            label k;
+            # ifdef USE_OMP
+            # pragma omp atomic capture
+            # endif
+            k = nextOwned[own[faceI]]++;
+            cfFaces[k] = faceI;
+            if( faceI < nInternalFaces )
+            {
+                # ifdef USE_OMP
+                # pragma omp atomic capture
+                # endif
+                k = nextNei[nei[faceI]]++;
+                cfFaces[k] = faceI;
+            }
+        }
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
+        # endif
+        for(label cellI=0; cellI<nCells; ++cellI)
+        {
+            label* b = cfFaces.begin() + cfStart[cellI];
+            std::sort(b, b + cfOwned[cellI]);
+            std::sort(b + cfOwned[cellI], cfFaces.begin() + cfStart[cellI + 1]);
+        }
     }
 
+    // (the average in the same loop: each cell's own)
+    label nZeroFaceCells = 0;
     # ifdef USE_OMP
-    # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
+    # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096) reduction(+ : nZeroFaceCells)
     # endif
     for(label cellI=0; cellI<nCells; ++cellI)
     {
@@ -718,22 +870,16 @@ inline void evaluateOpenFOAMHardQualityNow
             sum += faceCtrs[cfFaces[k]];
         cEst[cellI] = sum;
         nCellFaces[cellI] = cfStart[cellI + 1] - cfStart[cellI];
-    }
-
-    forAll(cEst, cellI)
-    {
         if( nCellFaces[cellI] > 0 )
-        {
             cEst[cellI] /= nCellFaces[cellI];
-        }
         else
-        {
-            ++result.zeroFaceCells;
-        }
+            ++nZeroFaceCells;
     }
+    result.zeroFaceCells += nZeroFaceCells;
 
-    vectorField cellCtrs(nCells, vector::zero);
-    scalarField cellVol3(nCells, 0.0);
+    part_.next("eval: cell centres");
+    vectorField cellCtrs(nCells);
+    scalarField cellVol3(nCells);
 
     # ifdef USE_OMP
     # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
@@ -765,52 +911,76 @@ inline void evaluateOpenFOAMHardQualityNow
         cellVol3[cellI] = vol3;
     }
 
-    forAll(cellCtrs, cellI)
+    // Each cell's own entries on the threads; the counts are the same in any
+    // order, the smallest volume is taken in order (qualityFoldInOrder) and
+    // the inverted cells go into their set in rising order, as before.
     {
-        if( Foam::mag(cellVol3[cellI]) > VSMALL )
+        label nFallback = 0, nNonFinite = 0;
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096) reduction(+ : nFallback, nNonFinite)
+        # endif
+        for(label cellI=0; cellI<nCells; ++cellI)
         {
-            cellCtrs[cellI] /= cellVol3[cellI];
+            if( Foam::mag(cellVol3[cellI]) > VSMALL )
+            {
+                cellCtrs[cellI] /= cellVol3[cellI];
+            }
+            else
+            {
+                cellCtrs[cellI] = cEst[cellI];
+                ++nFallback;
+            }
+
+            if( collectFanData )
+            {
+                const scalar cellVol = cellVol3[cellI]/3.0;
+                if( !std::isfinite(cellVol) ) ++nNonFinite;
+                for(label k=0; k<3; ++k)
+                    if( !std::isfinite(cellCtrs[cellI][k]) )
+                        ++nNonFinite;
+            }
         }
-        else
-        {
-            cellCtrs[cellI] = cEst[cellI];
-            ++result.centreFallbackCells;
-        }
+        result.centreFallbackCells += nFallback;
+        result.fanNonFinite += nNonFinite;
 
-        const scalar cellVol = cellVol3[cellI]/3.0;
+        result.minSignedVol = qualityFoldInOrder
+        (
+            result.minSignedVol, nCells, nEvalThreads,
+            [&](const label cellI) { return cellVol3[cellI]/3.0; },
+            [](const scalar a, const scalar b) { return Foam::min(a, b); }
+        );
 
-        result.minSignedVol =
-            Foam::min(result.minSignedVol, cellVol);
-
-        if( cellVol < 0.0 )
+        std::vector<label> negative;
+        qualityCollectInOrder
+        (
+            nCells, nEvalThreads,
+            [&](const label cellI) { return cellVol3[cellI]/3.0 < 0.0; },
+            negative
+        );
+        for(const label cellI : negative)
         {
             ++result.signedNegVolCells;
             result.fanNegativeCells.insert(cellI);
         }
-        if( collectFanData )
-        {
-            result.fanVolumes[cellI] = cellVol;
-            if( !std::isfinite(cellVol) ) ++result.fanNonFinite;
-            for(label k=0; k<3; ++k)
-                if( !std::isfinite(cellCtrs[cellI][k]) )
-                    ++result.fanNonFinite;
-        }
     }
 
+    part_.next("eval: pyramids");
     // Stock checkMesh pyramid-orientation formula.
     // (the volumes in parallel; the sets are filled in face order below)
-    std::vector<unsigned char> badPyr(faces.size(), 0);
+    // (every entry written below: not set to zero first)
+    List<unsigned char> badPyr(faces.size());
     # ifdef USE_OMP
     # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
     # endif
+    // pyramidPointFaceRef(face, apex).mag(points) is
+    // (1/3)*(face.area(points) & (apex - face.centre(points))), and the face's
+    // area and centre are those above (the same formulas, operation for
+    // operation, as face::area and face::centre): taken from there, not made
+    // again twice for every face.
     forAll(faces, faceI)
     {
         const scalar ownPyrVol =
-            -pyramidPointFaceRef
-            (
-                faces[faceI],
-                cellCtrs[own[faceI]]
-            ).mag(points);
+            -((1.0/3.0)*(faceAreas[faceI] & (cellCtrs[own[faceI]] - faceCtrs[faceI])));
 
         unsigned char bad = 0;
 
@@ -820,11 +990,7 @@ inline void evaluateOpenFOAMHardQualityNow
         if( faceI < nInternalFaces )
         {
             const scalar neiPyrVol =
-                pyramidPointFaceRef
-                (
-                    faces[faceI],
-                    cellCtrs[nei[faceI]]
-                ).mag(points);
+                (1.0/3.0)*(faceAreas[faceI] & (cellCtrs[nei[faceI]] - faceCtrs[faceI]));
 
             if( neiPyrVol < -SMALL )
                 bad |= 2;
@@ -833,11 +999,15 @@ inline void evaluateOpenFOAMHardQualityNow
         badPyr[faceI] = bad;
     }
 
-    forAll(faces, faceI)
+    std::vector<label> badPyrFaces;
+    qualityCollectInOrder
+    (
+        faces.size(), nEvalThreads,
+        [&](const label faceI) { return badPyr[faceI] != 0; },
+        badPyrFaces
+    );
+    for(const label faceI : badPyrFaces)
     {
-        if( !badPyr[faceI] )
-            continue;
-
         if( badPyr[faceI] & 1 )
         {
             result.badPyramidFaces.insert(faceI);
@@ -851,6 +1021,7 @@ inline void evaluateOpenFOAMHardQualityNow
         }
     }
 
+    part_.next("eval: orthogonality");
     // Stock primitiveMesh internal-face orthogonality.
     const scalar rootVSmall = Foam::sqrt(VSMALL);
     const scalar nonOrthThreshold =
@@ -858,7 +1029,7 @@ inline void evaluateOpenFOAMHardQualityNow
 
     scalar minOrtho = GREAT;
 
-    std::vector<scalar> orthoOf(nInternalFaces, 0.0);
+    List<scalar> orthoOf(nInternalFaces);
     # ifdef USE_OMP
     # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
     # endif
@@ -875,41 +1046,39 @@ inline void evaluateOpenFOAMHardQualityNow
           / (mag(d)*mag(sA) + rootVSmall);
     }
 
-    for(label faceI=0; faceI<nInternalFaces; ++faceI)
+    // (the count and the smallest value on the threads, the faces above 70
+    // degrees one after the other in rising order, as before)
+    if( collectFanData )
+    {
+        label nNonFinite = 0;
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096) reduction(+ : nNonFinite)
+        # endif
+        for(label faceI=0; faceI<nInternalFaces; ++faceI)
+            if( !std::isfinite(orthoOf[faceI]) )
+                ++nNonFinite;
+        result.fanNonFinite += nNonFinite;
+    }
+    minOrtho = qualityFoldInOrder
+    (
+        minOrtho, nInternalFaces, nEvalThreads,
+        [&](const label faceI) { return orthoOf[faceI]; },
+        [](const scalar a, const scalar b) { return Foam::min(a, b); }
+    );
+    std::vector<label> nonOrthFaces;
+    qualityCollectInOrder
+    (
+        nInternalFaces, nEvalThreads,
+        [&](const label faceI) { return orthoOf[faceI] < nonOrthThreshold; },
+        nonOrthFaces
+    );
+    for(const label faceI : nonOrthFaces)
     {
         const scalar ortho = orthoOf[faceI];
-
-        if( collectFanData && !std::isfinite(ortho) )
-            ++result.fanNonFinite;
-        minOrtho = Foam::min(minOrtho, ortho);
-
-        if( collectFanData )
         {
-            const scalar clampedOrtho =
-                Foam::min
-                (
-                    scalar(1.0),
-                    Foam::max(scalar(-1.0), ortho)
-                );
-            result.fanAllNonOrthDegrees[faceI] =
-                Foam::acos(clampedOrtho)*180.0/M_PI;
-        }
-
-        if( ortho < nonOrthThreshold )
-        {
-            const scalar clampedOrtho =
-                Foam::min
-                (
-                    scalar(1.0),
-                    Foam::max(scalar(-1.0), ortho)
-                );
-            result.fanNonOrthDegrees[faceI] =
-                Foam::acos(clampedOrtho)*180.0/M_PI;
-
             if( ortho > SMALL )
             {
                 ++result.severeNonOrthFaces;
-                result.fanSevereFaces.insert(faceI);
             }
             else
             {
@@ -936,9 +1105,10 @@ inline void evaluateOpenFOAMHardQualityNow
     // final parity audit.  V4.9 introduced candidate telemetry; V5.0
     // also uses the result as a no-regression acceptance guard.
 
+    part_.next("eval: skewness");
     // skewness per face in parallel (exact); the bookkeeping below stays
     // serial in face order
-    std::vector<scalar> skewOf(faces.size(), 0.0);
+    List<scalar> skewOf(faces.size());
     # ifdef USE_OMP
     # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
     # endif
@@ -1055,22 +1225,43 @@ inline void evaluateOpenFOAMHardQualityNow
         skewOf[faceI] = skew;
     }
 
-    forAll(faces, faceI)
+    // (the rim of a part of a mesh: faces inside the whole one, away from what is mended)
+    forAll(mesh.boundaries(), patchI)
+        if( mesh.boundaries()[patchI].patchType() == "rimOfPart" )
+        {
+            const label first = mesh.boundaries()[patchI].patchStart(), end = first + mesh.boundaries()[patchI].patchSize();
+            for( label faceI = first; faceI < end; ++faceI ) skewOf[faceI] = 0;
+        }
+
+    // (as for the orthogonality)
+    result.maxSkew = qualityFoldInOrder
+    (
+        result.maxSkew, faces.size(), nEvalThreads,
+        [&](const label faceI) { return skewOf[faceI]; },
+        [](const scalar a, const scalar b) { return Foam::max(a, b); }
+    );
+    if( collectFanData )
+    {
+        label nNonFinite = 0;
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096) reduction(+ : nNonFinite)
+        # endif
+        forAll(skewOf, faceI)
+            if( !std::isfinite(skewOf[faceI]) )
+                ++nNonFinite;
+        result.fanNonFinite += nNonFinite;
+
+    }
+    std::vector<label> skewedFaces;
+    qualityCollectInOrder
+    (
+        faces.size(), nEvalThreads,
+        [&](const label faceI) { return skewOf[faceI] > skewThreshold; },
+        skewedFaces
+    );
+    for(const label faceI : skewedFaces)
     {
         const scalar skew = skewOf[faceI];
-
-        result.maxSkew =
-            Foam::max(result.maxSkew, skew);
-
-        if( collectFanData && !std::isfinite(skew) )
-            ++result.fanNonFinite;
-        if
-        (
-            collectFanData
-         && result.fanSevereFaces.found(faceI)
-        )
-            result.fanSevereSkew[faceI] = skew;
-        if( skew > skewThreshold )
         {
             ++result.highSkewFaces;
             result.fanSkewFaces.insert(faceI);
@@ -1092,12 +1283,13 @@ inline void evaluateOpenFOAMHardQualityNow
     // For the current serial 3-D mesher path, internal faces are the
     // relevant face set.  Uncoupled boundary faces have stock weight
     // and volume-ratio value 1 and therefore cannot trigger these tests.
+    part_.next("eval: weights");
     const scalar faceWeightThreshold = 0.05;
     const scalar volRatioThreshold = 0.01;
     const scalar determinantThreshold = 1.0e-3;
 
-    std::vector<scalar> weightOf(nInternalFaces, 0.0);
-    std::vector<scalar> volRatioOf(nInternalFaces, 0.0);
+    List<scalar> weightOf(nInternalFaces);
+    List<scalar> volRatioOf(nInternalFaces);
     # ifdef USE_OMP
     # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
     # endif
@@ -1134,29 +1326,36 @@ inline void evaluateOpenFOAMHardQualityNow
            /(Foam::max(ownVol, neiVol) + vSmall);
     }
 
-    for(label faceI=0; faceI<nInternalFaces; ++faceI)
+    // (the smallest values on the threads, taken in order; the faces under
+    // the thresholds into their sets in rising order, as before)
     {
-        const scalar faceWeight = weightOf[faceI];
-
-        result.minFaceWeight =
-            Foam::min(result.minFaceWeight, faceWeight);
-
-        if( faceWeight < faceWeightThreshold )
-        {
-            ++result.smallWeightFaces;
-            result.smallWeightFaceSet.insert(faceI);
-        }
-
-        const scalar volRatio = volRatioOf[faceI];
-
-        result.minVolRatio =
-            Foam::min(result.minVolRatio, volRatio);
-
-        if( volRatio < volRatioThreshold )
-        {
-            ++result.smallVolRatioFaces;
-            result.smallVolRatioFaceSet.insert(faceI);
-        }
+        result.minFaceWeight = qualityFoldInOrder
+        (
+            result.minFaceWeight, nInternalFaces, nEvalThreads,
+            [&](const label faceI) { return weightOf[faceI]; },
+            [](const scalar a, const scalar b) { return Foam::min(a, b); }
+        );
+        result.minVolRatio = qualityFoldInOrder
+        (
+            result.minVolRatio, nInternalFaces, nEvalThreads,
+            [&](const label faceI) { return volRatioOf[faceI]; },
+            [](const scalar a, const scalar b) { return Foam::min(a, b); }
+        );
+        std::vector<label> small;
+        qualityCollectInOrder
+        (
+            nInternalFaces, nEvalThreads,
+            [&](const label faceI) { return weightOf[faceI] < faceWeightThreshold; },
+            small
+        );
+        result.smallWeightFaces += label(small.size());
+        qualityCollectInOrder
+        (
+            nInternalFaces, nEvalThreads,
+            [&](const label faceI) { return volRatioOf[faceI] < volRatioThreshold; },
+            small
+        );
+        result.smallVolRatioFaces += label(small.size());
     }
 
     // OpenFOAM cell determinant for the current 3-D mesh path.
@@ -1169,69 +1368,73 @@ inline void evaluateOpenFOAMHardQualityNow
     //
     // Accumulate the symmetric area tensor component-wise to avoid
     // introducing a second mesh-geometry representation.
-    scalarField detAreaMagSum(nCells, 0.0);
-    labelList detFaceCount(nCells, 0);
+    part_.next("eval: determinant");
+    // Each cell's sums over its internal faces in rising face order, as the
+    // loop over the faces made them one face after another: its owned and
+    // its neighbour faces (each group rising in cfFaces) merged, cell by
+    // cell on the threads.
+    // (and the determinant from them in the same loop, each cell its own:
+    // the same operations in the same order as the loop over the cells that
+    // made it from lists of the sums)
+    List<scalar> detOf(nCells);
 
-    scalarField detXX(nCells, 0.0);
-    scalarField detXY(nCells, 0.0);
-    scalarField detXZ(nCells, 0.0);
-    scalarField detYY(nCells, 0.0);
-    scalarField detYZ(nCells, 0.0);
-    scalarField detZZ(nCells, 0.0);
-
-    for(label faceI=0; faceI<nInternalFaces; ++faceI)
-    {
-        const vector& a = faceAreas[faceI];
-        const scalar aMag = Foam::mag(a);
-
-        const scalar ax = a.x();
-        const scalar ay = a.y();
-        const scalar az = a.z();
-
-        const label ownCell = own[faceI];
-        const label neiCell = nei[faceI];
-
-        detAreaMagSum[ownCell] += aMag;
-        ++detFaceCount[ownCell];
-
-        detXX[ownCell] += ax*ax;
-        detXY[ownCell] += ax*ay;
-        detXZ[ownCell] += ax*az;
-        detYY[ownCell] += ay*ay;
-        detYZ[ownCell] += ay*az;
-        detZZ[ownCell] += az*az;
-
-        detAreaMagSum[neiCell] += aMag;
-        ++detFaceCount[neiCell];
-
-        detXX[neiCell] += ax*ax;
-        detXY[neiCell] += ax*ay;
-        detXZ[neiCell] += ax*az;
-        detYY[neiCell] += ay*ay;
-        detYZ[neiCell] += ay*az;
-        detZZ[neiCell] += az*az;
-    }
-
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096)
+    # endif
     for(label cellI=0; cellI<nCells; ++cellI)
     {
+        scalar sMag = 0.0, sxx = 0.0, sxy = 0.0, sxz = 0.0, syy = 0.0, syz = 0.0, szz = 0.0;
+        label count = 0;
+        label i = cfStart[cellI];
+        const label iEnd = cfStart[cellI] + cfOwned[cellI];
+        label j = iEnd;
+        const label jEnd = cfStart[cellI + 1];
+        while( true )
+        {
+            // the next internal face of the cell, in rising order
+            const label fi = (i < iEnd && cfFaces[i] < nInternalFaces) ? cfFaces[i] : -1;
+            const label fj = (j < jEnd) ? cfFaces[j] : -1;
+            label faceI;
+            if( fi >= 0 && (fj < 0 || fi < fj) ) { faceI = fi; ++i; }
+            else if( fj >= 0 ) { faceI = fj; ++j; }
+            else break;
+
+            const vector& a = faceAreas[faceI];
+            const scalar aMag = Foam::mag(a);
+
+            const scalar ax = a.x();
+            const scalar ay = a.y();
+            const scalar az = a.z();
+
+            sMag += aMag;
+            ++count;
+
+            sxx += ax*ax;
+            sxy += ax*ay;
+            sxz += ax*az;
+            syy += ay*ay;
+            syz += ay*az;
+            szz += az*az;
+        }
+
         scalar determinant = 0.0;
 
-        if( detFaceCount[cellI] > 0 )
+        if( count > 0 )
         {
             const scalar avgArea =
-                detAreaMagSum[cellI]/scalar(detFaceCount[cellI]);
+                sMag/scalar(count);
 
             if( avgArea > vSmall )
             {
                 const scalar invAvgArea2 =
                     1.0/(avgArea*avgArea);
 
-                const scalar xx = detXX[cellI]*invAvgArea2;
-                const scalar xy = detXY[cellI]*invAvgArea2;
-                const scalar xz = detXZ[cellI]*invAvgArea2;
-                const scalar yy = detYY[cellI]*invAvgArea2;
-                const scalar yz = detYZ[cellI]*invAvgArea2;
-                const scalar zz = detZZ[cellI]*invAvgArea2;
+                const scalar xx = sxx*invAvgArea2;
+                const scalar xy = sxy*invAvgArea2;
+                const scalar xz = sxz*invAvgArea2;
+                const scalar yy = syy*invAvgArea2;
+                const scalar yz = syz*invAvgArea2;
+                const scalar zz = szz*invAvgArea2;
 
                 const scalar det =
                     xx*(yy*zz - yz*yz)
@@ -1241,17 +1444,37 @@ inline void evaluateOpenFOAMHardQualityNow
                 determinant = Foam::mag(det);
             }
         }
+        detOf[cellI] = determinant;
+    }
 
-        if( collectFanData && !std::isfinite(determinant) )
-            ++result.fanNonFinite;
-        result.minDeterminant =
-            Foam::min(result.minDeterminant, determinant);
-
-        if( determinant < determinantThreshold )
+    // (the count and the smallest value on the threads, the small cells into
+    // their set in rising order, as before)
+    {
+        if( collectFanData )
         {
-            ++result.smallDeterminantCells;
-            result.smallDeterminantCellSet.insert(cellI);
+            label nNonFinite = 0;
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(nEvalThreads) schedule(static, 4096) reduction(+ : nNonFinite)
+            # endif
+            for(label cellI=0; cellI<nCells; ++cellI)
+                if( !std::isfinite(detOf[cellI]) )
+                    ++nNonFinite;
+            result.fanNonFinite += nNonFinite;
         }
+        result.minDeterminant = qualityFoldInOrder
+        (
+            result.minDeterminant, nCells, nEvalThreads,
+            [&](const label cellI) { return detOf[cellI]; },
+            [](const scalar a, const scalar b) { return Foam::min(a, b); }
+        );
+        std::vector<label> small;
+        qualityCollectInOrder
+        (
+            nCells, nEvalThreads,
+            [&](const label cellI) { return detOf[cellI] < determinantThreshold; },
+            small
+        );
+        result.smallDeterminantCells += label(small.size());
     }
 
     // -------------------------------------------------------------
@@ -1260,6 +1483,7 @@ inline void evaluateOpenFOAMHardQualityNow
     // Deliberately optional because this test is substantially more
     // expensive than the normal hard-quality evaluator.
     // -------------------------------------------------------------
+    part_.next("eval: face tets");
     if( evaluateFaceTets )
     {
         result.faceTetEvaluated = true;
@@ -1268,74 +1492,12 @@ inline void evaluateOpenFOAMHardQualityNow
         const scalar tetTol = sqr(small);
         FixedList<label, 5> tetEventKinds(label(0));
 
-        auto minFaceTetQuality =
-        [&]
-        (
-            const point& cellCentre,
-            const label faceI,
-            const bool isOwner,
-            const label faceBasePtI
-        ) -> scalar
-        {
-            const face& f = faces[faceI];
-            const point& tetBasePt =
-                points[f[faceBasePtI]];
-
-            scalar thisBaseMinTetQuality = GREAT;
-
-            for
-            (
-                label tetPtI = 1;
-                tetPtI < f.size() - 1;
-                ++tetPtI
-            )
-            {
-                const label facePtI =
-                    (tetPtI + faceBasePtI) % f.size();
-
-                const label otherFacePtI =
-                    f.fcIndex(facePtI);
-
-                label ptAI = -1;
-                label ptBI = -1;
-
-                if( isOwner )
-                {
-                    ptAI = f[facePtI];
-                    ptBI = f[otherFacePtI];
-                }
-                else
-                {
-                    ptAI = f[otherFacePtI];
-                    ptBI = f[facePtI];
-                }
-
-                const point& pA = points[ptAI];
-                const point& pB = points[ptBI];
-
-                const scalar tetQuality =
-                    tetPointRef
-                    (
-                        cellCentre,
-                        tetBasePt,
-                        pA,
-                        pB
-                    ).quality();
-
-                if( collectFanData && !std::isfinite(tetQuality) )
-                    ++result.fanNonFinite;
-                if( tetQuality < thisBaseMinTetQuality )
-                    thisBaseMinTetQuality = tetQuality;
-            }
-
-            return thisBaseMinTetQuality;
-        };
-
 
         // Pre-pass in parallel: a face that passes every test below with
         // only finite qualities has no effect on the result (no set entry,
         // no event, no non-finite count), so the serial loop skips it.
-        auto minTetQualityPure =
+        // (whether every tetrahedron of the fan from that base point is good on that side)
+        auto fanIsGood =
         [&]
         (
             const point& cellCentre,
@@ -1343,32 +1505,29 @@ inline void evaluateOpenFOAMHardQualityNow
             const bool isOwner,
             const label faceBasePtI,
             bool& finite
-        ) -> scalar
+        ) -> bool
         {
             const face& f = faces[faceI];
             const point& tetBasePt = points[f[faceBasePtI]];
-            scalar q = GREAT;
             for(label tetPtI = 1; tetPtI < f.size() - 1; ++tetPtI)
             {
                 const label facePtI = (tetPtI + faceBasePtI) % f.size();
                 const label otherFacePtI = f.fcIndex(facePtI);
                 const label ptAI = isOwner ? f[facePtI] : f[otherFacePtI];
                 const label ptBI = isOwner ? f[otherFacePtI] : f[facePtI];
-                const scalar tq = tetPointRef
-                (
-                    cellCentre, tetBasePt, points[ptAI], points[ptBI]
-                ).quality();
-                if( !std::isfinite(tq) ) finite = false;
-                if( tq < q ) q = tq;
+                if( tetSide(cellCentre, tetBasePt, points[ptAI], points[ptBI], &finite) <= 0 ) return false;
             }
-            return q;
+            return true;
         };
-        std::vector<char> faceTetClean(faces.size(), 0);
+        // (each entry set first thing on the threads, not the whole list in
+        // one loop beforehand)
+        List<char> faceTetClean(faces.size());
         # ifdef USE_OMP
         # pragma omp parallel for num_threads(nEvalThreads) schedule(dynamic, 1024)
         # endif
         forAll(faces, faceI)
         {
+            faceTetClean[faceI] = 0;
             const face& f = faces[faceI];
             if( f.size() < 3 )
                 continue;
@@ -1376,12 +1535,11 @@ inline void evaluateOpenFOAMHardQualityNow
             const label ownCell = own[faceI];
             forAll(f, fPtI)
             {
-                const scalar q = tetPointRef
-                (
-                    points[f[fPtI]], points[f.nextLabel(fPtI)],
-                    faceCtrs[faceI], cellCtrs[ownCell]
-                ).quality();
-                if( !std::isfinite(q) || q > -tetTol ) { finite = false; break; }
+                if( tetSide(points[f[fPtI]], points[f.nextLabel(fPtI)], faceCtrs[faceI], cellCtrs[ownCell]) >= 0 )
+                {
+                    finite = false;
+                    break;
+                }
             }
             if( !finite )
                 continue;
@@ -1390,30 +1548,25 @@ inline void evaluateOpenFOAMHardQualityNow
             {
                 const label neiCell = nei[faceI];
                 forAll(f, fPtI)
-                {
-                    const scalar q = tetPointRef
-                    (
-                        points[f[fPtI]], points[f.nextLabel(fPtI)],
-                        faceCtrs[faceI], cellCtrs[neiCell]
-                    ).quality();
-                    if( !std::isfinite(q) || q < tetTol ) { finite = false; break; }
-                }
+                    if( tetSide(points[f[fPtI]], points[f.nextLabel(fPtI)], faceCtrs[faceI], cellCtrs[neiCell]) <= 0 )
+                    {
+                        finite = false;
+                        break;
+                    }
                 if( !finite )
                     continue;
                 forAll(f, b)
-                {
-                    const scalar q = Foam::min
-                    (
-                        minTetQualityPure(cellCtrs[ownCell], faceI, true, b, finite),
-                        minTetQualityPure(cellCtrs[neiCell], faceI, false, b, finite)
-                    );
-                    if( q > tetTol ) { found = true; break; }
-                }
+                    if( fanIsGood(cellCtrs[ownCell], faceI, true, b, finite)
+                     && fanIsGood(cellCtrs[neiCell], faceI, false, b, finite) )
+                    {
+                        found = true;
+                        break;
+                    }
             }
             else
             {
                 forAll(f, b)
-                    if( minTetQualityPure(cellCtrs[ownCell], faceI, true, b, finite) > tetTol )
+                    if( fanIsGood(cellCtrs[ownCell], faceI, true, b, finite) )
                     {
                         found = true;
                         break;
@@ -1422,254 +1575,146 @@ inline void evaluateOpenFOAMHardQualityNow
             faceTetClean[faceI] = (found && finite) ? 1 : 0;
         }
 
-        forAll(faces, faceI)
+        part_.next("eval: face tets serial");
+        // The faces that are not clean, each measured by itself (in parallel) into its own
+        // record; then the records put into the result one after the other in rising face
+        // order, as the serial loop over the faces did (the same sets, counts and order)
+        // (The worst qualities of each failing face went into five maps besides, which nothing
+        // read: 0.6 s on one thread each time a mesh of 15 million cells was measured.)
+        struct faceTetRecord
         {
-            if( faceTetClean[faceI] )
-                continue;
+            unsigned char kinds = 0;        // bit k: an event of kind k (tetEventKinds)
+            label nonFinite = 0;
+        };
+        std::vector<label> unclean;
+        qualityCollectInOrder
+        (
+            faces.size(), nEvalThreads,
+            [&](const label faceI) { return !faceTetClean[faceI]; },
+            unclean
+        );
+        const label nUnclean = unclean.size();
+        std::vector<faceTetRecord> records(nUnclean);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nEvalThreads) schedule(dynamic, 64)
+        # endif
+        for(label u = 0; u < nUnclean; ++u)
+        {
+            const label faceI = unclean[u];
+            faceTetRecord& rec = records[u];
             const face& f = faces[faceI];
-
-            // The normal mesh topology gate guarantees valid faces.
-            // Keep a fail-closed guard here so diagnostics never index
-            // an invalid face if this assumption changes.
+            // minFaceTetQuality, with its count of non-finite qualities kept in the record
+            auto minFaceTetQ = [&](const point& cellCentre, const bool isOwner, const label faceBasePtI) -> scalar
+            {
+                const point& tetBasePt = points[f[faceBasePtI]];
+                scalar thisBaseMinTetQuality = GREAT;
+                for(label tetPtI = 1; tetPtI < f.size() - 1; ++tetPtI)
+                {
+                    const label facePtI = (tetPtI + faceBasePtI) % f.size();
+                    const label otherFacePtI = f.fcIndex(facePtI);
+                    const label ptAI = isOwner ? f[facePtI] : f[otherFacePtI];
+                    const label ptBI = isOwner ? f[otherFacePtI] : f[facePtI];
+                    const scalar tetQuality =
+                        tetPointRef(cellCentre, tetBasePt, points[ptAI], points[ptBI]).quality();
+                    if( collectFanData && !std::isfinite(tetQuality) )
+                        ++rec.nonFinite;
+                    if( tetQuality < thisBaseMinTetQuality )
+                        thisBaseMinTetQuality = tetQuality;
+                }
+                return thisBaseMinTetQuality;
+            };
             if( f.size() < 3 )
             {
-                result.badFaceTetFaceSet.insert(faceI);
-                ++result.faceTetErrorEvents;
-                ++tetEventKinds[0];
+                rec.kinds |= 1;
                 continue;
             }
-
             const label ownCell = own[faceI];
-            bool fanEdgesOK = true;
-            scalar ownerWorst = -GREAT;
-            scalar neighbourWorst = GREAT;
-            scalar bestShared = -GREAT;
-            label bestSharedBase = -1;
-
-            // -----------------------------------------------------
-            // Owner-side edge tets.
-            //
-            // Exact Foundation condition:
-            //
-            //     if (tetQual > -tol) error
-            //
-            // Owner orientation intentionally has NEGATIVE quality.
-            // -----------------------------------------------------
+            // owner-side edge tets (Foundation: tetQual > -tol is an error)
             forAll(f, fPtI)
             {
                 const scalar tetQual =
                     tetPointRef
                     (
-                        points[f[fPtI]],
-                        points[f.nextLabel(fPtI)],
-                        faceCtrs[faceI],
-                        cellCtrs[ownCell]
+                        points[f[fPtI]], points[f.nextLabel(fPtI)],
+                        faceCtrs[faceI], cellCtrs[ownCell]
                     ).quality();
-
                 if( collectFanData && !std::isfinite(tetQual) )
-                    ++result.fanNonFinite;
-                ownerWorst = Foam::max(ownerWorst, tetQual);
+                    ++rec.nonFinite;
                 if( tetQual > -tetTol )
                 {
-                    result.badFaceTetFaceSet.insert(faceI);
-                    ++result.faceTetErrorEvents;
-                    ++tetEventKinds[1];
-                    fanEdgesOK = false;
+                    rec.kinds |= 2;
                     break;
                 }
             }
-
-
             if( faceI < nInternalFaces )
             {
                 const label neiCell = nei[faceI];
-
-                // -------------------------------------------------
-                // Neighbour-side edge tets.
-                //
-                // Exact Foundation condition:
-                //
-                //     if (tetQual < tol) error
-                // -------------------------------------------------
+                // neighbour-side edge tets (tetQual < tol is an error)
                 forAll(f, fPtI)
                 {
                     const scalar tetQual =
                         tetPointRef
                         (
-                            points[f[fPtI]],
-                            points[f.nextLabel(fPtI)],
-                            faceCtrs[faceI],
-                            cellCtrs[neiCell]
+                            points[f[fPtI]], points[f.nextLabel(fPtI)],
+                            faceCtrs[faceI], cellCtrs[neiCell]
                         ).quality();
-
                     if( collectFanData && !std::isfinite(tetQual) )
-                        ++result.fanNonFinite;
-                    neighbourWorst = Foam::min(neighbourWorst, tetQual);
+                        ++rec.nonFinite;
                     if( tetQual < tetTol )
                     {
-                        result.badFaceTetFaceSet.insert(faceI);
-                        ++result.faceTetErrorEvents;
-                        ++tetEventKinds[2];
-                        fanEdgesOK = false;
+                        rec.kinds |= 4;
                         break;
                     }
                 }
-
-
-                // -------------------------------------------------
-                // findSharedBasePoint() parity.
-                //
-                // A face is decomposable only if ONE common fan
-                // base point gives quality > tol on BOTH cells.
-                // -------------------------------------------------
+                // findSharedBasePoint() parity
                 bool sharedBaseFound = false;
-
                 forAll(f, faceBasePtI)
                 {
-                    scalar minQ =
-                        minFaceTetQuality
-                        (
-                            cellCtrs[ownCell],
-                            faceI,
-                            true,
-                            faceBasePtI
-                        );
-
-                    minQ =
-                        Foam::min
-                        (
-                            minQ,
-                            minFaceTetQuality
-                            (
-                                cellCtrs[neiCell],
-                                faceI,
-                                false,
-                                faceBasePtI
-                            )
-                        );
-
-                    if( minQ > bestShared )
-                    {
-                        bestShared = minQ;
-                        bestSharedBase = faceBasePtI;
-                    }
-
+                    scalar minQ = minFaceTetQ(cellCtrs[ownCell], true, faceBasePtI);
+                    minQ = Foam::min(minQ, minFaceTetQ(cellCtrs[neiCell], false, faceBasePtI));
                     if( minQ > tetTol )
                     {
                         sharedBaseFound = true;
                         break;
                     }
                 }
-
                 if( !sharedBaseFound )
-                {
-                    result.badFaceTetFaceSet.insert(faceI);
-                    ++result.faceTetErrorEvents;
-                    ++tetEventKinds[3];
-                    if( collectFanData && fanEdgesOK && f.size() == 4 )
-                        result.fanCentres[faceI] = faceCtrs[faceI];
-                }
-
-                if
-                (
-                    collectFanData
-                 && result.badFaceTetFaceSet.found(faceI)
-                )
-                {
-                    // The stock checks stop at their first failure.  Repeat
-                    // the tiny per-face loops without early exits so V5.1x
-                    // records true extrema instead of loop-order artefacts.
-                    ownerWorst = -GREAT;
-                    neighbourWorst = GREAT;
-                    bestShared = -GREAT;
-                    bestSharedBase = -1;
-                    forAll(f, fPtI)
-                    {
-                        ownerWorst = Foam::max
-                        (
-                            ownerWorst,
-                            tetPointRef
-                            (
-                                points[f[fPtI]],
-                                points[f.nextLabel(fPtI)],
-                                faceCtrs[faceI],
-                                cellCtrs[ownCell]
-                            ).quality()
-                        );
-                        neighbourWorst = Foam::min
-                        (
-                            neighbourWorst,
-                            tetPointRef
-                            (
-                                points[f[fPtI]],
-                                points[f.nextLabel(fPtI)],
-                                faceCtrs[faceI],
-                                cellCtrs[neiCell]
-                            ).quality()
-                        );
-                    }
+                    rec.kinds |= 8;
+                // (each base point of a failing face, for the count of qualities that are not finite)
+                if( collectFanData && rec.kinds )
                     forAll(f, faceBasePtI)
                     {
-                        const scalar minQ = Foam::min
-                        (
-                            minFaceTetQuality
-                            (
-                                cellCtrs[ownCell], faceI, true,
-                                faceBasePtI
-                            ),
-                            minFaceTetQuality
-                            (
-                                cellCtrs[neiCell], faceI, false,
-                                faceBasePtI
-                            )
-                        );
-                        if( minQ > bestShared )
-                        {
-                            bestShared = minQ;
-                            bestSharedBase = faceBasePtI;
-                        }
+                        minFaceTetQ(cellCtrs[ownCell], true, faceBasePtI);
+                        minFaceTetQ(cellCtrs[neiCell], false, faceBasePtI);
                     }
-                    result.faceTetOwnerWorst[faceI] = ownerWorst;
-                    result.faceTetNeighbourWorst[faceI] =
-                        neighbourWorst;
-                    result.faceTetBestShared[faceI] = bestShared;
-                    result.faceTetBestSharedBase[faceI] =
-                        bestSharedBase;
-                }
             }
             else
             {
-                // -------------------------------------------------
-                // Current propeller boundary patches are uncoupled.
-                // Reproduce findBasePoint() on the owner side.
-                // -------------------------------------------------
+                // findBasePoint() on the owner side
                 bool baseFound = false;
-
                 forAll(f, faceBasePtI)
-                {
-                    const scalar quality =
-                        minFaceTetQuality
-                        (
-                            cellCtrs[ownCell],
-                            faceI,
-                            true,
-                            faceBasePtI
-                        );
-
-                    if( quality > tetTol )
+                    if( minFaceTetQ(cellCtrs[ownCell], true, faceBasePtI) > tetTol )
                     {
                         baseFound = true;
                         break;
                     }
-                }
-
                 if( !baseFound )
+                    rec.kinds |= 16;
+            }
+        }
+        part_.next("eval: face tets records");
+        for(label u = 0; u < nUnclean; ++u)
+        {
+            const label faceI = unclean[u];
+            const faceTetRecord& rec = records[u];
+            result.fanNonFinite += rec.nonFinite;
+            for(label k = 0; k < 5; ++k)
+                if( rec.kinds & (1 << k) )
                 {
                     result.badFaceTetFaceSet.insert(faceI);
                     ++result.faceTetErrorEvents;
-                    ++tetEventKinds[4];
+                    ++tetEventKinds[k];
                 }
-            }
         }
 
         // CFMitch V5.1d -- bounded Q1 geometry export. Read-only.
@@ -1786,15 +1831,11 @@ inline void copyQualityAsMeasured(const CFMitchOFHardQuality& from, CFMitchOFHar
     // every labelHashSet of the result must be listed here (twice, same order)
     const labelHashSet* src[] =
     {
-        &from.badPyramidFaces, &from.errorNonOrthFaces, &from.smallWeightFaceSet,
-        &from.smallVolRatioFaceSet, &from.smallDeterminantCellSet, &from.badFaceTetFaceSet,
-        &from.fanNegativeCells, &from.fanSevereFaces, &from.fanSkewFaces
+        &from.badPyramidFaces, &from.errorNonOrthFaces, &from.badFaceTetFaceSet, &from.fanNegativeCells, &from.fanSkewFaces
     };
     labelHashSet* dst[] =
     {
-        &to.badPyramidFaces, &to.errorNonOrthFaces, &to.smallWeightFaceSet,
-        &to.smallVolRatioFaceSet, &to.smallDeterminantCellSet, &to.badFaceTetFaceSet,
-        &to.fanNegativeCells, &to.fanSevereFaces, &to.fanSkewFaces
+        &to.badPyramidFaces, &to.errorNonOrthFaces, &to.badFaceTetFaceSet, &to.fanNegativeCells, &to.fanSkewFaces
     };
     const label nSets = sizeof(src)/sizeof(src[0]);
     // the caller's own tables: their size before the fill is part of the order they are walked in
@@ -2103,6 +2144,37 @@ inline label scanNearCoincidentPoints
 //  out worse can be undone instead of aborting the run.
 // (singleThreadedScope: see threadBudget.H)
 
+//- Points, faces and cells copied from one set of lists to another, each entry
+//  on its own: on several threads
+template<class Points, class Faces, class Cells, class ToPoints, class ToFaces, class ToCells>
+void copyMeshLists
+(
+    const Points& points, const Faces& faces, const Cells& cells,
+    ToPoints& toPoints, ToFaces& toFaces, ToCells& toCells
+)
+{
+    toPoints.setSize(points.size());
+    toFaces.setSize(faces.size());
+    toCells.setSize(cells.size());
+    # ifdef USE_OMP
+    # pragma omp parallel num_threads(listThreads(faces.size()))
+    # endif
+    {
+        # ifdef USE_OMP
+        # pragma omp for schedule(static, 4096) nowait
+        # endif
+        for(label i = 0; i < points.size(); ++i) toPoints[i] = points[i];
+        # ifdef USE_OMP
+        # pragma omp for schedule(static, 4096) nowait
+        # endif
+        for(label i = 0; i < faces.size(); ++i) toFaces[i] = faces[i];
+        # ifdef USE_OMP
+        # pragma omp for schedule(static, 4096) nowait
+        # endif
+        for(label i = 0; i < cells.size(); ++i) toCells[i] = cells[i];
+    }
+}
+
 struct meshStateSnapshot
 {
     pointField points;
@@ -2117,15 +2189,7 @@ struct meshStateSnapshot
 
     explicit meshStateSnapshot(polyMeshGen& mesh)
     {
-        const pointFieldPMG& mp = mesh.points();
-        points.setSize(mp.size());
-        forAll(mp, i) points[i] = mp[i];
-        const faceListPMG& mf = mesh.faces();
-        faces.setSize(mf.size());
-        forAll(mf, i) faces[i] = mf[i];
-        const cellListPMG& mc = mesh.cells();
-        cells.setSize(mc.size());
-        forAll(mc, i) cells[i] = mc[i];
+        copyMeshLists(mesh.points(), mesh.faces(), mesh.cells(), points, faces, cells);
         const PtrList<boundaryPatch>& bnd = mesh.boundaries();
         patchNames.setSize(bnd.size());
         patchStart.setSize(bnd.size());
@@ -2142,6 +2206,12 @@ struct meshStateSnapshot
         cellSubsets = modifier.cellSubsetsAccess();
     }
 
+    ~meshStateSnapshot()
+    {
+        forgetInnerLists(faces);
+        forgetInnerLists(cells);
+    }
+
     //- Restore the saved state; the patch list must not have changed in length
     bool restore(polyMeshGen& mesh) const
     {
@@ -2149,9 +2219,7 @@ struct meshStateSnapshot
         PtrList<boundaryPatch>& bnd = modifier.boundariesAccess();
         if( bnd.size() != patchNames.size() )
             return false;
-        modifier.pointsAccess() = points;
-        modifier.facesAccess() = faces;
-        modifier.cellsAccess() = cells;
+        copyMeshLists(points, faces, cells, modifier.pointsAccess(), modifier.facesAccess(), modifier.cellsAccess());
         forAll(bnd, patchI)
         {
             bnd[patchI].patchName() = patchNames[patchI];
@@ -2166,6 +2234,54 @@ struct meshStateSnapshot
         return true;
     }
 };
+
+// The answer of polyMeshGenChecks::checkPoints(mesh, false): is there a
+// point that no face uses, or that no cell uses (through its faces)? The
+// same test without building pointFaces and pointCells, which are thrown
+// away straight after it: a face is in a cell where it has an owner (the
+// owner is made from the cells, -1 for a face of no cell). The marks are
+// set on the threads (each a single store of 1), the answer is a count.
+inline bool hasUnusedPoints(const polyMeshGen& mesh)
+{
+    const label nPoints = mesh.points().size();
+    const faceListPMG& faces = mesh.faces();
+    const labelList& owner = mesh.owner();
+    std::vector<char> inFace(nPoints, 0), inCell(nPoints, 0);
+    const label nFaces = faces.size();
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static, 4096)
+    # endif
+    for( label faceI = 0; faceI < nFaces; ++faceI )
+    {
+        const face& f = faces[faceI];
+        const bool used = owner[faceI] >= 0;
+        forAll(f, pI)
+        {
+            const label p = f[pI];
+            if( p < 0 || p >= nPoints ) continue;
+            # ifdef USE_OMP
+            # pragma omp atomic write
+            # endif
+            inFace[p] = 1;
+            if( used )
+            {
+                # ifdef USE_OMP
+                # pragma omp atomic write
+                # endif
+                inCell[p] = 1;
+            }
+        }
+    }
+    label nUnused = 0;
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static, 4096) reduction(+ : nUnused)
+    # endif
+    for( label pointI = 0; pointI < nPoints; ++pointI )
+        if( !inFace[pointI] || !inCell[pointI] )
+            ++nUnused;
+    return nUnused > 0;
+}
+
 
 } // End namespace Foam
 

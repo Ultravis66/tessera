@@ -33,20 +33,31 @@ License
     cutLineData (the points put into the cut lines) and layerFanData.
 \*---------------------------------------------------------------------------*/
 
+#include <cstdio>
 #include <fstream>
+#include "partsAround.H"
+#include "patchKinds.H"
 #include "cutCellMesher.H"
+#include "narrowGaps.H"
 #include "OSspecific.H"
 #include "primitivePatch.H"
 #include "PatchTools.H"
 #include "meshOctree.H"
+#include "nearestOfRegions.H"
 #include "triSurf.H"
 #include "polyMeshGenModifier.H"
 #include "polyMeshGenAddressing.H"
+#include "helperFunctions.H"
 #include "threadBudget.H"
+#include "parallelLists.H"
+#include "flatFaces.H"
 #include "scopeTimer.H"
 #include "layerCellRows.H"
+#include "localFaceQuality.H"
+#include "centreClearance.H"
 #include <chrono>
 #include <array>
+#include <atomic>
 # ifdef USE_OMP
 #include <omp.h>
 # endif
@@ -54,10 +65,14 @@ License
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <map>
+#include <memory>
+#include <set>
 #include <numeric>
+#include <queue>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -131,7 +146,58 @@ bool cutCellMesher::offsetLayers(const dictionary& meshDict)
 {
     if( !meshDict.isDict("boundaryLayers") ) return false;
     const dictionary& bl = meshDict.subDict("boundaryLayers");
-    return bl.lookupOrDefault<word>("boundaryLayerArchitecture", "legacyEnhanced") == "offsetLayers";
+    return bl.lookupOrDefault<word>("boundaryLayerArchitecture", "legacyEnhanced") == "offsetLayers"
+        && !snappedOffsetLayers(meshDict);
+}
+
+
+bool cutCellMesher::snappedOffsetLayers(const dictionary& meshDict)
+{
+    if( !meshDict.isDict("boundaryLayers") || !meshDict.isDict("cutCell") ) return false;
+    const dictionary& bl = meshDict.subDict("boundaryLayers");
+    const dictionary& cutDict = meshDict.subDict("cutCell");
+    return bl.lookupOrDefault<word>("boundaryLayerArchitecture", "legacyEnhanced") == "offsetLayers"
+        && !cutDict.lookupOrDefault<bool>("enabled", true);
+}
+
+
+void cutCellMesher::offsetLayersFromSheet(dictionary& meshDict)
+{
+    dictionary& bl = meshDict.subDict("boundaryLayers");
+    const scalar ratio = bl.lookupOrDefault<scalar>("thicknessRatio", 1.2);
+    bl.set("thicknessRatio", ratio);
+    // the thickness of n cells that grow by the ratio, as the method has it on cut cells
+    // schema-path: asked = /boundaryLayers/patchBoundaryLayers/<name>
+    const auto thickness = [&](const dictionary& asked, dictionary& to)
+    {
+        layerSpec spec;
+        spec.n = asked.lookupOrDefault<label>("nLayers", bl.lookupOrDefault<label>("nLayers", 0));
+        spec.ratio = asked.lookupOrDefault<scalar>("thicknessRatio", ratio);
+        spec.first = asked.lookupOrDefault<scalar>("maxFirstLayerThickness", bl.lookupOrDefault<scalar>("maxFirstLayerThickness", 0));
+        const scalar given = asked.lookupOrDefault<scalar>("targetLayerThickness", bl.lookupOrDefault<scalar>("targetLayerThickness", 0));
+        // (one layer is the sheet as it comes: it needs no height)
+        if( spec.n < 1 || given > 0 ) return true;
+        if( spec.first > 0 ) to.set("targetLayerThickness", spec.total());
+        return spec.first > 0 || spec.n == 1;
+    };
+    bool known = true;
+    if( bl.isDict("patchBoundaryLayers") )
+    {
+        dictionary& patches = bl.subDict("patchBoundaryLayers");
+        const wordList names = patches.toc();
+        forAll(names, i)
+            if( patches.isDict(names[i]) )
+            {
+                dictionary& d = patches.subDict(names[i]);
+                known = thickness(dictionary(d), d) && known;
+            }
+    }
+    known = thickness(dictionary(bl), bl) && known;
+    if( !known )
+        FatalErrorInFunction << "boundaryLayerArchitecture offsetLayers needs maxFirstLayerThickness or"
+            << " targetLayerThickness on every patch with layers" << exit(FatalError);
+    bl.set("boundaryLayerArchitecture", word("constraintPlanner"));
+    Info<< "Offset layers on a snapped mesh: a sheet of cells on the wall is moved out to the thickness of the layers and split" << endl;
 }
 
 
@@ -191,6 +257,45 @@ std::vector<cutCellMesher::layerSpec> cutCellMesher::readLayers
                 << exit(FatalError);
         if( spec.n <= 0 ) spec.target = 0;
         layers[pI] = spec;
+    }
+
+    // ---- in place of a sheet method: that may have other numbers of layers and ratios on every patch, and needs no height
+    if( !offsetLayersInstead().empty() )
+    {
+        const std::map<word, scalar>& made = offsetLayersInstead();
+        label n = 0;
+        scalar ratio = 0;
+        // (the wall with the most layers gets them as asked)
+        for( const layerSpec& spec : layers )
+            if( spec.n > n || (spec.n > 0 && spec.n == n && spec.ratio < ratio) ) { n = spec.n; ratio = spec.ratio; }
+        forAll(surf.patches(), pI)
+        {
+            layerSpec& spec = layers[pI];
+            if( spec.n <= 0 ) continue;
+            if( spec.first <= 0 && spec.target <= 0 )
+            {
+                const auto own = made.find(surf.patches()[pI].name());
+                const auto any = made.find(word::null);
+                spec.first = own != made.end() ? own->second : any != made.end() ? any->second : scalar(0);
+            }
+            // (where fewer layers were asked for, or less growth, the stack stays as thick as asked and its cells are
+            // thinner: 3 layers of 1 mm beside a wall with 20 would be 187 mm, and the room would take layers from both)
+            const layerSpec asked = spec;
+            spec.n = n;
+            spec.ratio = ratio;
+            // (with a total thickness asked for, the first cell and the ratio follow from it below)
+            const bool toTarget = spec.target > 0;
+            if( (!toTarget && spec.first <= 0) || (asked.n == n && (toTarget || mag(asked.ratio - ratio) <= 1e-9)) ) continue;
+            if( !toTarget ) spec.first *= asked.total()/spec.total();
+            if( report )
+            {
+                Info<< "Offset layers: patch " << surf.patches()[pI].name() << " asks for " << asked.n << " layers";
+                if( !toTarget ) Info<< " at ratio " << asked.ratio;
+                Info<< ", and offset layers have the same on every patch: " << n;
+                if( !toTarget ) Info<< " at ratio " << ratio;
+                Info<< ", the stack as thick as asked" << endl;
+            }
+        }
     }
 
     // ---- a total thickness asked for (targetLayerThickness, as in the sheet
@@ -276,6 +381,12 @@ std::vector<cutCellMesher::layerSpec> cutCellMesher::readLayers
         layers.clear();
         return layers;
     }
+    // (the layers are cut out of the squeezed surface: stretched back, their height would depend on which way the wall faces)
+    if( meshDict.subOrEmptyDict("anisotropicSources").size() )
+        FatalErrorInFunction
+            << "offsetLayers cannot be combined with anisotropicSources: the layers would not have the height asked for"
+            << " on walls across the stretching. Use boundaryLayerArchitecture constraintPlanner with the stretched cells,"
+            << " or leave out anisotropicSources" << exit(FatalError);
 
     // A stack the domain cannot hold: 40 layers at ratio 1.3 from a first
     // cell of 5 mm are 600 m. The cut at the layers' outer edge then leaves
@@ -351,6 +462,26 @@ scalar cutCellMesher::offsetLayerThickness(const dictionary& meshDict, const tri
 }
 
 
+scalarList cutCellMesher::offsetLayerThicknesses(const dictionary& meshDict, const triSurf& surf)
+{
+    // offsetLayerThickness of every patch's name, with the layers read once:
+    // readLayers goes through all triangles, and once per patch that was
+    // 80 s on a car of 8.5 million triangles and 558 patches
+    scalarList thickness(surf.patches().size(), scalar(0));
+    if( !offsetLayers(meshDict) ) return thickness;
+    const std::vector<layerSpec> layers = readLayers(meshDict, surf, false);
+    std::map<word, label> first;
+    forAll(surf.patches(), pI)
+        first.emplace(surf.patches()[pI].name(), pI);
+    forAll(thickness, r)
+    {
+        const label pI = first[surf.patches()[r].name()];
+        thickness[r] = (pI < label(layers.size()) && layers[pI].n > 0) ? layers[pI].total() : 0;
+    }
+    return thickness;
+}
+
+
 scalar cutCellMesher::offsetLayerGapShare(const dictionary& meshDict)
 {
     if( !meshDict.isDict("boundaryLayers") ) return 0;
@@ -391,9 +522,14 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
 {
     // Offset layers cut the outside of the stack. Preserve their existing
     // point-merge policy when the user has not requested edge recovery.
+    // The walls without layers are cut where they are, and keep their edges.
+    // (Kept thin parts, keepThinParts, are on those walls too.)
+    bareSharpEdges_ = keepThinParts() || recoverSharpEdges_;
     if( !meshDict.subOrEmptyDict("cutCell").found("recoverSharpEdges") )
         recoverSharpEdges_ = false;
     layers_ = readLayers(meshDict, octree_.surface(), true);
+    // (no patch that takes layers: an ordinary cut)
+    if( layers_.empty() ) recoverSharpEdges_ = bareSharpEdges_;
     // schema-path: bl = /boundaryLayers
     const dictionary& bl = meshDict.subDict("boundaryLayers");
     layerGapShare_ = bl.lookupOrDefault<scalar>("maxGapFraction", 1.0/3.0);
@@ -403,10 +539,17 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
     layerEdgeThickness_ = bl.lookupOrDefault<scalar>("knifeEdgeThickness", 0);
     layerEdgeThinFrom_ = bl.lookupOrDefault<scalar>("knifeEdgeThinFrom", 2);
     layerEdgeSlope_ = bl.lookupOrDefault<scalar>("knifeEdgeSlope", 0.5);
+    layerPartFraction_ = partFraction(bl);
+    if( layerPartFraction_ < 0 || layerPartFraction_ > 1 )
+        FatalErrorInFunction << "boundaryLayers/knifeEdgePartFraction must be between 0 and 1 (it is "
+            << layerPartFraction_ << ")" << exit(FatalError);
+    if( layerPartFraction_ > 0 && layerEdgeSlope_ <= 0 )
+        FatalErrorInFunction << "knifeEdgePartFraction needs a positive knifeEdgeSlope" << exit(FatalError);
     layerRimClear_ = bl.lookupOrDefault<scalar>("rimClearCells", 1.75);
     if( layerRimClear_ < 0 )
         FatalErrorInFunction << "boundaryLayers/rimClearCells must not be negative (it is "
             << layerRimClear_ << ")" << exit(FatalError);
+    layerTaperToBare_ = bl.lookupOrDefault<bool>("taperToBareWall", true);
     layerEdgeAngleDeg_ = bl.lookupOrDefault<scalar>("knifeEdgeAngle", 70);
     layerEdgeFans_ = bl.lookupOrDefault<bool>("knifeEdgeFans", true);
     layerEdgeFansOblique_ = layerEdgeFans_ && bl.lookupOrDefault<bool>("knifeEdgeFansOblique", false);
@@ -414,6 +557,20 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
     layerFanSideFraction_ = bl.lookupOrDefault<scalar>("knifeEdgeFanSideFraction", 0.5);
     layerMaxSkewDeg_ = bl.lookupOrDefault<scalar>("maxLayerSkewAngle", 45);
     layerTallColumn_ = bl.lookupOrDefault<scalar>("tallLayerColumn", 3);
+    layerRimOneCell_ = bl.lookupOrDefault<scalar>("rimOneCellBelow", 0.1);
+    if( layerRimOneCell_ < 0 || layerRimOneCell_ >= 1 )
+        FatalErrorInFunction << "boundaryLayers/rimOneCellBelow must be at least 0 and below 1 (it is "
+            << layerRimOneCell_ << ")" << exit(FatalError);
+    layerRetreatOneCell_ = bl.lookupOrDefault<scalar>("retreatOneCellBelow", 0);
+    if( layerRetreatOneCell_ < 0 )
+        FatalErrorInFunction << "boundaryLayers/retreatOneCellBelow must not be negative (it is "
+            << layerRetreatOneCell_ << ")" << exit(FatalError);
+    layerRetractRatio_ = bl.lookupOrDefault<scalar>("gradualRetraction", 0);
+    if( layerRetractRatio_ != 0 && layerRetractRatio_ < 1.5 )
+        FatalErrorInFunction << "boundaryLayers/gradualRetraction is 0 (off) or the largest ratio between the heights"
+            << " of the first cells of two columns side by side, 1.5 or more (it is " << layerRetractRatio_ << ")"
+            << exit(FatalError);
+    layerPreserveFirst_ = bl.lookupOrDefault<bool>("preserveFirstLayer", false);
     layerMinColumnFraction_ = bl.lookupOrDefault<scalar>("minColumnAreaFraction", 0.1);
     layerOuterCellFraction_ = bl.lookupOrDefault<scalar>("minOuterCellFraction", 0.05);
     if( layerOuterCellFraction_ < 0 || layerOuterCellFraction_ > 0.5 )
@@ -434,6 +591,7 @@ void cutCellMesher::setOffsetLayers(const dictionary& meshDict)
         FatalErrorInFunction << "boundaryLayers/retreatFromFailedColumns must lie between 0 and 12 (it is "
             << layerRetreatRounds() << ")" << exit(FatalError);
     layerRetreatRefine() = bl.lookupOrDefault<bool>("retreatRefinement", true);
+    layerFallback() = bl.lookupOrDefault<bool>("layerFallback", true);
     layerCapByPoints_ = bl.lookupOrDefault<bool>("outerEdgeFacesByPoints", true);
     // (also with the fans in blocks, except right beside a block: see cutLayerColumns.H)
     layerJoinFailedColumns_ = bl.lookupOrDefault<bool>("joinFailedColumns", true);
@@ -459,20 +617,25 @@ cutCellMesher::cutCellMesher
     repair_(readRepair(settings)),
     splitAtJunctions_(settings.lookupOrDefault<bool>("splitAtPatchJunctions", true)),
     exactFlatBoundaries_(settings.lookupOrDefault<bool>("exactFlatBoundaries", true)),
-    cutThinParts_(settings.lookupOrDefault<bool>("cutThinParts", false)),
-    recoverSharpEdges_(settings.lookupOrDefault<bool>("recoverSharpEdges", true)),
+    cutThinParts_(keepThinParts() || settings.lookupOrDefault<bool>("cutThinParts", false)),
+    recoverSharpEdges_(keepThinParts() || settings.lookupOrDefault<bool>("recoverSharpEdges", true)),
     keepDisconnectedRegions_(settings.lookupOrDefault<bool>("keepDisconnectedRegions", false)),
     layerGapShare_(1.0/3.0),
     layerEdgeThickness_(0),
     layerEdgeThinFrom_(2),
+    layerPartFraction_(0),
     layerEdgeSlope_(0.5),
     layerEdgeAngleDeg_(70),
     layerRimClear_(1.75),
+    layerTaperToBare_(true),
     layerEdgeFans_(false),
     layerEdgeFansOblique_(false),
     layerEdgeFansFrom_(1.2),
     layerMaxSkewDeg_(45),
     layerTallColumn_(3),
+    layerRetreatOneCell_(0),
+    layerRimOneCell_(0.1),
+    layerRetractRatio_(0),
     layerMinColumnFraction_(0.1)
 {}
 
@@ -480,21 +643,22 @@ cutCellMesher::cutCellMesher
 // schema-path: settings = /cutCell
 cutCellMesher::repairSettings cutCellMesher::readRepair(const dictionary& settings)
 {
-    repairSettings rs
-    {
-        settings.lookupOrDefault<scalar>("repairMaxSkewness", 3.5),
-        settings.lookupOrDefault<scalar>("repairMaxNonOrtho", 80),
-        settings.lookupOrDefault<scalar>("dropFraction", 0.1),
-        settings.lookupOrDefault<scalar>("absorbFraction", 0.25),
-        settings.lookupOrDefault<scalar>("absorbInvalidFraction", 1.0),
-        settings.lookupOrDefault<scalar>("repairMaxAspectRatio", 900),
-        settings.lookupOrDefault<label>("repairRounds", 30),
-        settings.lookupOrDefault<bool>("repairMoves", true),
-        settings.lookupOrDefault<bool>("repairGroupMerges", true),
-        true,
-        settings.lookupOrDefault<scalar>("minCellVolumeFraction", 0.0),
-        {}
-    };
+    // (by name: a list in the order of the members went wrong without a word when a member was added between them)
+    repairSettings rs{};
+    rs.maxSkew = settings.lookupOrDefault<scalar>("repairMaxSkewness", 3.5);
+    rs.maxNonOrtho = settings.lookupOrDefault<scalar>("repairMaxNonOrtho", 80);
+    rs.dropFraction = settings.lookupOrDefault<scalar>("dropFraction", 0.1);
+    const bool keep = keepWallCells() && keepWallPlaces().empty();
+    rs.absorbFraction = keep ? 0 : settings.lookupOrDefault<scalar>("absorbFraction", 0.25);
+    rs.absorbInvalidFraction = keep ? 0 : settings.lookupOrDefault<scalar>("absorbInvalidFraction", 1.0);
+    rs.maxAspect = settings.lookupOrDefault<scalar>("repairMaxAspectRatio", 900);
+    rs.rounds = settings.lookupOrDefault<label>("repairRounds", 30);
+    rs.moves = settings.lookupOrDefault<bool>("repairMoves", true);
+    rs.groupMerges = settings.lookupOrDefault<bool>("repairGroupMerges", true);
+    rs.keepManifold = true;
+    rs.minVolumeFraction = settings.lookupOrDefault<scalar>("minCellVolumeFraction", 0.0);
+    rs.askedAbsorb = settings.lookupOrDefault<scalar>("absorbFraction", 0.25);
+    rs.askedAbsorbInvalid = settings.lookupOrDefault<scalar>("absorbInvalidFraction", 1.0);
     rs.maxWallRepairDistance = settings.lookupOrDefault<scalar>("maxWallRepairDistance", 0);
     if( !std::isfinite(rs.maxWallRepairDistance) || rs.maxWallRepairDistance < 0 )
         FatalErrorInFunction << "maxWallRepairDistance must be finite and non-negative"
@@ -503,7 +667,9 @@ cutCellMesher::repairSettings cutCellMesher::readRepair(const dictionary& settin
 }
 
 
+#include "cutTipWalls.H"
 #include "cutCellFinalRepair.H"
+#include "cutCellSplice.H"
 
 
 #include "cutCellPlaneClip.H"
@@ -547,16 +713,575 @@ std::vector<cutCellMesher::layerRetreat>& cutCellMesher::layerRetreatSpots()
     return spots;
 }
 
+scalar cutCellMesher::thicknessAfterRetreat(const point& x, const scalar T)
+{
+    // (as surfaceData::retreatLimit and rimLimit have it when the mesh is cut, but without the half cell that the
+    // cut leaves at a sharp edge: it is asked of strips that lost part of their wall with that half cell)
+    const scalar slope = max(layerRetreatSlope(), scalar(0.05));
+    scalar least = T;
+    for( const layerRetreat& s : layerRetreatSpots() )
+    {
+        const bool clear = s.clear > 0;
+        const scalar floor = clear ? 0.02*T : 0.1*T;
+        least = min(least, max(floor, slope*max(scalar(0), mag(x - s.at) - (clear ? s.clear : s.depth))));
+    }
+    for( const layerRetreat& s : layerBareSpots() )
+        least = min(least, slope*max(scalar(0), mag(x - s.at) - s.clear));
+    return least;
+}
+
+
+cutCellMesher::thinWithoutLayers& cutCellMesher::lastThinWithoutLayers()
+{
+    static thinWithoutLayers last;
+    return last;
+}
+
+
+scalar& cutCellMesher::smallestRefinedCell()
+{
+    static scalar size = 0;
+    return size;
+}
+
+
+bool cutCellMesher::thinWithoutLayers::canRefine(const part& p, const scalar h) const
+{
+    return 0.5*h >= smallestRefinedCell()*(1 - 1e-6) && 0.5*h >= p.cell/scalar(1L << levels)*(1 - 1e-6) && p.thick < across*h;
+}
+
+
+bool cutCellMesher::thinWithoutLayers::refinesWell(const part& p, const scalar h) const
+{
+    // (Beside the place the layers grow back. A propeller with 1.9 mm of layers on cells of 0.125 mm was sound with
+    // up to 0.8 of a cell missing at three places of its blade edges. Refined for those, the layers 30 and then 60
+    // cells thick beside them, it ended with cells that are not valid. A duct with 1 mm of layers on cells of 1 mm
+    // had its whole edge in the mesh after the same.)
+    return canRefine(p, h) && p.T <= 5*(0.5*h);
+}
+
+
+std::vector<cutCellMesher::layerRetreat> cutCellMesher::thinWithoutLayers::finerFor
+(
+    const std::vector<layerRetreat>& places
+) const
+{
+    // How far along the strip, in cells. (Not the whole of it: the trailing edge of a high-lift wing is a metre
+    // long, in triangles of half a metre. Refined from end to end for a place at one end, the layers beside it were
+    // too thick for the cells where nothing had been wrong, and four wall faces there could not be mended any more.)
+    const scalar reach = 10;
+    // (and so far whatever is left of the layers there: the wall is gone, they did not make up for the thin part)
+    const scalar close = 3;
+    // (each place by itself, on all threads, and then put together in their order: one point in a cell)
+    typedef std::pair<label, std::pair<label, std::pair<label, label>>> cellKey;
+    std::vector<std::vector<std::pair<cellKey, layerRetreat>>> found(places.size());
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 1) if( places.size() > 1 )
+    # endif
+    for( label n = 0; n < label(places.size()); ++n )
+    {
+        const layerRetreat& s = places[n];
+        if( !s.lost || s.h <= 0 || 0.5*s.h < smallestRefinedCell()*(1 - 1e-6) ) continue;
+        const scalar h = s.h, R = reach*h;
+        const auto near = [&](const part& p, const scalar d)
+        {
+            const point lo = min(p.a, min(p.b, p.c)), hi = max(p.a, max(p.b, p.c));
+            for( direction k = 0; k < 3; ++k ) if( s.at[k] < lo[k] - d || s.at[k] > hi[k] + d ) return false;
+            const triangle<point, point> tri(p.a, p.b, p.c);
+            return mag(help::nearestPointOnTheTriangle(tri, s.at) - s.at) < d;
+        };
+        std::vector<const part*> around;
+        std::set<label> strips;
+        for( const part& p : parts )
+        {
+            if( !near(p, R) ) continue;
+            around.push_back(&p);
+            if( near(p, 2*h) ) strips.insert(p.strip);
+        }
+        if( strips.empty() ) continue;
+        std::set<cellKey> have;
+        // the stretch of x0 to x1 within R of the place, as shares of it: none if the first is the larger
+        const auto within = [&](const point& x0, const point& x1) -> std::pair<scalar, scalar>
+        {
+            const vector d = x1 - x0;
+            const scalar len = mag(d);
+            if( len < VSMALL ) return std::make_pair(scalar(0), scalar(0));
+            const scalar at = ((s.at - x0) & d)/len;
+            return std::make_pair(max(scalar(0), (at - R)/len), min(scalar(1), (at + R)/len));
+        };
+        for( const part* q : around )
+        {
+            const part& p = *q;
+            if( !strips.count(p.strip) || !canRefine(p, h) ) continue;
+            // points a cell apart, in rows across the longest side
+            point u = p.a, v = p.b, w = p.c;
+            if( magSqr(p.c - p.b) > magSqr(v - u) ) { u = p.b; v = p.c; w = p.a; }
+            if( magSqr(p.a - p.c) > magSqr(v - u) ) { u = p.c; v = p.a; w = p.b; }
+            const scalar foot = min(max(((w - u) & (v - u))/max(magSqr(v - u), VSMALL), scalar(1e-6)), scalar(1 - 1e-6));
+            const std::pair<scalar, scalar> along = within(u, v);
+            const label rows = label((along.second - along.first)*mag(v - u)/h) + 1;
+            for( label r = 0; r <= rows && along.first <= along.second; ++r )
+            {
+                const scalar t = along.first + scalar(r)/rows*(along.second - along.first);
+                const point x0 = u + t*(v - u);
+                const point x1 = t <= foot ? point(u + (t/foot)*(w - u)) : point(v + ((1 - t)/(1 - foot))*(w - v));
+                const std::pair<scalar, scalar> over = within(x0, x1);
+                const label m = label((over.second - over.first)*mag(x1 - x0)/h) + 1;
+                for( label k = 0; k <= m && over.first <= over.second; ++k )
+                {
+                    const point x = x0 + (over.first + scalar(k)/m*(over.second - over.first))*(x1 - x0);
+                    if( magSqr(x - s.at) > sqr(R) ) continue;
+                    const cellKey key = std::make_pair(label(std::floor(8*std::log2(h) + 0.5)), std::make_pair(label(std::floor(x.x()/h)),
+                        std::make_pair(label(std::floor(x.y()/h)), label(std::floor(x.z()/h)))));
+                    if( have.count(key)
+                     || (magSqr(x - s.at) > sqr(close*h) && p.thick + 2*thicknessAfterRetreat(x, p.T) >= across*h) ) continue;
+                    have.insert(key);
+                    layerRetreat place{x, 0.5*h, p.T};
+                    place.h = h;
+                    found[n].push_back(std::make_pair(key, place));
+                }
+            }
+        }
+    }
+    std::vector<layerRetreat> finer;
+    std::set<cellKey> have;
+    for( const auto& list : found )
+        for( const auto& f : list )
+            if( have.insert(f.first).second ) finer.push_back(f.second);
+    return finer;
+}
+
+
 std::vector<cutCellMesher::layerRetreat>& cutCellMesher::layerRefineSpots()
 {
     static std::vector<layerRetreat> spots;
     return spots;
 }
 
+bool& cutCellMesher::sheetLayersPlanned()
+{
+    static bool planned = false;
+    return planned;
+}
+
+std::map<word, scalar>& cutCellMesher::offsetLayersInstead()
+{
+    static std::map<word, scalar> first;
+    return first;
+}
+
+label& cutCellMesher::lastCutFailures()
+{
+    static label n = -1;
+    return n;
+}
+
+
+std::vector<cutCellMesher::layerRetreat>& cutCellMesher::sheetBareSpots()
+{
+    static std::vector<layerRetreat> spots;
+    return spots;
+}
+
+
+label cutCellMesher::leaveBare(const wallDamage& wall, const label round)
+{
+    std::vector<layerRetreat>& bare = sheetBareSpots();
+    label n = 0;
+    const auto add = [&](const point& at, const scalar h)
+    {
+        if( h <= 0 || h >= GREAT ) return;
+        // (still wrong without layers: twice as far this time)
+        for( auto& b : bare )
+            if( magSqr(b.at - at) < sqr(Foam::max(b.h, h)) )
+            {
+                if( b.round == round ) return;
+                b.depth *= 2;
+                b.round = round;
+                ++n;
+                return;
+            }
+        // (five cells to each side: with three the wall was wrong beside the place the next time, along a corner)
+        bare.push_back(layerRetreat{at, 5*h, 0, h});
+        bare.back().round = round;
+        ++n;
+    };
+    for( const auto& p : wall.places ) add(p.at, p.h);
+    for( const auto& p : wall.lost ) add(p.at, p.radius/2.6);
+    return n;
+}
+
+cutCellMesher::wallDamage& cutCellMesher::lastWallDamage()
+{
+    static wallDamage damage;
+    return damage;
+}
+
+std::vector<point>& cutCellMesher::lastInvalidPlaces()
+{
+    static std::vector<point> places;
+    return places;
+}
+
+scalar& cutCellMesher::acceptedSkewness()
+{
+    static scalar limit = 4;
+    return limit;
+}
+
+label cutCellMesher::windowsFrom()
+{
+    const char* e = std::getenv("CFMESH_RETREAT_WINDOWS");
+    const label n = e && *e ? label(std::atoi(e)) : label(200000);
+    return n > 0 ? n : labelMax;
+}
+
+bool& cutCellMesher::repairOnlyChecks()
+{
+    static bool on = false;
+    return on;
+}
+
+bool& cutCellMesher::localRepairRounds()
+{
+    static bool on = false;
+    return on;
+}
+
+cutCellMesher::remeshWindow& cutCellMesher::window()
+{
+    static remeshWindow w;
+    return w;
+}
+
+void cutCellMesher::remeshWindow::set(const std::vector<layerRetreat>& places, const scalar share)
+{
+    clear();
+    if( places.empty() ) return;
+    // Thinning the layers at a place reaches twice their thickness (knifeEdgeSlope 0.5) and what it uncovers
+    // fails within a few cells of that; beyond the core, room for the repair of the rim to stay away from it.
+    // (A propeller piece, the windows round the 26 places that failed with nothing changed: with two thirds of
+    // this rim, with this one and with twice it the same 26 fail; with a third of it 800 others do as well.)
+    // (CFMESH_WINDOW_RIM: another width, to see what it changes)
+    const char* e = std::getenv("CFMESH_WINDOW_RIM");
+    const scalar rim = e && std::atof(e) > 0 ? std::atof(e) : 1.5;
+    for( const layerRetreat& s : places )
+    {
+        // (a place is as deep as its layers are thick, or a few cells; one depth out of line took a window of
+        // 9 cm round it on blades of 25 cm)
+        // (a place of missing wall knows its layers by stack. Taken by its depth alone, the last window of a
+        // high-lift wing, 2400 cells round one place, was narrower than the slope over which the layers taken away
+        // there grow back: it did not meet the mesh round it, and 11 million cells were made again)
+        const scalar full = s.full > 0 ? s.full : s.stack;
+        const scalar T = full > 0 ? max(full, min(s.depth, 2*full)) : s.depth, core = 4*T + max(8*s.h, s.clear);
+        balls_.push_back(ball{s.at, max(scalar(0.5)*core, min(core, s.clear + 2*s.h)), core, core + 0.6*rim*(2*T + 6*s.h), core + rim*(2*T + 6*s.h)});
+        ball& b = balls_.back();
+        b.heart *= share; b.core *= share; b.layers *= share; b.outer *= share;
+        bin_ = max(bin_, b.outer);
+    }
+    lo_ = balls_[0].at;
+    for( const ball& b : balls_ ) lo_ = min(lo_, b.at);
+    lo_ -= 2*bin_*vector(1, 1, 1);
+    hi_ = balls_[0].at;
+    for( const ball& b : balls_ ) hi_ = max(hi_, b.at);
+    hi_ += 2*bin_*vector(1, 1, 1);
+    for( size_t i = 0; i < balls_.size(); ++i )
+    {
+        const vector d = (balls_[i].at - lo_)/bin_;
+        bins_[key(label(d.x()), label(d.y()), label(d.z()))].push_back(label(i));
+    }
+}
+
+bool cutCellMesher::remeshWindow::within(const point& x, scalar ball::*radius) const
+{
+    const vector d = (x - lo_)/bin_;
+    if( d.x() < 1 || d.y() < 1 || d.z() < 1 || cmptMax(d) > 2e6 ) return false;
+    // (nor beyond them on the other side: most points of a mesh, at once)
+    const vector e = (hi_ - x)/bin_;
+    if( e.x() < 1 - 1e-9 || e.y() < 1 - 1e-9 || e.z() < 1 - 1e-9 ) return false;
+    const label i = label(d.x()), j = label(d.y()), k = label(d.z());
+    for( label a = i - 1; a <= i + 1; ++a )
+        for( label b = j - 1; b <= j + 1; ++b )
+            for( label c = k - 1; c <= k + 1; ++c )
+            {
+                const auto it = bins_.find(key(a, b, c));
+                if( it == bins_.end() ) continue;
+                for( const label q : it->second )
+                    if( magSqr(x - balls_[q].at) < sqr(balls_[q].*radius) ) return true;
+            }
+    return false;
+}
+
+bool& cutCellMesher::layerFallback()
+{
+    static bool on = true;
+    return on;
+}
+
+cutCellMesher::missingPart& cutCellMesher::lastMissingPart()
+{
+    static missingPart part;
+    return part;
+}
+
+std::vector<scalar>& cutCellMesher::thinShare()
+{
+    static std::vector<scalar> share;
+    return share;
+}
+
+std::vector<scalar>& cutCellMesher::thinCellSize()
+{
+    static std::vector<scalar> size;
+    return size;
+}
+
+bool& cutCellMesher::keepThinParts()
+{
+    static bool on = false;
+    return on;
+}
+
+bool cutCellMesher::mayKeepThinParts(const dictionary& meshDict)
+{
+    return !keepThinParts() && enabled(meshDict)
+        && !meshDict.subOrEmptyDict("cutCell").lookupOrDefault<bool>("cutThinParts", false)
+        && meshDict.subOrEmptyDict("boundaryLayers").lookupOrDefault<bool>("layerFallback", true);
+}
+
+cutCellMesher::earlyStops& cutCellMesher::stopEarly()
+{
+    static earlyStops stops;
+    return stops;
+}
+
+bool& cutCellMesher::noNewDents()
+{
+    static bool on = false;
+    return on;
+}
+
+std::atomic<bool>& cutCellMesher::dentRefused()
+{
+    static std::atomic<bool> refused(false);
+    return refused;
+}
+
+label& cutCellMesher::lastFinalFailures()
+{
+    static label n = 0;
+    return n;
+}
+
+bool& cutCellMesher::keepWallCells()
+{
+    static bool on = false;
+    return on;
+}
+
+std::vector<cutCellMesher::layerRetreat>& cutCellMesher::keepWallPlaces()
+{
+    static std::vector<layerRetreat> places;
+    return places;
+}
+
+bool cutCellMesher::keepWallCellsAt(const point& x)
+{
+    if( !keepWallCells() ) return false;
+    if( keepWallPlaces().empty() ) return true;
+    for( const layerRetreat& s : keepWallPlaces() ) if( magSqr(x - s.at) <= sqr(s.clear) ) return true;
+    return false;
+}
+
+bool& cutCellMesher::layerEdgeFallback()
+{
+    static bool on = false;
+    return on;
+}
+
+std::vector<cutCellMesher::layerRetreat>& cutCellMesher::wallCheckSizes()
+{
+    static std::vector<layerRetreat> places;
+    return places;
+}
+
+scalarList cutCellMesher::offsetLayerRows(const dictionary& meshDict, const triSurf& surf)
+{
+    scalarList rows(surf.patches().size(), scalar(0));
+    if( !offsetLayers(meshDict) ) return rows;
+    const std::vector<layerSpec> specs(readLayers(meshDict, surf, false));
+    forAll(rows, r) if( r < label(specs.size()) ) rows[r] = specs[r].n;
+    return rows;
+}
+
+
+cutCellMesher::gapWalls& cutCellMesher::bareInGaps()
+{
+    static gapWalls walls;
+    return walls;
+}
+
+
+std::vector<point>& cutCellMesher::lastMovedColumns()
+{
+    static std::vector<point> columns;
+    return columns;
+}
+
+
+std::vector<cutCellMesher::layerRetreat>& cutCellMesher::keepFeetSpots()
+{
+    static std::vector<layerRetreat> spots;
+    return spots;
+}
+
+
+std::vector<cutCellMesher::layerRetreat>& cutCellMesher::columnsNotMoved()
+{
+    static std::vector<layerRetreat> columns;
+    return columns;
+}
+
+
+std::vector<cutCellMesher::layerRetreat>& cutCellMesher::layerBareSpots()
+{
+    static std::vector<layerRetreat> spots;
+    return spots;
+}
+
+cutCellMesher::retreatMemory& cutCellMesher::layerRetreatMemory()
+{
+    static retreatMemory memory;
+    return memory;
+}
+
+// schema-path: boundaryLayers = /boundaryLayers
+scalar cutCellMesher::partFraction(const dictionary& boundaryLayers)
+{
+    const scalar asked = boundaryLayers.lookupOrDefault<scalar>("knifeEdgePartFraction", 0);
+    return asked <= 0 && layerEdgeFallback() && boundaryLayers.lookupOrDefault<scalar>("knifeEdgeSlope", 0.5) > 0
+         ? scalar(1) : asked;
+}
+
+// schema-path: boundaryLayers = /boundaryLayers
+bool cutCellMesher::edgeFallbackCanAct(const dictionary& boundaryLayers)
+{
+    return !layerEdgeFallback()
+        && boundaryLayers.lookupOrDefault<scalar>("knifeEdgePartFraction", 0) <= 0
+        && boundaryLayers.lookupOrDefault<scalar>("knifeEdgeSlope", 0.5) > 0
+        && boundaryLayers.lookupOrDefault<bool>("knifeEdgeFans", true)
+        && !boundaryLayers.lookupOrDefault<bool>("knifeEdgeFansOblique", false);
+}
+
 std::vector<std::pair<point, point>>& cutCellMesher::lastKnifeEdges()
 {
     static std::vector<std::pair<point, point>> edges;
     return edges;
+}
+
+void cutCellMesher::failedLayerEdges
+(
+    const triSurf& surf, std::vector<taperSegment>& candidates,
+    const scalar slope, const std::vector<char>* seam
+)
+{
+    if( candidates.empty() ) return;
+    const auto& points = surf.points();
+    const auto& pf = surf.pointFacets();
+    using vertex = std::pair<label, direction>;
+    std::map<vertex, std::vector<label>> at;
+    std::vector<direction> axes(candidates.size(), 3);
+    for( label i = 0; i < label(candidates.size()); ++i )
+    {
+        const auto& e = candidates[i];
+        const vector ab = points[e.b] - points[e.a];
+        const scalar len = mag(ab);
+        if( len < VSMALL ) continue;
+        for( direction d = 0; d < 3; ++d )
+            if( mag(ab[d]) > (1 - 1e-8)*len ) axes[i] = d;
+        if( axes[i] == 3 ) continue;
+        for( label v : {e.a, e.b} ) at[{v, axes[i]}].push_back(i);
+    }
+
+    // Leave three cells of the original fan at a physical corner.
+    // The bare radius is at most stack/slope and growing the layers
+    // back takes another stack/slope. Reserve both *before* finding
+    // a failed stack. A failure at a tip cannot seed the whole span.
+    // Carry this distance through short collinear input edges.
+    std::map<vertex, scalar> trim;
+    std::priority_queue<std::pair<scalar, vertex>> queue;
+    for( const auto& kv : at )
+    {
+        const label v = kv.first.first;
+        bool plane = seam && (*seam)[v];
+        bool corner = kv.second.size() != 2;
+        forAllRow(pf, v, k)
+        {
+            const label t = pf(v, k);
+            const word& kind = surf.patches()[surf[t].region()].geometricType();
+            if( kind == "symmetryPlane" || kind == "symmetry"
+             || kind == "cyclic" || kind == "cyclicAMI" || kind == "periodic" ) plane = true;
+            // A transverse wall may meet a continuing run at a junction.
+            if( mag(surf.facetNormals()[t][kv.first.second]) > 0.5 ) corner = true;
+        }
+        if( plane || !corner ) continue;
+        for( label i : kv.second )
+        {
+            const auto& e = candidates[i];
+            const scalar r = 3*e.h + 2*e.stack/max(slope, scalar(0.05));
+            if( r > trim[kv.first] ) { trim[kv.first] = r; queue.emplace(r, kv.first); }
+        }
+    }
+    while( !queue.empty() )
+    {
+        const auto a = queue.top(); queue.pop();
+        if( a.first < trim[a.second] ) continue;
+        for( label i : at.at(a.second) )
+        {
+            const auto& e = candidates[i];
+            const vertex other(e.a == a.second.first ? e.b : e.a, axes[i]);
+            const scalar r = a.first - mag(points[e.b] - points[e.a]);
+            if( r > trim[other] ) { trim[other] = r; queue.emplace(r, other); }
+        }
+    }
+
+    std::vector<label> front;
+    for( label i = 0; i < label(candidates.size()); ++i )
+    {
+        if( axes[i] == 3 ) continue;
+        auto& e = candidates[i];
+        const vector ab = points[e.b] - points[e.a];
+        const scalar len = mag(ab);
+        e.trimA = trim[{e.a, axes[i]}];
+        e.trimB = trim[{e.b, axes[i]}];
+        if( e.trimA + e.trimB >= len ) continue;
+        for( const layerRetreat& s : layerRetreatSpots() )
+        {
+            const vector dx = s.at - points[e.a];
+            const scalar u = (dx & ab)/magSqr(ab);
+            if( (e.trimA > 0 && u*len < e.trimA) || (e.trimB > 0 && (1-u)*len < e.trimB) ) continue;
+            if( mag(dx - max(scalar(0), min(scalar(1), u))*ab) > max(s.full, s.depth + s.h) ) continue;
+            e.recover = true;
+            front.push_back(i);
+            break;
+        }
+    }
+    for( size_t k = 0; k < front.size(); ++k )
+    {
+        const label i = front[k];
+        const auto& e = candidates[i];
+        for( label v : {e.a, e.b} )
+        {
+            if( trim[{v, axes[i]}] > 0 ) continue;
+            for( label j : at.at({v, axes[i]}) )
+            {
+                auto& n = candidates[j];
+                if( n.recover || n.trimA + n.trimB >= mag(points[n.b] - points[n.a]) ) continue;
+                n.recover = true;
+                front.push_back(j);
+            }
+        }
+    }
 }
 
 bool& cutCellMesher::layerRetreatRefine()
@@ -711,10 +1436,12 @@ label cutCellMesher::nextLayerRetreat()
     // quarters of a cell round each failure, the ring then stood off the
     // surface where the cut alone met it, up to 23 mm on cells of 45 mm, and
     // the rounds went on after a clean mesh.)
-    static label roundsDone = 0;
-    static bool afterRound = false;                             // the mesh just made is the first after a round
-    static std::vector<layerRetreat> spotsBeforeRound;          // layerRetreatSpots() before that round
-    static std::pair<label, scalar> checkBeforeRound(0, 0);     // lastWallCheck() of the mesh that round started from
+    // (kept between meshes; the caller starts afresh, or goes back, with the whole memory: layerRetreatMemory)
+    retreatMemory& memory = layerRetreatMemory();
+    label& roundsDone = memory.roundsDone;
+    bool& afterRound = memory.afterRound;                                   // the mesh just made is the first after a round
+    std::vector<layerRetreat>& spotsBeforeRound = memory.spotsBeforeRound;  // layerRetreatSpots() before that round
+    std::pair<label, scalar>& checkBeforeRound = memory.checkBeforeRound;   // lastWallCheck() of the mesh that round started from
     std::vector<layerRetreat>& failed = failedLayerSpots();
     std::vector<layerRetreat>& spots = layerRetreatSpots();
     std::vector<layerRetreat>& refine = layerRefineSpots();
@@ -727,15 +1454,25 @@ label cutCellMesher::nextLayerRetreat()
     // fewest faces of the wall check off the surface farther than the layers are thick (no failure of the
     // layers leaves such a lump: see below), then the fewest faces off the surface on or near the walls with
     // layers, then the nearest farthest point.
-    static std::vector<layerRetreat> bestSpots;
-    static std::pair<label, scalar> bestCheck(-1, 0);
-    static label bestRound = -1, bestHigh = -1;
-    static bool remaking = false, remade = false;
+    std::vector<layerRetreat>& bestSpots = memory.bestSpots;
+    std::pair<label, scalar>& bestCheck = memory.bestCheck;
+    label& bestRound = memory.bestRound;
+    label& bestHigh = memory.bestHigh;
+    bool& remaking = memory.remaking;
+    bool& remade = memory.remade;
     label nHigh = 0;
     for( const layerRetreat& f : failed ) if( f.src == 0 && f.full > 0 && f.depth > 1.25*f.full ) ++nHigh;
+    // (and before all that: a wall with nothing more than half a grid cell off the surface, see wallDamage)
+    bool& bestDamaged = memory.bestDamaged;
+    const bool damaged = lastWallDamage().faces > 0;
+    // (then by the places where wall is missing: a face more or less off the surface is nothing beside those)
+    label& bestMissing = memory.bestMissing;
+    const label nMissing = lastWallDamage().missing;
     auto worseThanBest = [&]() -> bool
     {
-        return nHigh != bestHigh ? nHigh > bestHigh
+        return damaged != bestDamaged ? damaged
+             : nMissing != bestMissing ? nMissing > bestMissing
+             : nHigh != bestHigh ? nHigh > bestHigh
              : check.first != bestCheck.first ? check.first > bestCheck.first : check.second > bestCheck.second;
     };
     // (retreatClear) what the places noted on a mesh add up to: where they are the same after a round as
@@ -743,8 +1480,8 @@ label cutCellMesher::nextLayerRetreat()
     // layers on every wall: faces without a column a fiftieth of the layers high at a leading edge in cells
     // of 0.125 mm, each thinned towards once more in every round, and the last three rounds made the same
     // mesh.)
-    static label nFailedBeforeRound = -1;
-    static scalar sumBeforeRound = 0;
+    label& nFailedBeforeRound = memory.nFailedBeforeRound;
+    scalar& sumBeforeRound = memory.sumBeforeRound;
     scalar sumNow = 0;
     for( const layerRetreat& f : failed ) sumNow += f.depth + mag(f.at);
     const label nFailedNow = label(failed.size());
@@ -784,10 +1521,13 @@ label cutCellMesher::nextLayerRetreat()
     }
     else if( clearing && check.first >= 0 )
     {
-        if( bestCheck.first < 0 || (!worseThanBest() && (nHigh != bestHigh || check != bestCheck)) )
+        if( bestCheck.first < 0 || (!worseThanBest()
+         && (damaged != bestDamaged || nMissing != bestMissing || nHigh != bestHigh || check != bestCheck)) )
         {
             bestCheck = check;
             bestHigh = nHigh;
+            bestDamaged = damaged;
+            bestMissing = nMissing;
             bestSpots = spots;
             bestRound = roundsDone;
         }
@@ -823,11 +1563,12 @@ label cutCellMesher::nextLayerRetreat()
     // (retreatClear) the places of a round before where the wall check finds a lump as high as before
     // although the layers were taken away there, or thinned to a tenth: not the layers' doing. They are
     // given back, and remembered (the places where a lump is known not to be the layers').
-    static std::vector<layerRetreat> notTheLayers;
+    std::vector<layerRetreat>& notTheLayers = memory.notTheLayers;
     // (retreatClear) the lumps of the wall check on the mesh before this one that stood higher than the
     // layers asked for there, and those of this mesh; and the lumps found to be made by the thinning, of the
     // meshes before this one and of this one
-    static std::vector<layerRetreat> highBefore, madeLumps;
+    std::vector<layerRetreat>& highBefore = memory.highBefore;
+    std::vector<layerRetreat>& madeLumps = memory.madeLumps;
     std::vector<layerRetreat> highNow, madeNow;
     std::vector<char> futile(nBefore, 0);
     if( clearing )
@@ -1072,7 +1813,9 @@ void cutCellMesher::cut(const bool physicalCoordinates)
     failedLayerSpots().clear();
     lastKnifeEdges().clear();
     lastWallCheck() = std::pair<label, scalar>(-1, 0);
+    lastWallDamage() = wallDamage();
     lastPatchesPastBoundary().clear();
+    taperTips_.clear();
     if( Pstream::parRun() )
         FatalErrorInFunction
             << "cut cells run in serial (OpenMP) only; run cartesianMesh without mpirun"
@@ -1083,6 +1826,13 @@ void cutCellMesher::cut(const bool physicalCoordinates)
     gridData grid(mesh_);
     cutMeshData cutMesh;
     cutLineData cutLines(surface, grid, cutMesh);
+    // (CFMESH_TRACE_FLAT: the faces squashed to a line after each part of the cut)
+    const auto traceFlat = [&](const char* part)
+    {
+        if( flatFaces::traced() )
+            flatFaces::trace(part, cutMesh.P, cutMesh.nf.size(), [&](const label f) -> const poly& { return cutMesh.nf[f]; },
+                [&](const label f) { return word(cutMesh.nfBoundary[f] ? "boundary" : "internal"); });
+    };
 
     // (CFMESH_TIMINGS=1 lists the time of each part of the cut)
     sectionTimer cutPart_;
@@ -1092,6 +1842,7 @@ void cutCellMesher::cut(const bool physicalCoordinates)
 
     cutPart_.next("cut cells: distance field");
     cutDistanceField(surface, grid);
+    bareTaper_ = !surface.taperPiece.empty();
     surface.findRegionsPastBoundary();
     {
         DynamicList<word> past;
@@ -1108,11 +1859,14 @@ void cutCellMesher::cut(const bool physicalCoordinates)
     // that the closing of the cells calls)
     cutPart_.next("cut cells: close cells");
     cutCloseCells(grid, cutMesh, cutLines);
+    traceFlat("cut: close cells");
     cutPart_.next("cut cells: edge cells");
     cutEdgeCells(cutLines, cutMesh);
+    traceFlat("cut: edge cells");
 
     cutPart_.next("cut cells: planes and repair");
     cutPlanesAndRepair(surface, grid, cutMesh, cutLines, physicalCoordinates);
+    traceFlat("cut: planes and repair");
     cutPart_.next("cut cells: layer columns");
 
     // ---- offset layers: every face on the layers' outer edge is extruded
@@ -1126,6 +1880,7 @@ void cutCellMesher::cut(const bool physicalCoordinates)
         // (the cells of the cut; the columns' cells follow them)
         const label nCutCells = cutMesh.nNewCells;
         cutLayerColumns(surface, cutMesh);
+        traceFlat("cut: layer columns");
 
         // ---- the small cells outside the layers. Where the layers' outer
         // edge crosses a grid cell near a corner, the cut leaves a
@@ -1236,6 +1991,7 @@ void cutCellMesher::cut(const bool physicalCoordinates)
                 << endl;
         }
     }
+    traceFlat("cut: small cells outside the layers");
     cutPart_.next("cut cells: patches and their check");
 
     // what the rest of cut() uses: the patches, the new mesh
@@ -1262,6 +2018,13 @@ void cutCellMesher::cut(const bool physicalCoordinates)
     // that is not flat (the wall the corner belongs to)
     {
         label nMoved = 0;
+        std::vector<label> notFlat;
+        for( label r = 0; r < nSurfPatches; ++r )
+            if( !flatRegion[r] && surface.cutRegion[r] ) notFlat.push_back(r);
+        const nearestOfRegions nearestNotFlat(octree_);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(nf.size())) schedule(dynamic, 2048) reduction(+ : nMoved)
+        # endif
         for( label f = 0; f < label(nf.size()); ++f )
         {
             if( !nfBoundary[f] ) continue;
@@ -1280,15 +2043,12 @@ void cutCellMesher::cut(const bool physicalCoordinates)
                 if( d > worst ) { worst = d; vWorst = v; }
             }
             if( vWorst < 0 ) continue;
-            scalar best = GREAT; label rBest = -1;
-            for( label q = 0; q < nSurfPatches; ++q )
-            {
-                if( q == r || flatRegion[q] ) continue;
-                point pw; scalar dd; label tt;
-                octree_.findNearestSurfacePointInRegion(pw, dd, tt, q, P[vWorst]);
-                if( tt >= 0 && dd < best ) { best = dd; rBest = q; }
-            }
-            if( rBest >= 0 ) { nfPatch[f] = rBest; ++nMoved; }
+            point pw; scalar best;
+            const label rBest = nearestNotFlat.find(notFlat, P[vWorst], pw, best);
+            // (only one within the face's reach: next to a corner between two flat patches there is none)
+            scalar reachSq = 0;
+            for( const label v : nf[f] ) reachSq = max(reachSq, magSqr(P[v] - P[vWorst]));
+            if( rBest >= 0 && best <= 4*reachSq ) { nfPatch[f] = rBest; ++nMoved; }
         }
         if( nMoved )
             Info<< "Cut cells: " << nMoved << " faces of flat patches with a point off the plane given to the wall next to them" << endl;
@@ -1299,22 +2059,182 @@ void cutCellMesher::cut(const bool physicalCoordinates)
     // gone without a trace, the volume 0.1 % off).
     {
         std::vector<scalar> areaMesh(nSurfPatches, 0), areaSurf(nSurfPatches, 0);
-        for( label t = 0; t < nTri; ++t )
+        const narrowGaps::sealing& sealedGaps = narrowGaps::sealedIn(surf);
+        sumByGroup(nTri, nSurfPatches, areaSurf, scalar(0), [&](const label t, std::vector<scalar>& sums)
         {
             const label r = surf[t].region();
-            if( r >= 0 && r < nSurfPatches )
-                areaSurf[r] += 0.5*mag((sp[surf[t][1]] - sp[surf[t][0]]) ^ (sp[surf[t][2]] - sp[surf[t][0]]));
-        }
-        for( label f = 0; f < label(nf.size()); ++f )
+            if( r >= 0 && r < nSurfPatches && !sealedGaps.buried(t) )
+                sums[r] += 0.5*mag((sp[surf[t][1]] - sp[surf[t][0]]) ^ (sp[surf[t][2]] - sp[surf[t][0]]));
+        }, [](scalar& a, const scalar& b) { a += b; });
         {
-            if( !nfBoundary[f] || nfPatch[f] < 0 || nfPatch[f] >= nSurfPatches ) continue;
-            vector a; point c;
-            polyGeometry(nf[f], P, a, c);
-            areaMesh[nfPatch[f]] += mag(a);
+            rawList<scalar> areaOf;
+            fillList(areaOf, nf.size(), scalar(0));
+            const label nAll = nf.size();
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(listThreads(nAll)) schedule(static)
+            # endif
+            for( label f = 0; f < nAll; ++f )
+            {
+                if( !nfBoundary[f] || nfPatch[f] < 0 || nfPatch[f] >= nSurfPatches ) continue;
+                vector a; point c;
+                polyGeometry(nf[f], P, a, c);
+                areaOf[f] = mag(a);
+            }
+            // (added up in their order, the same sums for any number of threads)
+            for( label f = 0; f < nAll; ++f ) if( areaOf[f] > 0 ) areaMesh[nfPatch[f]] += areaOf[f];
         }
-        for( label r = 0; r < nSurfPatches; ++r )
+        lastMissingPart() = missingPart();
+        const bool whole = !window().active();      // (a window holds a part of every patch by right)
+        // Wall inside another part is no wall of the flow: in a bolted assembly most patches of a hub lie against or in
+        // their neighbours. Such a patch was reported as lost, and the whole mesh made again for it. Where a patch falls
+        // short, a sample of its triangles is asked whether the flow is on either side of them.
+        std::vector<scalar> inFlow(nSurfPatches, 1);
+        // (and how much of what is left is in the mesh as the wall of the patch beside it: a hub's rim 17 microns from
+        // the blade it holds, in cells of half a millimetre. Measured: a wall face within a quarter of a cell.)
+        std::vector<scalar> besideIt(nSurfPatches, 0), farthest(nSurfPatches, 0);
         {
+            std::vector<std::vector<label> > ofPatch(nSurfPatches);
+            std::vector<char> shortOf(nSurfPatches, 0);
+            bool any = false;
+            for( label r = 0; whole && r < nSurfPatches; ++r )
+                if( areaSurf[r] > VSMALL && areaMesh[r] < 0.5*areaSurf[r] ) shortOf[r] = any = true;
+            if( any )
+            {
+                // (a point of the flow: the middle of the largest of some twenty thousand faces between two cells)
+                const label nFaces = nf.size();
+                label largest = -1;
+                scalar areaLargest = 0;
+                point inTheFlow(vector::zero);
+                for( label f = 0; f < nFaces; f += nFaces/20000 + 1 )
+                {
+                    if( nfBoundary[f] || nf[f].size() < 3 ) continue;
+                    vector a; point c;
+                    polyGeometry(nf[f], P, a, c);
+                    if( mag(a) > areaLargest ) { areaLargest = mag(a); largest = f; inTheFlow = c; }
+                }
+                for( label t = 0; t < nTri; ++t )
+                {
+                    const label r = surf[t].region();
+                    if( r >= 0 && r < nSurfPatches && shortOf[r] && !sealedGaps.buried(t) ) ofPatch[r].push_back(t);
+                }
+                std::vector<point> at(1, inTheFlow);
+                std::vector<label> sampled;
+                for( label r = 0; r < nSurfPatches; ++r )
+                {
+                    const size_t step = ofPatch[r].size()/256 + 1;
+                    for( size_t i = 0; i < ofPatch[r].size(); i += step )
+                    {
+                        const labelledTri& tri = surf[ofPatch[r][i]];
+                        const vector n = 0.5*((sp[tri[1]] - sp[tri[0]]) ^ (sp[tri[2]] - sp[tri[0]]));
+                        if( mag(n) < VSMALL ) continue;
+                        const scalar h = r < label(thinCellSize().size()) && thinCellSize()[r] > 0
+                          ? min(thinCellSize()[r], Foam::sqrt(mag(n))) : Foam::sqrt(mag(n));
+                        const point c = (sp[tri[0]] + sp[tri[1]] + sp[tri[2]])/3;
+                        at.push_back(c + (0.02*h/mag(n))*n);
+                        at.push_back(c - (0.02*h/mag(n))*n);
+                        sampled.push_back(ofPatch[r][i]);
+                    }
+                }
+                if( largest >= 0 )
+                {
+                    const partsAround within(surf, at, threadBudget::requested());
+                    const std::vector<label> flow = within(0);
+                    std::vector<scalar> all(nSurfPatches, 0), wet(nSurfPatches, 0);
+                    struct spot { point at; scalar area, h, d2; label region; };
+                    std::vector<spot> spots;
+                    for( size_t i = 0; i < sampled.size(); ++i )
+                    {
+                        const labelledTri& tri = surf[sampled[i]];
+                        const scalar a = mag((sp[tri[1]] - sp[tri[0]]) ^ (sp[tri[2]] - sp[tri[0]]));
+                        all[tri.region()] += a;
+                        if( within(label(2*i + 1)) != flow && within(label(2*i + 2)) != flow ) continue;
+                        wet[tri.region()] += a;
+                        const label r = tri.region();
+                        if( r < label(thinCellSize().size()) && thinCellSize()[r] > 0 )
+                            spots.push_back({(sp[tri[0]] + sp[tri[1]] + sp[tri[2]])/3, a, thinCellSize()[r], sqr(thinCellSize()[r]), r});
+                    }
+                    // (under a hundredth is less than the sample can tell: of a hub's face clamped between two others
+                    // 0.1 % was found to lie in the flow, that was not in the mesh, and the hub was reported as lost)
+                    for( label r = 0; r < nSurfPatches; ++r )
+                        if( all[r] > 0 ) inFlow[r] = wet[r] < 0.01*all[r] ? scalar(0) : wet[r]/all[r];
+                    // (only those of patches still short)
+                    spots.erase(std::remove_if(spots.begin(), spots.end(), [&](const spot& s)
+                        { return areaMesh[s.region] >= 0.5*areaSurf[s.region]*inFlow[s.region]; }), spots.end());
+                    if( spots.size() )
+                    {
+                        point lo = spots[0].at, hi = lo;
+                        for( const spot& s : spots )
+                        {
+                            const vector h(s.h, s.h, s.h);
+                            lo = min(lo, point(s.at - h)); hi = max(hi, point(s.at + h));
+                        }
+                        // (the wall faces near them, then the nearest one for each)
+                        std::vector<label> nearby;
+                        gatherInOrder<label>(nFaces, nearby, [&](const label f, std::vector<label>& mine)
+                        {
+                            if( !nfBoundary[f] || nfPatch[f] < 0 || nfPatch[f] >= nSurfPatches || nf[f].size() < 3 ) return;
+                            point a = P[nf[f][0]], b = a;
+                            for( const label v : nf[f] ) { a = min(a, P[v]); b = max(b, P[v]); }
+                            for( direction d = 0; d < 3; ++d ) if( a[d] > hi[d] || b[d] < lo[d] ) return;
+                            mine.push_back(f);
+                        });
+                        const label nSpots = spots.size();
+                        # ifdef USE_OMP
+                        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 4)
+                        # endif
+                        for( label i = 0; i < nSpots; ++i )
+                        {
+                            spot& s = spots[i];
+                            for( const label f : nearby )
+                                for( size_t j = 1; j + 1 < nf[f].size(); ++j )
+                                {
+                                    const triangle<point, point> tri(P[nf[f][0]], P[nf[f][j]], P[nf[f][j + 1]]);
+                                    s.d2 = min(s.d2, magSqr(help::nearestPointOnTheTriangle(tri, s.at) - s.at));
+                                }
+                        }
+                        std::vector<scalar> asked(nSurfPatches, 0);
+                        for( const spot& s : spots )
+                        {
+                            asked[s.region] += s.area;
+                            const scalar d = Foam::sqrt(s.d2)/s.h;
+                            if( d > 0.25 ) continue;
+                            besideIt[s.region] += s.area;
+                            farthest[s.region] = max(farthest[s.region], d);
+                        }
+                        for( label r = 0; r < nSurfPatches; ++r ) if( asked[r] > 0 ) besideIt[r] /= asked[r];
+                    }
+                }
+            }
+        }
+        label nInOthers = 0, nBesideIt = 0;
+        word firstInOthers, firstBesideIt;
+        scalar mostBesideIt = 0;
+        for( label r = 0; whole && r < nSurfPatches; ++r )
+        {
+            if( areaSurf[r] > VSMALL && areaMesh[r] < 0.5*areaSurf[r] && inFlow[r] < 1 )
+            {
+                areaSurf[r] *= inFlow[r];
+                if( areaSurf[r] <= VSMALL || areaMesh[r] >= 0.5*areaSurf[r] )
+                {
+                    if( !nInOthers++ ) firstInOthers = surf.patches()[r].name();
+                    continue;
+                }
+            }
             if( areaSurf[r] <= VSMALL || areaMesh[r] >= 0.5*areaSurf[r] ) continue;
+            if( besideIt[r] > 0.5 )
+            {
+                if( !nBesideIt++ ) firstBesideIt = surf.patches()[r].name();
+                mostBesideIt = max(mostBesideIt, farthest[r]);
+                continue;
+            }
+            // (lost for being thin, not for lying inside another body or outside the domain, which is no fault)
+            // (a thin plate lying on another wall has half its area in the mesh by right)
+            if( areaMesh[r] < 0.4*areaSurf[r] && r < label(thinShare().size()) && thinShare()[r] > 0.5 && areaMesh[r]/areaSurf[r] < lastMissingPart().share
+             && areaSurf[r] - areaMesh[r] > 10*sqr(thinCellSize()[r]) )
+            {
+                lastMissingPart().patch = surf.patches()[r].name();
+                lastMissingPart().share = areaMesh[r]/areaSurf[r];
+            }
             Info<< "Cut cells: WARNING: patch " << surf.patches()[r].name() << " has " << 100*areaMesh[r]/areaSurf[r]
                 << " % of its surface's area in the mesh (" << areaMesh[r] << " of " << areaSurf[r] << "): ";
             if( areaMesh[r] <= VSMALL ) Info<< "the part is NOT IN THE MESH. ";
@@ -1322,6 +2242,13 @@ void cutCellMesher::cut(const bool physicalCoordinates)
             Info<< "The usual causes: a part thinner than the cells (refine there, or set cutCell/cutThinParts yes), a part"
                 << " that lies inside another body or outside the domain, or cells far larger than the part." << endl;
         }
+        if( nInOthers )
+            Info<< "Cut cells: " << nInOthers << " patches lie for the most part inside other parts and are no wall of the"
+                << " flow there (" << firstInOthers << (nInOthers > 1 ? " and others)" : ")") << endl;
+        if( nBesideIt )
+            Info<< "Cut cells: " << nBesideIt << " patches have less than half of their area in the mesh under their own name; their"
+                << " wall is there as that of the patch beside it, within " << mostBesideIt << " of a cell (" << firstBesideIt
+                << (nBesideIt > 1 ? " and others)" : ")") << endl;
         // and the other way round, for walls with offset layers: more area in the
         // mesh than on the surface means faces at the layers' outer edge or in
         // their stack that were left as boundary faces (no column, or a column
@@ -1359,11 +2286,11 @@ void cutCellMesher::cut(const bool physicalCoordinates)
     }
 
     Info<< "Cut cells: " << cutMesh.nLineFaces << " clipped faces left with no area removed" << endl;
-    if( cutThinParts_ )
+    if( cutThinParts_ || !surface.taperPiece.empty() )
         Info<< "Cut cells: thin parts: " << cutMesh.nThinEdges << " grid edges pass through the solid between two fluid ends ("
             << cutMesh.nThinOdd << " more cross the surface an odd number of times and were left); "
             << cutMesh.nThinFaces << " faces cut in two by a part thinner than the cell" << endl;
-    if( recoverSharpEdges_ )
+    if( recoverSharpEdges_ || bareSharpEdges_ || !surface.taperPiece.empty() )
         Info<< "Cut cells: sharp edges: " << cutLines.nTraced << " cut lines followed along the triangles, "
             << cutLines.nTraceCorners << " points put in where they cross a sharp edge (" << cutLines.nTraceFailed
             << " lines could not be followed and stay straight); " << cutLines.nFeatureSplits

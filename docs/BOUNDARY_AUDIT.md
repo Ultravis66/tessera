@@ -30,6 +30,13 @@ two components. Legitimate multi-body inputs can have more. Equal totals alone
 cannot establish wall fidelity or detect every closed gap. For a thin clearance,
 inspect the patch junctions and the gap walk as well.
 
+A pinch can occur between two parts of a single connected surface. In
+a managed run, inspect `boundaryPointFailures.csv` from `meshFaceTets`
+alongside this audit. It checks that a single cycle of faces surrounds
+each boundary point whose edges passed, including across patch names.
+An unexpected detached closed surface may have no bad edges or pinches
+at all. Use the component comparison to detect that separate problem.
+
 ## Planar openings and symmetry planes
 
 The optional opening check compares the footprint of each named patch with the union of its input triangles. It uses the original mesh polygons, including their rims and any holes. Missing area, excess area and overlap are measured separately as percentages of the reference area. The distance limit applies to both directions around every projected rim and to mesh displacement normal to the input plane. Mismatched patch names, invalid face rings and mixed winding on the mesh fail the check. A repaired projection of an invalid ring contributes to the area report while its invalidity remains a failure.
@@ -42,7 +49,7 @@ python3 tools/summary/opening_fidelity.py "$CASE" inlet outlet --distance-m 0.00
 
 Apply this check to a single planar opening per patch or a coplanar collection. For curved farfields use the bidirectional patch distances in the boundary audit. For rotational periodic pairs use the solver's transformed coverage check. A geometric footprint test on each side alone cannot establish partner coverage.
 
-The 3D Cartesian mesher constrains every output patch of OpenFOAM type `symmetryPlane` to its input plane. It follows the actual patch rename and merge map. A point shared by two planes is projected onto their common line. Input faces merged into a single symmetry plane must be coplanar within source precision. The quality loop measures the constrained mesh, and the same constraint applies with the quality loop disabled. This restores the plane condition. The opening check measures the remaining in-plane outline error independently.
+The 3D Cartesian mesher constrains every output patch of OpenFOAM type `symmetryPlane` to its input plane. It follows the actual patch rename and merge map. A point shared by two planes is projected onto their common line. Input faces merged into a single symmetry plane must be coplanar within source precision. Where they are not (both sides of a wind tunnel in one patch), the patch is written with the type `symmetry`, which OpenFOAM allows on more than one plane, and the log says so; its points are not constrained to a plane then. The quality loop measures the constrained mesh, and the same constraint applies with the quality loop disabled. This restores the plane condition. The opening check measures the remaining in-plane outline error independently.
 
 
 ### Mesh resolution across a thin domain
@@ -247,3 +254,13 @@ GUI preserves these gap settings. The GUI's
   with `python3 tools/summary/boundary_acceptance.py "$CASE"`. It needs the
   boundary audit's NumPy, SciPy and VTK dependencies. Source the OpenFOAM
   environment for cases that include files or expand macros in the meshDict.
+
+### Searching across patches
+
+For inputs with at least 50,000 triangles and up to 64 mapped targets the
+audit builds a spatial index per target. This keeps fine wall triangles
+from sharing one coarse search bin with a large far field. The named
+target has already been measured. Only a strictly closer foreign patch
+can improve that result. A bounding box can exclude distant patches.
+Remaining candidates use the same nearest-triangle query and distance
+tolerance. Sampling density and patch mapping stay unchanged.

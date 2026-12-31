@@ -29,6 +29,7 @@ Description
 #include "polyMeshGenModifier.H"
 #include "demandDrivenData.H"
 #include "labelList.H"
+#include "parallelLists.H"
 
 namespace Foam
 {
@@ -44,39 +45,69 @@ void polyMeshGenModifier::removeUnusedVertices()
     faceListPMG& faces = mesh_.faces_;
     pointFieldPMG& points = mesh_.points_;
 
-    boolList usePoint(points.size(), false);
-    forAll(faces, faceI)
+    // (marks: every face writes the same value)
+    rawList<char> usePoint;
+    fillList(usePoint, points.size(), char(0));
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(faces.size())) \
+        schedule(static, 4096)
+    # endif
+    for(label faceI = 0; faceI < faces.size(); ++faceI)
     {
         const face& f = faces[faceI];
 
         forAll(f, pI)
-            usePoint[f[pI]] = true;
+        {
+            char& used = usePoint[f[pI]];
+            if( !__atomic_load_n(&used, __ATOMIC_RELAXED) )
+                __atomic_store_n(&used, char(1), __ATOMIC_RELAXED);
+        }
     }
 
-    labelLongList newLabel(points.size(), -1);
-    label nPoints(0);
-    forAll(points, pI)
-        if( usePoint[pI] )
-            newLabel[pI] = nPoints++;
+    rawList<label> newLabel;
+    const label nPoints = numberInOrder
+    (
+        newLabel, points.size(),
+        [&](const label pI) { return usePoint[pI] != 0; }
+    );
 
-    //- remove unused points from the list
-    forAll(newLabel, pI)
-        if( (newLabel[pI] != -1) && (newLabel[pI] < pI) )
+    // (with every point used each keeps its label)
+    if( nPoints < points.size() )
+    {
+        //- remove unused points from the list
+        // (by way of a second list: in place a thread could write over a
+        // point that another has still to read)
+        rawList<point> kept(nPoints);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(points.size())) \
+            schedule(static)
+        # endif
+        for(label pI = 0; pI < points.size(); ++pI)
+            if( newLabel[pI] != -1 )
+                kept[newLabel[pI]] = points[pI];
+
+        points.setSize(nPoints);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(nPoints)) \
+            schedule(static)
+        # endif
+        for(label pI = 0; pI < nPoints; ++pI)
+            points[pI] = kept[pI];
+
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(faces.size())) \
+            schedule(static, 4096)
+        # endif
+        for(label faceI = 0; faceI < faces.size(); ++faceI)
         {
-            points[newLabel[pI]] = points[pI];
+            face& f = faces[faceI];
+
+            forAll(f, pI)
+                f[pI] = newLabel[f[pI]];
         }
 
-    points.setSize(nPoints);
-
-    forAll(faces, faceI)
-    {
-        face& f = faces[faceI];
-
-        forAll(f, pI)
-            f[pI] = newLabel[f[pI]];
+        mesh_.updatePointSubsets(newLabel);
     }
-
-    mesh_.updatePointSubsets(newLabel);
 
     mesh_.clearOut();
     this->clearOut();

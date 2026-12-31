@@ -1,0 +1,192 @@
+solid inlet
+facet normal 0 0 0
+outer loop
+vertex -1 -1 0
+vertex -1 -1 1
+vertex -1 1 1
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex -1 -1 0
+vertex -1 1 1
+vertex -1 1 0
+endloop
+endfacet
+endsolid inlet
+solid outlet
+facet normal 0 0 0
+outer loop
+vertex 1 -1 0
+vertex 1 1 0
+vertex 1 1 1
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 1 -1 0
+vertex 1 1 1
+vertex 1 -1 1
+endloop
+endfacet
+endsolid outlet
+solid far
+facet normal 0 0 0
+outer loop
+vertex -1 -1 0
+vertex 1 -1 0
+vertex 1 -1 1
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex -1 -1 0
+vertex 1 -1 1
+vertex -1 -1 1
+endloop
+endfacet
+endsolid far
+solid far
+facet normal 0 0 0
+outer loop
+vertex -1 1 0
+vertex -1 1 1
+vertex 1 1 1
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex -1 1 0
+vertex 1 1 1
+vertex 1 1 0
+endloop
+endfacet
+endsolid far
+solid road
+facet normal 0 0 0
+outer loop
+vertex -1 -1 0
+vertex -1 1 0
+vertex 1 1 0
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex -1 -1 0
+vertex 1 1 0
+vertex 1 -1 0
+endloop
+endfacet
+endsolid road
+solid far
+facet normal 0 0 0
+outer loop
+vertex -1 -1 1
+vertex 1 -1 1
+vertex 1 1 1
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex -1 -1 1
+vertex 1 1 1
+vertex -1 1 1
+endloop
+endfacet
+endsolid far
+solid body
+facet normal 0 0 0
+outer loop
+vertex -0.31 -0.21 0
+vertex -0.31 -0.21 0.37
+vertex -0.31 0.23 0.37
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex -0.31 -0.21 0
+vertex -0.31 0.23 0.37
+vertex -0.31 0.23 0
+endloop
+endfacet
+endsolid body
+solid body
+facet normal 0 0 0
+outer loop
+vertex 0.29 -0.21 0
+vertex 0.29 0.23 0
+vertex 0.29 0.23 0.37
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0.29 -0.21 0
+vertex 0.29 0.23 0.37
+vertex 0.29 -0.21 0.37
+endloop
+endfacet
+endsolid body
+solid body
+facet normal 0 0 0
+outer loop
+vertex -0.31 -0.21 0
+vertex 0.29 -0.21 0
+vertex 0.29 -0.21 0.37
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex -0.31 -0.21 0
+vertex 0.29 -0.21 0.37
+vertex -0.31 -0.21 0.37
+endloop
+endfacet
+endsolid body
+solid body
+facet normal 0 0 0
+outer loop
+vertex -0.31 0.23 0
+vertex -0.31 0.23 0.37
+vertex 0.29 0.23 0.37
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex -0.31 0.23 0
+vertex 0.29 0.23 0.37
+vertex 0.29 0.23 0
+endloop
+endfacet
+endsolid body
+solid foot
+facet normal 0 0 0
+outer loop
+vertex -0.31 -0.21 0
+vertex -0.31 0.23 0
+vertex 0.29 0.23 0
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex -0.31 -0.21 0
+vertex 0.29 0.23 0
+vertex 0.29 -0.21 0
+endloop
+endfacet
+endsolid foot
+solid body
+facet normal 0 0 0
+outer loop
+vertex -0.31 -0.21 0.37
+vertex 0.29 -0.21 0.37
+vertex 0.29 0.23 0.37
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex -0.31 -0.21 0.37
+vertex 0.29 0.23 0.37
+vertex -0.31 0.23 0.37
+endloop
+endfacet
+endsolid body

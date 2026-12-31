@@ -21,10 +21,14 @@ License
 \*---------------------------------------------------------------------------*/
 
 #include "layerCellRows.H"
+#include "limitedGrowth.H"
 #include "polyMeshGenAddressing.H"
 #include "meshSurfaceEngine.H"
 #include "meshSurfacePartitioner.H"
 #include "detectBoundaryLayers.H"
+#include "parallelLists.H"
+#include "roomAhead.H"
+#include "scopeTimer.H"
 
 #include <algorithm>
 #include <cmath>
@@ -332,7 +336,8 @@ layerCellRows::layerCellRows(polyMeshGen& mesh, const dictionary& meshDict)
     rows_(rowsAsked(meshDict)),
     share_(0.5),
     slope_(0.3),
-    layerScale_(NULL)
+    layerScale_(NULL),
+    scaledForEdge_(NULL)
 {}
 
 // * * * * * * * * * * * * * * * Member Functions  * * * * * * * * * * * * * //
@@ -359,6 +364,10 @@ label layerCellRows::apply(const bool afterCreation)
     // (no layers asked for: nothing to mend or to thicken)
     if( !meshDict_.isDict("boundaryLayers") )
         return 0;
+
+    scopeTimer timer_("layerCellRows::apply");
+    sectionTimer part_;
+    part_.next("layer rows: the sheet found");
 
     pointFieldPMG& points = mesh_.points();
     const label nPoints = points.size();
@@ -415,6 +424,7 @@ label layerCellRows::apply(const bool afterCreation)
         return 0;
     }
 
+    part_.next("layer rows: addressing");
     const polyMeshGenAddressing& addr = mesh_.addressingData();
     const VRWGraph& pointCells = addr.pointCells();
     const VRWGraph& pointPoints = addr.pointPoints();
@@ -427,6 +437,7 @@ label layerCellRows::apply(const bool afterCreation)
     // (as the mesh came: x0 is changed below where the sheet is taken back)
     const std::vector<point> xCame(x0);
 
+    part_.next("layer rows: hairs");
     // ------------------------------------------------------------------
     // flat boundary patches: points on them may move within the plane
     // ------------------------------------------------------------------
@@ -466,6 +477,7 @@ label layerCellRows::apply(const bool afterCreation)
             if
             (
                 !seen[patchI]
+             || sumMag[patchI] <= VSMALL        // (all of its faces without area)
              || mag(sumA[patchI]) < (1 - 1.5e-6)*sumMag[patchI]
             )
                 continue;
@@ -553,14 +565,22 @@ label layerCellRows::apply(const bool afterCreation)
         tip[hI] = hairEdges[hI].end();
     }
 
-    // the sheet's cells
+    // the sheet's cells, and their wall faces in the sheet (two in a corner between two walls)
     std::vector<char> sheetCell(nCells, 0);
+    std::vector<label> firstSheetFace(nCells, -1), nextSheetFace(bFaces.size(), -1);
     forAll(bFaces, bfI)
         if( sheetFace[bfI] )
-            sheetCell[faceOwner[bfI]] = 1;
+        {
+            const label cellI = faceOwner[bfI];
+            sheetCell[cellI] = 1;
+            nextSheetFace[bfI] = firstSheetFace[cellI];
+            firstSheetFace[cellI] = bfI;
+        }
 
-    // the hair of a sheet cell at a wall point
-    auto hairInCell = [&](const label pI, const label cellI) -> label
+    // the hair of a sheet cell at a point of one of its wall faces. (Not one along that face: a cell in the corner between two
+    // walls has two hairs at a point of the corner, and each lies in the wall of the other one. Both walls took the first of
+    // the two: the layers of one of them kept the width of the cell there, 70 mm where 1.8 mm were asked for.)
+    auto hairInCell = [&](const label pI, const label cellI, const face& f) -> label
     {
         const label bpI = bp[pI];
         if( bpI < 0 )
@@ -568,7 +588,7 @@ label layerCellRows::apply(const bool afterCreation)
         forAllRow(hairsAtBp, bpI, i)
         {
             const label hI = hairsAtBp(bpI, i);
-            if( hI < 0 || hI >= nHairs || root[hI] != pI )
+            if( hI < 0 || hI >= nHairs || root[hI] != pI || f.which(tip[hI]) >= 0 )
                 continue;
             forAllRow(cellPoints, cellI, j)
                 if( cellPoints(cellI, j) == tip[hI] )
@@ -591,7 +611,7 @@ label layerCellRows::apply(const bool afterCreation)
         const label cellI = faceOwner[bfI];
         DynList<label> fh;
         forAll(f, i)
-            fh.append(hairInCell(f[i], cellI));
+            fh.append(hairInCell(f[i], cellI, f));
         vector area(vector::zero);
         for(label i=1;i<f.size()-1;++i)
             area += (x0[f[i]] - x0[f[0]]) ^ (x0[f[i+1]] - x0[f[0]]);
@@ -647,6 +667,7 @@ label layerCellRows::apply(const bool afterCreation)
     // shorter hairs do not mend was not the sheet's doing: its hairs are
     // put back.
     std::vector<char> takenBack(nHairs, 0);
+    part_.next("layer rows: cells mended");
     {
         std::vector<char> flag(nCells, 0);
         std::vector<std::pair<label, label> > hairAt;      // (point, hair)
@@ -701,9 +722,11 @@ label layerCellRows::apply(const bool afterCreation)
         auto unsound = [&](std::vector<label>& bad)
         {
             bad.clear();
-            for(size_t i=0;i<nearSheet.size();++i)
-                if( !cellSound(mesh_, x0, nearSheet[i]) )
-                    bad.push_back(nearSheet[i]);
+            mesh_.owner();      // (made here, not by the threads)
+            gatherInOrder<label>(nearSheet.size(), bad, [&](const label i, std::vector<label>& mine)
+            {
+                if( !cellSound(mesh_, x0, nearSheet[i]) ) mine.push_back(nearSheet[i]);
+            });
         };
 
         std::vector<label> bad, hs;
@@ -838,6 +861,7 @@ label layerCellRows::apply(const bool afterCreation)
         }
     }
 
+    part_.next("layer rows: limits and slopes");
     // ------------------------------------------------------------------
     // how many layers the sheet can carry
     // ------------------------------------------------------------------
@@ -871,7 +895,7 @@ label layerCellRows::apply(const bool afterCreation)
             label nh = 0;
             forAll(f, i)
             {
-                const label hI = hairInCell(f[i], cellI);
+                const label hI = hairInCell(f[i], cellI, f);
                 if( hI < 0 )
                     continue;
                 thick += mag(xNow[tip[hI]] - xNow[root[hI]]);
@@ -1004,9 +1028,114 @@ label layerCellRows::apply(const bool afterCreation)
                     << " interior depth slope " << capSlope[p] << endl;
     }
 
+    part_.next("layer rows: room ahead");
+    // ------------------------------------------------------------------
+    // walls close to each other share the room between them
+    // ------------------------------------------------------------------
+    // In a gap, or in the wedge at the foot of a blade, the stacks of two
+    // walls do not fit at the thickness asked for. Every hair there gets a
+    // share of the way to the wall across, and where the first cell is
+    // given, as many layers of that height as it holds.
+    faceLayerLimit_.clear();
+    const scalar gapShare = layerSettings.lookupOrDefault<scalar>("maxGapFraction", 1.0/3.0);
+    if( gapShare > 0 && sizing.hasTargets )
+    {
+        scalar most = 0;
+        for(label hI=0;hI<nHairs;++hI)
+            if( targetHair[hI] && usable[hI] && hairAsked[hI] < 0.5*GREAT )
+                most = Foam::max(most, hairAsked[hI]);
+        std::vector<char> walls(nPatches, 0);
+        const dictionary renamed(meshDict_.subOrEmptyDict("renameBoundary").subOrEmptyDict("newPatchNames"));
+        forAll(mesh_.boundaries(), p)
+        {
+            const word& name = mesh_.boundaries()[p].patchName();
+            word type = mesh_.boundaries()[p].patchType();
+            if( renamed.found(name) && renamed.isDict(name) ) type = renamed.subDict(name).lookupOrDefault<word>("type", type);
+            walls[p] = wantsLayers[p] || type == "wall";
+        }
+        const scalar reach = most/gapShare;
+        const roomAhead ahead(mesh_, walls, reach);
+        std::vector<scalar> free(nHairs, GREAT);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 256)
+        # endif
+        for(label hI=0;hI<nHairs;++hI)
+            if( targetHair[hI] && usable[hI] )
+                free[hI] = ahead(x0[root[hI]], dir[hI], hairAsked[hI]/gapShare);
+        // (a point in the wedge's very corner has no wall ahead: half of
+        // what the points next to it have)
+        const std::vector<scalar> found(free);
+        const VRWGraph& facesAt = mse.pointFaces();
+        const vectorField& outward = mse.faceNormals();
+        const vectorField& centres = mse.faceCentres();
+        for(label hI=0;hI<nHairs;++hI)
+        {
+            if( !targetHair[hI] || !usable[hI] ) continue;
+            const label bpI = bp[root[hI]];
+            bool corner = false;
+            for(label i=0;i<facesAt.sizeOfRow(bpI) && !corner;++i)
+            {
+                const label f = facesAt(bpI, i);
+                corner = walls[facePatch[f]] && (outward[f] & dir[hI]) > 0.5*mag(outward[f])
+                    && ((centres[f] - x0[root[hI]]) & dir[hI]) > 0;
+            }
+            if( !corner ) continue;
+            scalar least = GREAT;
+            for(label i=nbStart[hI];i<nbStart[hI+1];++i) least = Foam::min(least, found[nb[i]]);
+            if( least < 0.5*GREAT ) free[hI] = Foam::min(free[hI], 0.5*least);
+        }
+        label nGap = 0;
+        std::vector<char> inGap(nHairs, 0);
+        for(label hI=0;hI<nHairs;++hI)
+            if( free[hI] < 0.5*GREAT && gapShare*free[hI] < hairAsked[hI] )
+            {
+                hairAsked[hI] = gapShare*free[hI];
+                inGap[hI] = 1;
+                ++nGap;
+            }
+        label nFaces = 0, fewest = labelMax;
+        forAll(bFaces, bfI)
+        {
+            const label patchI = facePatch[bfI];
+            if( !sheetFace[bfI] || firstAsked[patchI] > 0.5*GREAT || nAsked[patchI] < 2 ) continue;
+            const face& f = bFaces[bfI];
+            scalar height = 0;
+            label n = 0, nIn = 0;
+            forAll(f, i)
+            {
+                const label hI = hairInCell(f[i], faceOwner[bfI], f);
+                if( hI < 0 ) continue;
+                height += Foam::min(hairAsked[hI], asked[patchI]);
+                nIn += inGap[hI];
+                ++n;
+            }
+            if( !nIn ) continue;
+            height /= scalar(n);
+            const scalar ratio = ratioAsked[patchI];
+            label fits = 1;
+            for(scalar sum=firstAsked[patchI], next=sum*ratio;fits<nAsked[patchI] && sum + 0.5*next<=height;next*=ratio)
+            {
+                sum += next;
+                ++fits;
+            }
+            if( fits >= nAsked[patchI] ) continue;
+            faceLayerLimit_.insert(bfI, fits);
+            fewest = Foam::min(fewest, fits);
+            ++nFaces;
+        }
+        if( nGap )
+        {
+            Info<< "Layer rows: " << nGap << " hairs stand in gaps or wedges where the layers asked for do not fit; they get "
+                << gapShare << " of the way to the wall across (boundaryLayers/maxGapFraction)";
+            if( nFaces ) Info<< ", and " << nFaces << " wall faces there fewer layers, down to " << fewest;
+            Info<< endl;
+        }
+    }
+
     // ------------------------------------------------------------------
     // the size of the cells behind every hair, and the length it may have
     // ------------------------------------------------------------------
+    part_.next("layer rows: room of hairs");
     std::vector<scalar> rowSize(nHairs, 0);
     {
         // per point, the largest cell behind the sheet that it belongs to
@@ -1161,6 +1290,26 @@ label layerCellRows::apply(const bool afterCreation)
             << " hairs adjoining acute snapped edges" << endl;
     }
 
+    // A hair that gets shorter gets so along itself. Moved along the normal of the wall, its tip kept how far it lies beside its
+    // root while its height went down: under layers of 1.8 mm on cells of 100 mm, one in twenty then leaned by more than 60
+    // degrees (21 before) and the thin cells on top of each other met at faces as steep.
+    // An end on a boundary that is not flat, the hub at the foot of a blade or a symmetry plane that a body cuts, cannot follow
+    // the others at all. But it can go down along its own hair where that lies in the boundary from end to end: every patch at
+    // its tip is one at its root too. (They kept the height of the first row of cells, 73 mm on the symmetry plane of a car.)
+    std::vector<char> goesDown(nHairs, 0);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nHairs)) schedule(static, 1024)
+    # endif
+    for(label hI=0;hI<nHairs;++hI)
+    {
+        if( hairPatch[hI] < 0 || !targetHair[hI] || kind[tip[hI]] != 2 || d0[hI] <= VSMALL ) continue;
+        const label tipI = bp[tip[hI]], rootI = bp[root[hI]];
+        if( tipI < 0 || rootI < 0 ) continue;
+        bool all = pPatches.sizeOfRow(tipI) > 0;
+        forAllRow(pPatches, tipI, i) all = all && pPatches.contains(rootI, pPatches(tipI, i));
+        goesDown[hI] = all;
+    }
+
     for(label hI=0;hI<nHairs;++hI)
     {
         if
@@ -1171,7 +1320,7 @@ label layerCellRows::apply(const bool afterCreation)
          || !usable[hI]
          || takenBack[hI]
          || rowSize[hI] <= 0
-         || kind[tip[hI]] == 2
+         || (kind[tip[hI]] == 2 && !goesDown[hI])
         )
             continue;
         // where the layer generator took the sheet down (the ends of the
@@ -1184,6 +1333,13 @@ label layerCellRows::apply(const bool afterCreation)
             if( it != layerScale_->end() )
                 scale = Foam::min(scalar(1), Foam::max(scalar(0), it()));
         }
+        // (not at a sharp edge between two walls with layers, where a
+        // thickness is asked for. The generator takes the sheet down there
+        // to a quarter, a half and three quarters, however thin the layers
+        // are beside the cells and on whichever side of the edge the mesh
+        // is. What does not fit is found below: gaps, and cells that fail)
+        if( targetHair[hI] && scaledForEdge_ && scaledForEdge_->found(root[hI]) )
+            scale = 1;
         if( targetHair[hI] )
         {
             // The row budget limits expansion. An existing deeper sheet
@@ -1210,6 +1366,7 @@ label layerCellRows::apply(const bool afterCreation)
                 room[hI] = goal - d0[hI];
                 if( !heldAtCrease.empty() && heldAtCrease[hI] == 2 )
                     room[hI] *= 0.5;
+                if( goesDown[hI] ) room[hI] = Foam::min(room[hI], scalar(0));
             }
             continue;
         }
@@ -1225,6 +1382,7 @@ label layerCellRows::apply(const bool afterCreation)
     // ------------------------------------------------------------------
     // the hair ends: the points that carry the sheet's inner side
     // ------------------------------------------------------------------
+    part_.next("layer rows: ends");
     std::vector<label> endOf(nPoints, -1);
     std::vector<label> endPoint;
     std::vector<label> ehStart(1, 0), eh;
@@ -1303,66 +1461,98 @@ label layerCellRows::apply(const bool afterCreation)
     // ------------------------------------------------------------------
     // the points behind the sheet: their nearest hair ends
     // ------------------------------------------------------------------
+    part_.next("layer rows: spread");
     std::vector<label> candEnd(size_t(nPoints)*nCand, -1);
     std::vector<scalar> candDist(size_t(nPoints)*nCand, GREAT);
     std::vector<label> bandPoints;
     {
-        std::vector<char> queued(nPoints, 0);
-        // from the points in front, edge by edge: a point takes an end as
-        // one of its nearest if it lies within that end's band
+        // From the points in front, edge by edge: a point takes an end as one of its nearest if it lies within that end's band.
+        // Level by level: the points beside those that took an end in the last level look at the ends of all points beside
+        // them, as these were before. So the threads can share a level, and nothing depends on their number or order.
+        struct nearest { label end[nCand]; scalar dist[nCand]; };
+        metOnce meet;
         auto spread = [&](std::vector<label>& front, const bool bandOnly)
         {
-            std::vector<label> next;
+            std::vector<label> beside;
+            std::vector<nearest> found;
+            std::vector<char> changed;
             while( !front.empty() )
             {
-                next.clear();
-                for(size_t fI=0;fI<front.size();++fI)
+                meet(label(front.size()), nPoints, beside, [&](const label i, const auto& met)
                 {
-                    const label pI = front[fI];
-                    queued[pI] = 0;
-                    forAllRow(pointPoints, pI, i)
+                    forAllRow(pointPoints, front[i], j)
                     {
-                        const label qI = pointPoints(pI, i);
+                        const label qI = pointPoints(front[i], j);
                         if( kind[qI] == 1 || kind[qI] == 2 || endOf[qI] >= 0 )
                             continue;
                         if( bandOnly && candEnd[size_t(qI)*nCand] < 0 )
                             continue;
-                        bool changed = false;
+                        met(qI);
+                    }
+                });
+                const label n = label(beside.size());
+                found.resize(n);
+                changed.assign(n, 0);
+                # ifdef USE_OMP
+                # pragma omp parallel for num_threads(listThreads(4*n)) schedule(static, 256)
+                # endif
+                for(label k=0;k<n;++k)
+                {
+                    const label qI = beside[k];
+                    nearest& mine = found[k];
+                    for(label c=0;c<nCand;++c)
+                    {
+                        mine.end[c] = candEnd[size_t(qI)*nCand + c];
+                        mine.dist[c] = candDist[size_t(qI)*nCand + c];
+                    }
+                    forAllRow(pointPoints, qI, j)
+                    {
+                        const size_t at = size_t(pointPoints(qI, j))*nCand;
                         for(label c=0;c<nCand;++c)
                         {
-                            const label eI = candEnd[size_t(pI)*nCand + c];
+                            const label eI = candEnd[at + c];
                             if( eI < 0 )
                                 break;
                             const scalar s = mag(x0[qI] - x0[endPoint[eI]]);
-                            if( s > band[eI] )
+                            if( s > band[eI] || s >= mine.dist[nCand-1] )
                                 continue;
-                            label* ce = &candEnd[size_t(qI)*nCand];
-                            scalar* cd = &candDist[size_t(qI)*nCand];
                             bool have = false;
-                            for(label k=0;k<nCand;++k)
-                                if( ce[k] == eI )
+                            for(label l=0;l<nCand;++l)
+                                if( mine.end[l] == eI )
                                     have = true;
-                            if( have || s >= cd[nCand-1] )
+                            if( have )
                                 continue;
-                            label k = nCand - 1;
-                            while( k > 0 && cd[k-1] > s )
+                            label l = nCand - 1;
+                            while( l > 0 && mine.dist[l-1] > s )
                             {
-                                ce[k] = ce[k-1];
-                                cd[k] = cd[k-1];
-                                --k;
+                                mine.end[l] = mine.end[l-1];
+                                mine.dist[l] = mine.dist[l-1];
+                                --l;
                             }
-                            ce[k] = eI;
-                            cd[k] = s;
-                            changed = true;
-                        }
-                        if( changed && !queued[qI] )
-                        {
-                            queued[qI] = 1;
-                            next.push_back(qI);
+                            mine.end[l] = eI;
+                            mine.dist[l] = s;
+                            changed[k] = 1;
                         }
                     }
                 }
-                front.swap(next);
+                # ifdef USE_OMP
+                # pragma omp parallel for num_threads(listThreads(n)) schedule(static)
+                # endif
+                for(label k=0;k<n;++k)
+                {
+                    if( !changed[k] )
+                        continue;
+                    for(label c=0;c<nCand;++c)
+                    {
+                        candEnd[size_t(beside[k])*nCand + c] = found[k].end[c];
+                        candDist[size_t(beside[k])*nCand + c] = found[k].dist[c];
+                    }
+                }
+                front.clear();
+                gatherInOrder<label>(n, front, [&](const label k, std::vector<label>& mine)
+                {
+                    if( changed[k] ) mine.push_back(beside[k]);
+                });
             }
         };
 
@@ -1377,12 +1567,13 @@ label layerCellRows::apply(const bool afterCreation)
         // boundary points that stay where they are (on a boundary that is
         // not flat) hold the points next to them: each one beside the band
         // is an end that does not move
-        std::vector<label> held;
-        forAll(bPoints, bpI)
+        std::vector<label> held, still;
+        gatherInOrder<label>(bPoints.size(), still, [&](const label bpI, std::vector<label>& mine)
         {
-            const label pI = bPoints[bpI];
-            if( kind[pI] != 2 || endOf[pI] >= 0 )
-                continue;
+            if( kind[bPoints[bpI]] == 2 && endOf[bPoints[bpI]] < 0 ) mine.push_back(bPoints[bpI]);
+        });
+        for(const label pI : still)
+        {
             scalar reach = 0;
             forAllRow(pointPoints, pI, i)
             {
@@ -1405,9 +1596,10 @@ label layerCellRows::apply(const bool afterCreation)
         }
         spread(held, true);
 
-        for(label pI=0;pI<nPoints;++pI)
-            if( endOf[pI] < 0 && candEnd[size_t(pI)*nCand] >= 0 )
-                bandPoints.push_back(pI);
+        gatherInOrder<label>(nPoints, bandPoints, [&](const label pI, std::vector<label>& mine)
+        {
+            if( endOf[pI] < 0 && candEnd[size_t(pI)*nCand] >= 0 ) mine.push_back(pI);
+        });
     }
 
     // How a point behind the sheet moves. Over a flat wall everything
@@ -1423,6 +1615,7 @@ label layerCellRows::apply(const bool afterCreation)
     // inverse square of their distance; the growth and its direction as
     // well. An end that does not move (a point held on a boundary) takes
     // its weight and adds nothing.
+    part_.next("layer rows: weights");
     const label nBand = label(bandPoints.size());
     std::vector<scalar> candWeight(size_t(nBand)*nCand, 0);
     std::vector<scalar> takes(nBand, 0);
@@ -1463,6 +1656,7 @@ label layerCellRows::apply(const bool afterCreation)
     }
 
     // the cells that a moving point belongs to
+    part_.next("layer rows: cells to check");
     std::vector<label> checkCells;
     {
         std::vector<char> flag(nCells, 0);
@@ -1476,8 +1670,14 @@ label layerCellRows::apply(const bool afterCreation)
             if( flag[cellI] )
                 checkCells.push_back(cellI);
     }
-    std::vector<scalar> vol0(checkCells.size()), tet0(checkCells.size());
-    for(size_t i=0;i<checkCells.size();++i)
+    part_.next("layer rows: cells before");
+    const label nCheck = label(checkCells.size());
+    std::vector<scalar> vol0(nCheck), tet0(nCheck);
+    mesh_.owner();      // (made here, not by the threads)
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(nCheck)) schedule(static, 1024)
+    # endif
+    for(label i=0;i<nCheck;++i)
     {
         scalar v, t;
         label n;
@@ -1486,69 +1686,113 @@ label layerCellRows::apply(const bool afterCreation)
         tet0[i] = n > 0 && v > VSMALL ? t*n/v : scalar(0);
     }
 
+    // What the rounds below make again: only what a hair with another
+    // length reaches. The ends that stand on another end, the band's points
+    // that take their move from an end, the cells to check at a point.
+    const label nEndsAll = label(endPoint.size());
+    std::vector<std::vector<label> > standsOn;      // (at an end: those on it)
+    for(label hI=0;hI<nHairs;++hI)
+    {
+        const label r = hairPatch[hI] >= 0 ? endOf[root[hI]] : label(-1);
+        if( r < 0 )
+            continue;
+        if( standsOn.empty() )
+            standsOn.resize(nEndsAll);
+        standsOn[r].push_back(endOf[tip[hI]]);
+    }
+    flatLists<label> bandOfEnd;
+    bandOfEnd.make
+    (
+        nEndsAll, nBand,
+        [&](const label k, const auto& put)
+        {
+            const size_t at = size_t(bandPoints[k])*nCand;
+            for(label c=0;c<nCand && candEnd[at+c]>=0;++c)
+                put(candEnd[at+c], k);
+        },
+        std::less<label>()
+    );
+    std::vector<label> checkAt(nCells, -1);
+    for(label i=0;i<nCheck;++i)
+        checkAt[checkCells[i]] = i;
+
     // ------------------------------------------------------------------
     // lengths, positions, check; shorten where a cell fails; repeat
     // ------------------------------------------------------------------
     const std::vector<scalar> wanted(room);
     std::vector<point> x(x0);
-    std::vector<vector> endMove(endPoint.size(), vector::zero);
+    std::vector<vector> endMove(nEndsAll, vector::zero);
+    limitedGrowth growth(nHairs, nbStart, nb);
+    // the growth of a hair changes along the wall by a limited slope
+    auto limit = [&](const label hI, const std::vector<scalar>& grow)
+    {
+        scalar g = grow[hI];
+        const scalar slope = hairSlope.empty() ? slope_ : hairSlope[hI];
+        for(label i=nbStart[hI];i<nbStart[hI+1];++i)
+        {
+            const label other = nb[i];
+            const scalar step = slope*nbLen[i];
+            if( !targetHair[hI] )
+                g = Foam::min(g, Foam::max(scalar(0), grow[other]) + step);
+            else
+            {
+                // Limit the final depths, including at scope
+                // boundaries. Only take back allowed motion:
+                // a taper must never undo a quality backoff.
+                const scalar delta = d0[other] + grow[other] - d0[hI];
+                if( g > 0 )
+                    g = Foam::max(scalar(0), Foam::min(g, delta + step));
+                else if( g < 0 )
+                    g = Foam::min(scalar(0), Foam::max(g, delta - step));
+            }
+        }
+        // Preserve the conventional growth comparison at its rounding boundary.
+        const scalar tolerance = 1e-12*(mag(grow[hI]) + 1);
+        return g < grow[hI] - tolerance || g > grow[hI] + tolerance ? g : grow[hI];
+    };
+    // (all of it in the first round: the ends, the band, the cells)
+    std::vector<char> endAgain(nEndsAll, 1);
+    std::vector<label> movedEnds, movedPoints, bandAgain, cellsAgain, failed, tooLong;
+    std::vector<char> cellFails(nCheck, 0);
+    metOnce meetBand, meetCell, meetHair;
+    std::vector<scalar> last(nHairs);           // (the growth of the round before)
+    std::vector<label> otherLength;
     label nRounds = 0;
     label nFailedFirst = 0;
     for(;;)
     {
-        // the growth changes along the wall by a limited slope
-        for(label hI=0;hI<nHairs;++hI)
-            grow[hI] = room[hI];
-        for(label sweep=0;sweep<200;++sweep)
+        part_.next("layer rows: loop slope");
+        last.swap(grow);
+        growth.run(room, limit);
+        limitedGrowth::copy(growth(), grow);
+        otherLength.clear();
+        gatherInOrder<label>(nHairs, otherLength, [&](const label hI, std::vector<label>& mine)
         {
-            bool changed = false;
-            for(label pass=0;pass<2;++pass)
-                for(label k=0;k<nHairs;++k)
-                {
-                    const label hI = pass == 0 ? k : nHairs - 1 - k;
-                    scalar g = grow[hI];
-                    const scalar slope = hairSlope.empty() ? slope_ : hairSlope[hI];
-                    for(label i=nbStart[hI];i<nbStart[hI+1];++i)
-                    {
-                        const label other = nb[i];
-                        const scalar step = slope*nbLen[i];
-                        if( !targetHair[hI] )
-                            g = Foam::min(g, Foam::max(scalar(0), grow[other]) + step);
-                        else
-                        {
-                            // Limit the final depths, including at scope
-                            // boundaries. Only take back allowed motion:
-                            // a taper must never undo a quality backoff.
-                            const scalar delta = d0[other] + grow[other] - d0[hI];
-                            if( g > 0 )
-                                g = Foam::max(scalar(0), Foam::min(g, delta + step));
-                            else if( g < 0 )
-                                g = Foam::min(scalar(0), Foam::max(g, delta - step));
-                        }
-                    }
-                    // Preserve the conventional growth comparison at its rounding boundary.
-                    const scalar tolerance = 1e-12*(mag(grow[hI]) + 1);
-                    if( g < grow[hI] - tolerance || g > grow[hI] + tolerance )
-                    {
-                        grow[hI] = g;
-                        changed = true;
-                    }
-                }
-            if( !changed )
-                break;
-        }
+            if( grow[hI] != last[hI] && hairPatch[hI] >= 0 ) mine.push_back(hI);
+        });
+        for(const label hI : otherLength)
+            endAgain[endOf[tip[hI]]] = 1;
 
+        part_.next("layer rows: loop ends");
         // the hair ends
+        movedEnds.clear();
+        movedPoints.clear();
         for(size_t k=0;k<endOrder.size();++k)
         {
             const label eI = endOrder[k];
-            vector u(vector::zero);
+            if( !endAgain[eI] )
+                continue;
+            endAgain[eI] = 0;
+            vector u(vector::zero), down(vector::zero);
             label n = 0;
             for(label i=ehStart[eI];i<ehStart[eI+1];++i)
             {
                 const label hI = eh[i];
                 const label r = endOf[root[hI]];
-                u += grow[hI]*dir[hI];
+                const bool shorter = targetHair[hI] && grow[hI] < 0 && d0[hI] > VSMALL;
+                const vector along = shorter ? Foam::min(-grow[hI]/d0[hI], scalar(1))*(x0[root[hI]] - x0[tip[hI]]) : vector::zero;
+                u += shorter ? along : grow[hI]*dir[hI];
+                if( goesDown[hI] ) down += along;
                 if( r >= 0 )
                     u += endMove[r];
                 ++n;
@@ -1557,17 +1801,31 @@ label layerCellRows::apply(const bool afterCreation)
             const label pI = endPoint[eI];
             const label bpI = bp[pI];
             if( kind[pI] == 2 )
-                u = vector::zero;
+                u = down/scalar(Foam::max(n, label(1)));
             else if( kind[pI] == 3 )
                 u -= (u & slide[bpI])*slide[bpI];
             else if( kind[pI] == 4 )
                 u = (u & slide[bpI])*slide[bpI];
+            if( u == endMove[eI] )
+                continue;
             endMove[eI] = u;
             x[pI] = x0[pI] + u;
+            movedEnds.push_back(eI);
+            movedPoints.push_back(pI);
+            // (one before this end in the order takes it in the next round)
+            if( !standsOn.empty() )
+                for(size_t i=0;i<standsOn[eI].size();++i)
+                    endAgain[standsOn[eI][i]] = 1;
         }
 
+        part_.next("layer rows: loop band");
         // the band behind them
-        for(label k=0;k<nBand;++k)
+        meetBand(label(movedEnds.size()), nBand, bandAgain, [&](const label i, const auto& met)
+        {
+            for(const label k : bandOfEnd[movedEnds[i]])
+                met(k);
+        });
+        eachItem(bandAgain, [&](const label k)
         {
             const label pI = bandPoints[k];
             vector u(vector::zero);
@@ -1594,39 +1852,97 @@ label layerCellRows::apply(const bool afterCreation)
             else if( kind[pI] == 4 )
                 u = (u & slide[bp[pI]])*slide[bp[pI]];
             x[pI] = x0[pI] + u;
-        }
+        });
+        for(size_t i=0;i<bandAgain.size();++i)
+            movedPoints.push_back(bandPoints[bandAgain[i]]);
 
+        part_.next("layer rows: loop check");
         // the check
-        std::vector<char> shorten(nHairs, 0);
-        label nFailed = 0;
-        std::ofstream* failLog = NULL;
-        if( const char* name = std::getenv("CFMESH_ROWS_DEBUG") )
-            failLog =
-                new std::ofstream
-                (
-                    (std::string(name) + ".cells").c_str(),
-                    nRounds == 0 ? std::ios::out : std::ios::app
-                );
-        for(size_t i=0;i<checkCells.size();++i)
+        if( nRounds == 0 )
+            countList(cellsAgain, nCheck);
+        else
+            meetCell(label(movedPoints.size()), nCheck, cellsAgain, [&](const label i, const auto& met)
+            {
+                forAllRow(pointCells, movedPoints[i], j)
+                {
+                    const label at = checkAt[pointCells(movedPoints[i], j)];
+                    if( at >= 0 )
+                        met(at);
+                }
+            });
+        // (a cell of the sheet keeps the share of its volume that it keeps
+        // of its height: made thinner on purpose, it is not a bad cell. One
+        // in the corner between two walls gets thinner both ways)
+        const auto keeps = [&](const label cellI)
         {
-            const label cellI = checkCells[i];
+            scalar share = 1;
+            if( !sizing.hasTargets || !sheetCell[cellI] )
+                return share;
+            for(label bfI=firstSheetFace[cellI];bfI>=0;bfI=nextSheetFace[bfI])
+            {
+                const face& f = bFaces[bfI];
+                scalar was = 0, is = 0;
+                forAll(f, i)
+                {
+                    const label hI = hairInCell(f[i], cellI, f);
+                    if( hI < 0 )
+                        continue;
+                    was += d0[hI];
+                    is += d0[hI] + grow[hI];
+                }
+                if( was > VSMALL ) share *= Foam::min(scalar(1), Foam::max(scalar(0), is/was));
+            }
+            return share;
+        };
+        // (2: fails, and did not before)
+        eachItem(cellsAgain, [&](const label i)
+        {
             scalar v, t;
             label n;
-            cellMeasure(mesh_, x, cellPoints, cellI, v, t, n);
+            cellMeasure(mesh_, x, cellPoints, checkCells[i], v, t, n);
             const scalar q = n > 0 && v > VSMALL ? t*n/v : scalar(-1);
             const bool bad =
-                v < 0.3*vol0[i]
+                (v < 0.3*vol0[i] && !(v > 0.3*vol0[i]*keeps(checkCells[i])))
              || (q < 0.02 && q < tet0[i] - 1e-9);
-            if( !bad )
-                continue;
-            ++nFailed;
-            if( failLog )
+            cellFails[i] = !bad ? 0 : (cellFails[i] ? 1 : 2);
+        });
+        failed.erase
+        (
+            std::remove_if
+            (
+                failed.begin(), failed.end(),
+                [&](const label i) { return !cellFails[i]; }
+            ),
+            failed.end()
+        );
+        gatherInOrder<label>(cellsAgain.size(), failed, [&](const label k, std::vector<label>& mine)
+        {
+            if( cellFails[cellsAgain[k]] == 2 )
+                mine.push_back(cellsAgain[k]);
+        });
+        const label nFailed = label(failed.size());
+        for(label k=0;k<nFailed;++k)
+            cellFails[failed[k]] = 1;
+        if( const char* name = std::getenv("CFMESH_ROWS_DEBUG") )
+        {
+            std::ofstream failLog
+            (
+                (std::string(name) + ".cells").c_str(),
+                nRounds == 0 ? std::ios::out : std::ios::app
+            );
+            std::sort(failed.begin(), failed.end());
+            for(label k=0;k<nFailed;++k)
             {
+                const label i = failed[k], cellI = checkCells[i];
+                scalar v, t;
+                label n;
+                cellMeasure(mesh_, x, cellPoints, cellI, v, t, n);
+                const scalar q = n > 0 && v > VSMALL ? t*n/v : scalar(-1);
                 point cc(vector::zero);
                 forAllRow(cellPoints, cellI, j)
                     cc += x0[cellPoints(cellI, j)];
                 cc /= scalar(cellPoints.sizeOfRow(cellI));
-                (*failLog) << nRounds << ' ' << cc.x() << ' ' << cc.y() << ' '
+                failLog << nRounds << ' ' << cc.x() << ' ' << cc.y() << ' '
                     << cc.z() << ' ' << v/Foam::max(vol0[i], VSMALL) << ' '
                     << q << ' ' << tet0[i] << ' ' << label(sheetCell[cellI])
                     << ' ' << label(cellPoints.sizeOfRow(cellI)) << '\n';
@@ -1634,7 +1950,7 @@ label layerCellRows::apply(const bool afterCreation)
                     forAllRow(cellPoints, cellI, j)
                     {
                         const label pI = cellPoints(cellI, j);
-                        (*failLog) << "# " << x0[pI].x() << ' ' << x0[pI].y()
+                        failLog << "# " << x0[pI].x() << ' ' << x0[pI].y()
                             << ' ' << x0[pI].z() << ' ' << label(kind[pI])
                             << ' ' << label(isRoot[pI]) << ' '
                             << label(isTip[pI]) << ' ' << endOf[pI] << ' '
@@ -1644,43 +1960,50 @@ label layerCellRows::apply(const bool afterCreation)
                             << (x[pI] - x0[pI]).z() << '\n';
                     }
             }
+        }
+        if( nRounds == 0 )
+            nFailedFirst = nFailed;
+        if( nFailed == 0 )
+            break;
+        ++nRounds;
+
+        part_.next("layer rows: loop shorten");
+        // the hairs that move a point of a cell that fails
+        meetHair(nFailed, nHairs, tooLong, [&](const label k, const auto& met)
+        {
+            const label cellI = checkCells[failed[k]];
             forAllRow(cellPoints, cellI, j)
             {
                 const label pI = cellPoints(cellI, j);
                 if( endOf[pI] >= 0 )
                 {
                     const label eI = endOf[pI];
-                    for(label k=ehStart[eI];k<ehStart[eI+1];++k)
-                        shorten[eh[k]] = 1;
+                    for(label i=ehStart[eI];i<ehStart[eI+1];++i)
+                        met(eh[i]);
                 }
                 for(label c=0;c<nCand;++c)
                 {
                     const label eI = candEnd[size_t(pI)*nCand + c];
                     if( eI < 0 )
                         break;
-                    for(label k=ehStart[eI];k<ehStart[eI+1];++k)
-                        shorten[eh[k]] = 1;
+                    for(label i=ehStart[eI];i<ehStart[eI+1];++i)
+                        met(eh[i]);
                 }
                 const label bpI = bp[pI];
                 if( bpI >= 0 && isRoot[pI] )
-                    forAllRow(hairsAtBp, bpI, k)
+                    forAllRow(hairsAtBp, bpI, i)
                     {
-                        const label hI = hairsAtBp(bpI, k);
+                        const label hI = hairsAtBp(bpI, i);
                         if( hI >= 0 && hI < nHairs && root[hI] == pI )
-                            shorten[hI] = 1;
+                            met(hI);
                     }
             }
-        }
-        delete failLog;
-        if( nRounds == 0 )
-            nFailedFirst = nFailed;
-        if( nFailed == 0 )
-            break;
-        ++nRounds;
+        });
         label nShortened = 0;
-        for(label hI=0;hI<nHairs;++hI)
+        for(size_t i=0;i<tooLong.size();++i)
         {
-            if( !shorten[hI] || grow[hI] == 0 )
+            const label hI = tooLong[i];
+            if( grow[hI] == 0 )
                 continue;
             room[hI] =
                 (nRounds > 8 || mag(grow[hI]) < 0.05*rowSize[hI])
@@ -1695,6 +2018,7 @@ label layerCellRows::apply(const bool afterCreation)
         }
     }
 
+    part_.next("layer rows: move and report");
     // ------------------------------------------------------------------
     // move the points
     // ------------------------------------------------------------------

@@ -33,6 +33,7 @@ Description
 #include "VRWGraphSMPModifier.H"
 #include "labelledPoint.H"
 #include "HashSet.H"
+#include "parallelLists.H"
 
 #include <map>
 #include <set>
@@ -124,7 +125,7 @@ void meshSurfaceEngine::calculateBoundaryOwners() const
         start = mesh_.boundaries()[activePatch_].patchStart();
 
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(static, 1)
+    # pragma omp parallel for schedule(static)
     # endif
     forAll(boundaryFaces, fI)
     owners[fI] = owner[start+fI];
@@ -142,25 +143,30 @@ void meshSurfaceEngine::calculateBoundaryNodes() const
 
     const faceList::subList& boundaryFaces = this->boundaryFaces();
 
-    boolList isBndPoint(bp.size(), false);
+    rawList<char> isBndPoint;
+    fillList(isBndPoint, bp.size(), char(0));
 
     # ifdef USE_OMP
     const label nThreads = omp_get_max_threads();
     # endif
-    // Serial: multiple faces share points, parallel write to isBndPoint races
+    // (faces share points: the mark is written atomically)
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(boundaryFaces.size())) schedule(static)
+    # endif
     forAll(boundaryFaces, bfI)
     {
         const face& bf = boundaryFaces[bfI];
 
         forAll(bf, pI)
-            isBndPoint[bf[pI]] = true;
+        {
+            # ifdef USE_OMP
+            # pragma omp atomic write
+            # endif
+            isBndPoint[bf[pI]] = 1;
+        }
     }
 
-    forAll(isBndPoint, pI)
-    {
-        if( isBndPoint[pI] )
-            bp[pI] = pointI++;
-    }
+    pointI = numberInOrder(bp, bp.size(), [&](const label p) { return isBndPoint[p] != 0; });
 
     if( Pstream::parRun() )
     {
@@ -339,7 +345,7 @@ void meshSurfaceEngine::calculateBoundaryNodes() const
 
     //- fill the boundaryPoints list
     # ifdef USE_OMP
-    # pragma omp parallel for num_threads(nThreads) schedule(static, 1)
+    # pragma omp parallel for num_threads(nThreads) schedule(static)
     # endif
     forAll(bp, bpI)
     {

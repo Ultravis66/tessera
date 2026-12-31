@@ -53,6 +53,8 @@ Description
 #include <string>
 #include "OStringStream.H"
 #include "scopeTimer.H"
+#include "VRWGraphSMPModifier.H"
+#include "pointsOnTrial.H"
 #include "diagnosticLog.H"
 #include "refineBoundaryLayers.H"
 #include "cellEdgeUse.H"
@@ -66,7 +68,9 @@ Description
 #include "helperFunctions.H"
 #include "demandDrivenData.H"
 #include "pyramidPointFaceRef.H"
+#include "centreClearance.H"
 #include "tetPointRef.H"
+#include "tetSide.H"
 #include "OFstream.H"
 #include <map>
 #include <set>
@@ -501,6 +505,10 @@ bool refineBoundaryLayers::generateNewCellsPrism
         {
             //- DEGFACE_AUDIT: diagnostic only, no behavior change
             static label nDegFaceSkips = 0;
+            # ifdef USE_OMP
+            # pragma omp critical(degenerateFaceAudit)
+            # endif
+            {
             if( nDegFaceSkips < 10 )
             {
                 const label baseGlobalFaceI = c[baseFace];
@@ -519,6 +527,7 @@ bool refineBoundaryLayers::generateNewCellsPrism
             ++nDegFaceSkips;
             if( nDegFaceSkips == 10 )
                 Info << "DEGFACE_AUDIT: (further suppressed)" << endl;
+            }
             continue;
         }
 
@@ -830,12 +839,15 @@ void refineBoundaryLayers::refineEdgeHexCell::populateExistingFaces()
         cellsFromCell_[i].append(newFaces[faceI]);
     }
 
+    // (a cell beside this one may have more layers: the strips over the last ones here lie on the last cells)
+    const label maxI = nLayersI_ - 1;
+
     //- store faces at j = nLayersJ
     const label maxJ = nLayersJ_ - 1;
     forAllRow(facesFromFace, c[faceInDirection_[3]], i)
     {
         const label faceI = facesFromFace(c[faceInDirection_[3]], i);
-        cellsFromCell_[i + maxJ * nLayersI_].append(newFaces[faceI]);
+        cellsFromCell_[Foam::min(i, maxI) + maxJ * nLayersI_].append(newFaces[faceI]);
     }
 
     //- store new faces at i = 0
@@ -846,11 +858,10 @@ void refineBoundaryLayers::refineEdgeHexCell::populateExistingFaces()
     }
 
     //- store new faces at i = nLayersI
-    const label maxI = nLayersI_ - 1;
     forAllRow(facesFromFace, c[faceInDirection_[5]], j)
     {
         const label faceI = facesFromFace(c[faceInDirection_[5]], j);
-        cellsFromCell_[j * nLayersI_ + maxI].append(newFaces[faceI]);
+        cellsFromCell_[Foam::min(j, maxJ) * nLayersI_ + maxI].append(newFaces[faceI]);
     }
 
     # ifdef DEBUGLayer
@@ -1685,6 +1696,8 @@ refineBoundaryLayers::refineCornerHexCell::refineCornerHexCell
 void refineBoundaryLayers::generateNewCells()
 {
     scopeTimer timer_("refineBoundaryLayers::generateNewCells");
+    sectionTimer part_;
+    part_.next("new cells: counting (start)");
 
     labelList nCellsFromCell(mesh_.cells().size(), 1);
     labelList refType(mesh_.cells().size(), 0);
@@ -1711,6 +1724,7 @@ void refineBoundaryLayers::generateNewCells()
     const PtrList<boundaryPatch>& childSweepBoundaries =
         mesh_.boundaries();
 
+    part_.next("new cells: counting");
     //- calculate the number new cells generated from a cell
     forAll(faceOwners, bfI)
     {
@@ -1848,6 +1862,7 @@ void refineBoundaryLayers::generateNewCells()
     label nCells = cells.size();
     cells.setSize(nCells+nNewCells);
 
+    part_.next("new cells: lists");
     // Exact-volume provenance.
     //
     // A refined parent's local child zero may reuse the original cell label,
@@ -1869,12 +1884,11 @@ void refineBoundaryLayers::generateNewCells()
     //
     // A child is bad if its complete linear-wedge Jacobian is singular
     // somewhere, or if its orientation differs from the full parent sweep.
-    label nChildSweepParentsChecked = 0;
-    label nChildSweepChildrenChecked = 0;
-    label nChildSweepBadChildren = 0;
-    label nChildSweepParentUnsafe = 0;
-    label nChildSweepSkippedParents = 0;
     label nChildSweepBadPrinted = 0;
+    struct sweepCounts
+    {
+        label parents=0, children=0, bad=0, unsafe=0, skipped=0;
+    } swept;
 
     auto childSweepState =
     [&]
@@ -1993,7 +2007,9 @@ void refineBoundaryLayers::generateNewCells()
     auto auditExactPrismChildren =
     [&]
     (
-        const label parentCellI
+        const label parentCellI,
+        sweepCounts& swept,
+        const bool print
     )
     {
         if
@@ -2002,7 +2018,7 @@ void refineBoundaryLayers::generateNewCells()
          || parentCellI >= label(cells.size())
         )
         {
-            ++nChildSweepSkippedParents;
+            ++swept.skipped;
             return;
         }
 
@@ -2041,7 +2057,7 @@ void refineBoundaryLayers::generateNewCells()
          || nLayers < 2
         )
         {
-            ++nChildSweepSkippedParents;
+            ++swept.skipped;
             return;
         }
 
@@ -2061,7 +2077,7 @@ void refineBoundaryLayers::generateNewCells()
 
         if( otherBaseFace < 0 )
         {
-            ++nChildSweepSkippedParents;
+            ++swept.skipped;
             return;
         }
 
@@ -2076,7 +2092,7 @@ void refineBoundaryLayers::generateNewCells()
         // parents remain untouched and are counted as skipped.
         if( bf.size() != 3 )
         {
-            ++nChildSweepSkippedParents;
+            ++swept.skipped;
             return;
         }
 
@@ -2095,7 +2111,7 @@ void refineBoundaryLayers::generateNewCells()
              || pointI >= label(splitEdgesAtPoint_.size())
             )
             {
-                ++nChildSweepSkippedParents;
+                ++swept.skipped;
                 return;
             }
 
@@ -2151,7 +2167,7 @@ void refineBoundaryLayers::generateNewCells()
                 ) <= nLayers
             )
             {
-                ++nChildSweepSkippedParents;
+                ++swept.skipped;
                 return;
             }
         }
@@ -2223,7 +2239,7 @@ void refineBoundaryLayers::generateNewCells()
                 parentMargin
             );
 
-        ++nChildSweepParentsChecked;
+        ++swept.parents;
 
         const label baseBfI =
             ac[baseFace] - startBoundary;
@@ -2250,9 +2266,9 @@ void refineBoundaryLayers::generateNewCells()
 
         if( parentState == 0 )
         {
-            ++nChildSweepParentUnsafe;
+            ++swept.unsafe;
 
-            if( nChildSweepBadPrinted < 20 )
+            if( print && nChildSweepBadPrinted < 20 )
             {
                 ++nChildSweepBadPrinted;
 
@@ -2338,12 +2354,12 @@ void refineBoundaryLayers::generateNewCells()
                     childMargin
                 );
 
-            ++nChildSweepChildrenChecked;
+            ++swept.children;
 
             if( childState == parentState )
                 continue;
 
-            ++nChildSweepBadChildren;
+            ++swept.bad;
 
             const scalar l0 =
                 edgeFraction(0, layerI);
@@ -2371,7 +2387,7 @@ void refineBoundaryLayers::generateNewCells()
             const scalar upperMax =
                 Foam::max(u0, Foam::max(u1, u2));
 
-            if( nChildSweepBadPrinted < 20 )
+            if( print && nChildSweepBadPrinted < 20 )
             {
                 ++nChildSweepBadPrinted;
 
@@ -2427,6 +2443,36 @@ void refineBoundaryLayers::generateNewCells()
     label nGeneratedMalformedFaces = 0;
 
     cellEdgeUse<label> edgeUse;
+
+    //- the cells with an edge that is not in two of their faces, or with a face that is none; the points
+    //  of a face: n = sizeOf(faceI), pointOf(faceI, i)
+    auto openCells =
+    [&](const label nFaces, const auto& sizeOf, const auto& pointOf) -> std::vector<label>
+    {
+        std::vector<label> open;
+        gatherInOrder<label>(cells.size(), open, [&](const label cellI, std::vector<label>& mine)
+        {
+            static thread_local cellEdgeUse<label> use;
+            use.clear();
+            bool good = true;
+            const cell& c = cells[cellI];
+            for(label cfI=0; good && cfI<c.size(); ++cfI)
+            {
+                const label faceI = c[cfI];
+                const label nPts = faceI >= 0 && faceI < nFaces ? label(sizeOf(faceI)) : 0;
+                good = nPts > 2;
+                for(label pI=0; good && pI<nPts; ++pI)
+                {
+                    const label a = pointOf(faceI, pI), b = pointOf(faceI, (pI+1)%nPts);
+                    good = a != b;
+                    use.add(a, b);
+                }
+            }
+            if( good ) use.forEach([&](const auto&, const label uses) { if( uses != 2 ) good = false; });
+            if( !good ) mine.push_back(cellI);
+        });
+        return open;
+    };
 
     auto auditGeneratedChild =
     [&]
@@ -2506,6 +2552,7 @@ void refineBoundaryLayers::generateNewCells()
         return !bad;
     };
 
+    part_.next("new cells: front optimizer");
     // ==================================================================
     // CFMITCH V2.9a PROSPECTIVE FRONT OPTIMIZER
     //
@@ -2543,11 +2590,23 @@ void refineBoundaryLayers::generateNewCells()
             mesh_.boundaries()[0].patchStart();
 
 
+        // The ordinary type-1 path also runs when the optional front
+        // census is disabled. Screen the actual oriented children here.
+        // Only additional face-driven trials need a shared-face index.
+        struct FrontClearance
+        {
+            using Key=std::vector<label>;
+            std::map<Key,point> previous;
+            std::set<Key> bad;
+            std::vector<scalar> volumes;
+        };
         struct V29Score
         {
             label invalid;
             label negative;
             label badPyr;
+            bool screen=false, folded=false;
+            FrontClearance* front=nullptr;
 
             scalar negMag;
             scalar minPyr;
@@ -2570,14 +2629,52 @@ void refineBoundaryLayers::generateNewCells()
         // temporary DynList faces rather than committed mesh faces.
         // --------------------------------------------------------------
 
+        // Prospective columns can share split-edge points. Virtual line
+        // searches in the parallel census must never edit the live field.
+        // All geometric tests within one trial use this same local overlay.
+        using TrialRow = std::map<label,point>;
+        struct PointView
+        {
+            const pointFieldPMG& live;
+            const TrialRow* trial;
+            const point& operator[](label i) const
+            {
+                if( trial )
+                {
+                    const auto it=trial->find(i);
+                    if( it!=trial->end() ) return it->second;
+                }
+                return live[i];
+            }
+        };
+
+        // The moved points of the trial a thread is at; none: the mesh as it is.
+        std::vector<const TrialRow*> rowsMoved(threadBudget::requested(), nullptr);
+        auto pointNow = [&](const label pointI) -> const point&
+        {
+            # ifdef USE_OMP
+            const TrialRow* const moved = rowsMoved[omp_get_thread_num()];
+            # else
+            const TrialRow* const moved = rowsMoved[0];
+            # endif
+            return PointView{v29Points, moved}[pointI];
+        };
+
         auto v29FaceCentreArea =
         [&]
         (
             const auto& f,
             vector& fCtr,
-            vector& fArea
+            vector& fArea,
+            const TrialRow* trial=nullptr
         ) -> bool
         {
+            # ifdef USE_OMP
+                const TrialRow* const moved = rowsMoved[omp_get_thread_num()];
+                # else
+                const TrialRow* const moved = rowsMoved[0];
+                # endif
+                const PointView coords{v29Points, trial ? trial : moved};
             const label nFp =
                 f.size();
 
@@ -2587,13 +2684,13 @@ void refineBoundaryLayers::generateNewCells()
             if( nFp == 3 )
             {
                 const point& p0 =
-                    v29Points[f[0]];
+                    coords[f[0]];
 
                 const point& p1 =
-                    v29Points[f[1]];
+                    coords[f[1]];
 
                 const point& p2 =
-                    v29Points[f[2]];
+                    coords[f[2]];
 
                 fArea =
                     scalar(0.5)
@@ -2615,7 +2712,7 @@ void refineBoundaryLayers::generateNewCells()
             point pAvg(vector::zero);
 
             for(label fpI=0; fpI<nFp; ++fpI)
-                pAvg += v29Points[f[fpI]];
+                pAvg += coords[f[fpI]];
 
             pAvg /= scalar(nFp);
 
@@ -2627,10 +2724,10 @@ void refineBoundaryLayers::generateNewCells()
                     (fpI+1)%nFp;
 
                 const point& fp =
-                    v29Points[f[fpI]];
+                    coords[f[fpI]];
 
                 const point& fpNext =
-                    v29Points[f[nextI]];
+                    coords[f[nextI]];
 
                 sumA +=
                     (fpNext-fp)^(pAvg-fp);
@@ -2656,10 +2753,10 @@ void refineBoundaryLayers::generateNewCells()
                     (fpI+1)%nFp;
 
                 const point& fp =
-                    v29Points[f[fpI]];
+                    coords[f[fpI]];
 
                 const point& fpNext =
-                    v29Points[f[nextI]];
+                    coords[f[nextI]];
 
                 const vector a =
                     (fpNext-fp)^(pAvg-fp);
@@ -2722,7 +2819,10 @@ void refineBoundaryLayers::generateNewCells()
         [&]
         (
             const auto& childFaces,
-            V29Score& score
+            V29Score& score,
+            point* centre=nullptr,
+            const label shared=-1,
+            const point* across=nullptr
         ) -> bool
         {
             const label nCf =
@@ -2837,6 +2937,8 @@ void refineBoundaryLayers::generateNewCells()
             }
 
 
+            if( centre ) *centre=cellCtr;
+            if( score.front ) score.front->volumes.push_back(cellVol);
             // With outward cell-local orientation:
             //
             //     Sf & (Cf-C) / 3
@@ -2864,6 +2966,29 @@ void refineBoundaryLayers::generateNewCells()
 
                 if( pyrMargin < -SMALL )
                     ++score.badPyr;
+
+                if( score.screen || score.front )
+                {
+                    const auto& side=childFaces[cfI];
+                    const point* other=cfI==shared ? across : nullptr;
+                    FrontClearance::Key key;
+                    if( score.front )
+                    {
+                        forAll(side,vi) key.push_back(side[vi]);
+                        std::sort(key.begin(),key.end());
+                        const auto slot=score.front->previous.emplace(key,cellCtr);
+                        if( !slot.second ) other=&slot.first->second;
+                    }
+                    if( !localRepair::clearAtCentres
+                        (
+                            side.size(),[&](label i) -> const point& { return pointNow(side[i]); },
+                            faceCtr[cfI],cellCtr,other,1e-7*Foam::sqrt(mag(faceArea[cfI]))
+                        ) )
+                    {
+                        score.folded=true;
+                        if( score.front ) score.front->bad.insert(key);
+                    }
+                }
             }
 
             return true;
@@ -3071,7 +3196,8 @@ void refineBoundaryLayers::generateNewCells()
                     10
                 >,
                 64
-            >& children
+            >& children,
+            label* firstCap=nullptr
         ) -> bool
         {
             children.clear();
@@ -3155,14 +3281,7 @@ void refineBoundaryLayers::generateNewCells()
             ) -> const point&
             {
                 return
-                    v29Points
-                    [
-                        rowPointLabel
-                        (
-                            hairI,
-                            rowI
-                        )
-                    ];
+                    pointNow(rowPointLabel(hairI, rowI));
             };
 
 
@@ -3389,6 +3508,7 @@ void refineBoundaryLayers::generateNewCells()
 
                 children[childI][coreFaceI] =
                     coreFace;
+                if( firstCap && childI+1==children.size() ) *firstCap=coreFaceI;
             }
 
 
@@ -3624,25 +3744,19 @@ void refineBoundaryLayers::generateNewCells()
                 64
             > children;
 
-            if
-            (
-                !v29BuildOrientedType1Children
-                (
-                    parentCellI,
-                    children
-                )
-            )
+            label cap=-1;
+            if( !v29BuildOrientedType1Children(parentCellI,children,&cap) || !children.size() )
                 return false;
-
-            return
-                v29EvaluateChild
-                (
-                    children
-                    [
-                        children.size()-1
-                    ],
-                    score
-                );
+            // A one-sided test can miss a first cap whose two cells
+            // require opposite diagonals. Keep the original hard score
+            // confined to the wall child when obtaining the other centre.
+            const label last=children.size()-1;
+            point across;
+            V29Score next;
+            const bool both=last>0 && cap>=0
+                && v29EvaluateChild(children[last-1],next,&across)
+                && !next.invalid && !next.negative;
+            return v29EvaluateChild(children[last],score,nullptr,cap,both ? &across : nullptr);
         };
 
 
@@ -3650,55 +3764,34 @@ void refineBoundaryLayers::generateNewCells()
         // newFace -> source original face.
         // --------------------------------------------------------------
 
-        labelList v29NewFaceSource
-        (
-            newFaces_.size(),
-            -1
-        );
-
-        for
-        (
-            label sourceFaceI=0;
-            sourceFaceI<label(facesFromFace_.size());
-            ++sourceFaceI
-        )
-        {
-            forAllRow
-            (
-                facesFromFace_,
-                sourceFaceI,
-                dfI
-            )
+        sectionTimer front_;
+        front_.next("front: sources");
+        // (the first of them, should a face come from two)
+        std::vector<label> v29NewFaceSource;
+        fillList(v29NewFaceSource, newFaces_.size(), label(-1));
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(facesFromFace_.size())) schedule(static)
+        # endif
+        for(label sourceFaceI=0; sourceFaceI<label(facesFromFace_.size()); ++sourceFaceI)
+            forAllRow(facesFromFace_, sourceFaceI, dfI)
             {
-                const label newFaceI =
-                    facesFromFace_
-                    (
-                        sourceFaceI,
-                        dfI
-                    );
-
-                if
+                const label newFaceI = facesFromFace_(sourceFaceI, dfI);
+                if( newFaceI < 0 || newFaceI >= label(v29NewFaceSource.size()) ) continue;
+                label was = __atomic_load_n(&v29NewFaceSource[newFaceI], __ATOMIC_RELAXED);
+                while
                 (
-                    newFaceI >= 0
-                 && newFaceI <
-                    label(v29NewFaceSource.size())
-                 && v29NewFaceSource[newFaceI] < 0
-                )
-                {
-                    v29NewFaceSource[newFaceI] =
-                        sourceFaceI;
-                }
+                    (was < 0 || was > sourceFaceI)
+                 && !__atomic_compare_exchange_n
+                    (
+                        &v29NewFaceSource[newFaceI], &was, sourceFaceI, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED
+                    )
+                ) {}
             }
-        }
-
 
         // Point -> generated face reverse addressing.
         VRWGraph v29PointNewFaces;
 
-        v29PointNewFaces.reverseAddressing
-        (
-            newFaces_
-        );
+        VRWGraphSMPModifier(v29PointNewFaces).reverseAddressing(newFaces_);
 
 
         auto v29AffectedParents =
@@ -3883,11 +3976,11 @@ void refineBoundaryLayers::generateNewCells()
         // hard validity failure.  It is an anisotropy-sensitive quality
         // heuristic and belongs in the later bounded quality contract.
         //
-        // A virtual backtrack moves only the proposed CORE row of the first
-        // failing interval toward its accepted WALL row.  Every point is
-        // restored immediately; V5.2a changes neither geometry nor topology.
+        // A virtual backtrack projects only the proposed core row in
+        // private storage. V5.9a can commit rows when explicitly selected
+        // or implied by a legacy dictionary.
         // ==============================================================
-        if( cfmitchV52aFrontCensus_ )
+        if( cfmitchV52aFrontCensus_ || repairLayerRows_ )
         {
             scopeTimer v52aTimer("generateNewCells: V5.2a front census");
             sectionTimer v52aSections;
@@ -3898,7 +3991,7 @@ void refineBoundaryLayers::generateNewCells()
                 (
                     "refineBoundaryLayers::generateNewCells"
                 )
-                    << "CFMitch V5.2a currently requires a serial run"
+                    << "Sheet row repair and front inspection require a single process"
                     << exit(FatalError);
             }
 
@@ -3910,8 +4003,9 @@ void refineBoundaryLayers::generateNewCells()
                 << " invocation=" << v52aInvocation
                 << " stage=preV29Prospective"
                 << " marchOrder=wallToCore"
-                << " diagnosticOnly=true"
-                << " exactRollbackNotRequired=true"
+                << " census=" << Switch(cfmitchV52aFrontCensus_)
+                << " repairLayerRows=" << Switch(repairLayerRows_)
+                << " diagnosticOnly=" << Switch(!repairLayerRows_ && !cfmitchV52bApplyFrontCaps_)
                 << endl;
 
             const scalar v52aTetTolerance = sqr(small);
@@ -3978,14 +4072,15 @@ void refineBoundaryLayers::generateNewCells()
                 const auto& f,
                 const point& cellCentre,
                 const bool ownerSide,
-                const label baseI
+                const label baseI,
+                const TrialRow* trial
             ) -> scalar
             {
+                const PointView coords{v29Points,trial};
                 if( f.size() < 3 || baseI < 0 || baseI >= f.size() )
                     return -GREAT;
 
-                const point& base = v29Points[f[baseI]];
-                scalar minQuality = GREAT;
+                const point& base = coords[f[baseI]];
 
                 for(label tetI=1; tetI<f.size()-1; ++tetI)
                 {
@@ -3997,36 +4092,22 @@ void refineBoundaryLayers::generateNewCells()
                     const label bI =
                         ownerSide ? f[nextPtI] : f[facePtI];
 
-                    const scalar quality =
-                        tetPointRef
-                        (
-                            cellCentre,
-                            base,
-                            v29Points[aI],
-                            v29Points[bI]
-                        ).quality();
-
-                    if( !std::isfinite(quality) )
-                        return -GREAT;
-
-                    minQuality = Foam::min(minQuality, quality);
-
-                    // Callers only test min > v52aTetTolerance: once a tet
-                    // fails, the remaining ones cannot change the answer.
-                    if( !(minQuality > v52aTetTolerance) )
-                        return minQuality;
+                    // (callers only ask whether it is above v52aTetTolerance)
+                    if( tetSide(cellCentre, base, coords[aI], coords[bI]) <= 0 ) return -GREAT;
                 }
 
-                return minQuality;
+                return GREAT;
             };
 
             auto v52aMeasureChild =
             [&]
             (
                 const auto& childFaces,
-                V52aChildMetrics& metrics
+                V52aChildMetrics& metrics,
+                const TrialRow* trial=nullptr
             ) -> bool
             {
+                const PointView coords{v29Points,trial};
                 metrics = V52aChildMetrics();
 
                 const label nChildFaces = childFaces.size();
@@ -4048,7 +4129,7 @@ void refineBoundaryLayers::generateNewCells()
                         (
                             childFaces[faceI],
                             faceCentres[faceI],
-                            faceAreas[faceI]
+                            faceAreas[faceI], trial
                         )
                     )
                     {
@@ -4150,22 +4231,13 @@ void refineBoundaryLayers::generateNewCells()
                     // owner-side sign convention (valid quality < -tol).
                     forAll(f, facePointI)
                     {
-                        const scalar edgeQuality =
-                            tetPointRef
-                            (
-                                v29Points[f[facePointI]],
-                                v29Points
-                                [
-                                    f[(facePointI + 1) % f.size()]
-                                ],
-                                faceCentres[faceI],
-                                metrics.centre
-                            ).quality();
-
                         if
                         (
-                            !std::isfinite(edgeQuality)
-                         || edgeQuality > -v52aTetTolerance
+                            tetSide
+                            (
+                                coords[f[facePointI]], coords[f[(facePointI + 1) % f.size()]],
+                                faceCentres[faceI], metrics.centre
+                            ) >= 0
                         )
                         {
                             badFaceTet = true;
@@ -4183,7 +4255,7 @@ void refineBoundaryLayers::generateNewCells()
                                 f,
                                 metrics.centre,
                                 true,
-                                baseI
+                                baseI, trial
                             )
                         );
                         if( bestBase > v52aTetTolerance )
@@ -4201,19 +4273,36 @@ void refineBoundaryLayers::generateNewCells()
                 return metrics.invalid == 0;
             };
 
-            auto v52aInterfaceMetrics =
+            // (the face of coreChild that it shares with wallChild; -1 where
+            // there is none, or more than one)
+            auto v52aSharedFace =
+            [&](const auto& coreChild, const auto& wallChild) -> label
+            {
+                label coreFaceI = -1, matches = 0;
+                forAll(coreChild, cfI)
+                    forAll(wallChild, wfI)
+                        if( help::areFacesEqual(coreChild[cfI], wallChild[wfI]) )
+                        {
+                            coreFaceI = cfI;
+                            ++matches;
+                        }
+                return matches == 1 ? coreFaceI : label(-1);
+            };
+
+            // (f: that face, as coreChild has it)
+            auto v52aMeasureInterface =
             [&]
             (
-                const auto& coreChild,
+                const auto& f,
                 const point& coreCentre,
-                const auto& wallChild,
                 const point& wallCentre,
                 label& invalid,
                 label& badSharedTet,
                 label& severeNonOrth,
                 label& nonOrthError,
                 scalar& angle,
-                scalar& bestShared
+                scalar& bestShared,
+                const TrialRow* trial=nullptr
             )
             {
                 invalid = 0;
@@ -4223,39 +4312,10 @@ void refineBoundaryLayers::generateNewCells()
                 angle = scalar(0);
                 bestShared = -GREAT;
 
-                label coreFaceI = -1;
-                label matches = 0;
-
-                forAll(coreChild, cfI)
-                {
-                    forAll(wallChild, wfI)
-                    {
-                        if
-                        (
-                            help::areFacesEqual
-                            (
-                                coreChild[cfI],
-                                wallChild[wfI]
-                            )
-                        )
-                        {
-                            coreFaceI = cfI;
-                            ++matches;
-                        }
-                    }
-                }
-
-                if( matches != 1 || coreFaceI < 0 )
-                {
-                    invalid = 1;
-                    return;
-                }
-
-                const auto& f = coreChild[coreFaceI];
                 vector faceCentre(vector::zero);
                 vector faceArea(vector::zero);
 
-                if( !v29FaceCentreArea(f, faceCentre, faceArea) )
+                if( !v29FaceCentreArea(f, faceCentre, faceArea, trial) )
                 {
                     invalid = 1;
                     return;
@@ -4264,13 +4324,13 @@ void refineBoundaryLayers::generateNewCells()
                 forAll(f, baseI)
                 {
                     const scalar coreQuality =
-                        v52aMinFaceTetQuality(f, coreCentre, true, baseI);
+                        v52aMinFaceTetQuality(f, coreCentre, true, baseI, trial);
                     const scalar commonQuality =
                         (coreQuality > v52aTetTolerance)
                       ? Foam::min
                         (
                             coreQuality,
-                            v52aMinFaceTetQuality(f, wallCentre, false, baseI)
+                            v52aMinFaceTetQuality(f, wallCentre, false, baseI, trial)
                         )
                       : coreQuality;
 
@@ -4298,6 +4358,40 @@ void refineBoundaryLayers::generateNewCells()
                     nonOrthError = 1;
                 else if( orthogonality < v52aSevereCos )
                     severeNonOrth = 1;
+            };
+
+            auto v52aInterfaceMetrics =
+            [&]
+            (
+                const auto& coreChild,
+                const point& coreCentre,
+                const auto& wallChild,
+                const point& wallCentre,
+                label& invalid,
+                label& badSharedTet,
+                label& severeNonOrth,
+                label& nonOrthError,
+                scalar& angle,
+                scalar& bestShared,
+                const TrialRow* trial=nullptr
+            )
+            {
+                const label coreFaceI = v52aSharedFace(coreChild, wallChild);
+                if( coreFaceI < 0 )
+                {
+                    invalid = 1;
+                    badSharedTet = 0;
+                    severeNonOrth = 0;
+                    nonOrthError = 0;
+                    angle = scalar(0);
+                    bestShared = -GREAT;
+                    return;
+                }
+                v52aMeasureInterface
+                (
+                    coreChild[coreFaceI], coreCentre, wallCentre,
+                    invalid, badSharedTet, severeNonOrth, nonOrthError, angle, bestShared, trial
+                );
             };
 
             auto v52aChildFailureMask =
@@ -4544,21 +4638,22 @@ void refineBoundaryLayers::generateNewCells()
             //   * preserve row 0 and row 1/h1;
             //   * move an entire failed layer row coherently;
             //   * require the target interface to become shared-base clean;
-            //   * require the SEED column shared-failure population to fall;
-            //   * require the complete affected-parent shared-failure
-            //     population to fall;
+            //   * reduce shared-base or one-sided face failures without
+            //     increasing either, on the seed and affected parents;
             //   * permit no increase in concavity, one-sided face-tet
             //     failures or >70-degree BL interfaces;
             //   * preserve positive child volume;
             //   * pass the existing V2.9 full affected-parent
             //     volume/pyramid hard gate;
             //   * commit only after every gate passes;
-            //   * rescan and repeat, making shared-failure count monotonic.
+            //   * rescan and repeat, with a strict decrease in total defects.
             //
             // Topology is unchanged here. V5.7 remains downstream as the
             // topology escape for survivors.
             // ==========================================================
 
+            if( repairLayerRows_ )
+            {
             const scalar v59aFractions[] =
             {
                 scalar(0.02),
@@ -4582,7 +4677,7 @@ void refineBoundaryLayers::generateNewCells()
             label v59aColumnsSeen = 0;
             label v59aColumnsEligible = 0;
             label v59aColumnsChanged = 0;
-            label v59aColumnsFullyCleaned = 0;
+            label v59aColumnsFullyCleaned = 0, faceOnlyAccepted = 0;
 
             label v59aH1Protected = 0;
             label v59aAffectedUnsupported = 0;
@@ -4614,210 +4709,151 @@ void refineBoundaryLayers::generateNewCells()
             label v59aAffectedSharedAfter = 0;
 
 
-            struct V59aSoftScore
+            // ----------------------------------------------------------
+            // The prospective cells of a column and of every coarse cell its
+            // split edges touch, with their quality. Which points a cell has
+            // does not change here, so the cells are made once; a row that is
+            // tried moves the points of one row, so only the cells with such
+            // a point, and the faces between two layer cells next to them,
+            // are measured again.
+            //
+            //   type 0: one exact replacement cell;
+            //   type 1: the prospective layer cells and the faces they share;
+            //   type 2 and 3: not supported (fail closed).
+            // ----------------------------------------------------------
+            struct V59aCells
             {
-                label invalid;
-                label concave;
-                label faceTet;
-                label sharedTet;
-                label severe;
-                label nonOrthError;
+                typedef DynList<DynList<DynList<label,8>,10>,64> children;
 
-                V59aSoftScore()
-                :
-                    invalid(0),
-                    concave(0),
-                    faceTet(0),
-                    sharedTet(0),
-                    severe(0),
-                    nonOrthError(0)
-                {}
+                struct quality
+                {
+                    V52aChildMetrics cell;
+                    // the face shared with the next cell of the column
+                    label badShared, severe;
+                    quality() : badShared(0), severe(0) {}
+                };
+
+                std::vector<children> cells;    // kept for the next column
+                label nCells, seed;             // seed: the column itself
+                std::vector<label> first;       // first child of each cell
+                std::vector<label> cellOf;
+                std::vector<label> shared;      // -1: the last of its column
+                std::vector<quality> now, tried;
+                std::vector<char> moved, touched;
+                std::vector<label> toMeasure, faces;
+                // sums over every cell
+                label concave, faceTet, sharedTet, severe;
+                scalar minVolume;
+
+                V59aCells() : nCells(0), seed(-1), concave(0), faceTet(0), sharedTet(0), severe(0), minVolume(GREAT) {}
+
+                const DynList<DynList<label,8>,10>& child(const label i) const { return cells[cellOf[i]][i - first[cellOf[i]]]; }
             };
 
-
-            // ----------------------------------------------------------
-            // Complete BL-soft quality of every coarse parent touched by
-            // the candidate seed edges.
-            //
-            // Type-0:
-            //   one exact replacement cell.
-            //
-            // Type-1:
-            //   all exact prospective BL children plus every completed
-            //   cross-layer shared interface.
-            //
-            // Type-2/3:
-            //   fail closed.
-            // ----------------------------------------------------------
-            auto v59aEvaluateAffectedSoft =
-            [&]
-            (
-                const std::set<label>& affected,
-                V59aSoftScore& score
-            ) -> bool
+            // (false: a cell of negative volume or with a face on the wrong
+            // side of its centre, or a cell that cannot be measured)
+            auto v59aSound = [&](const V52aChildMetrics& m) -> bool
             {
-                score = V59aSoftScore();
+                return !(v52aChildFailureMask(m) & v52aHardFailureBits);
+            };
 
-                for
+            // (false: the two cells on either side cannot be told apart, or
+            // lie at 90 degrees or more)
+            auto v59aMeasureShared =
+            [&](const V59aCells& w, const label i, const point& centre, const point& next, V59aCells::quality& q) -> bool
+            {
+                label invalid = 0, nonOrthError = 0;
+                scalar angle = scalar(0), bestShared = -GREAT;
+                v52aMeasureInterface
                 (
-                    std::set<label>::const_iterator
-                        cIt=affected.begin();
-                    cIt!=affected.end();
-                    ++cIt
-                )
+                    w.child(i)[w.shared[i]], centre, next,
+                    invalid, q.badShared, q.severe, nonOrthError, angle, bestShared
+                );
+                return !invalid && !nonOrthError;
+            };
+
+            // The cells themselves; false where one is not supported
+            auto v59aLoad =
+            [&](const std::set<label>& affected, const label seedCellI, V59aCells& w) -> bool
+            {
+                w.nCells = 0;
+                w.seed = -1;
+                w.first.clear();
+                w.cellOf.clear();
+                w.shared.clear();
+                for(const label cellI : affected)
                 {
-                    const label cellI = *cIt;
-
-                    if
-                    (
-                        cellI < 0
-                     || cellI >= nCells
-                    )
-                    {
-                        ++score.invalid;
+                    if( cellI < 0 || cellI >= nCells )
                         return false;
+                    if( label(w.cells.size()) <= w.nCells )
+                        w.cells.resize(w.nCells + 1);
+                    V59aCells::children& ch = w.cells[w.nCells];
+                    // (a list made shorter keeps what it held: emptied down
+                    // to the faces, as a new one is)
+                    forAll(ch, i)
+                    {
+                        forAll(ch[i], fI)
+                            ch[i][fI].clear();
+                        ch[i].clear();
                     }
-
                     if( refType[cellI] == 0 )
                     {
-                        DynList
-                        <
-                            DynList<label,8>,
-                            10
-                        > childFaces;
-
-                        if
-                        (
-                            !v29BuildType0Cell
-                            (
-                                cellI,
-                                childFaces
-                            )
-                        )
-                        {
-                            ++score.invalid;
+                        ch.setSize(1);
+                        if( !v29BuildType0Cell(cellI, ch[0]) )
                             return false;
-                        }
-
-                        V52aChildMetrics metrics;
-
-                        if
-                        (
-                            !v52aMeasureChild
-                            (
-                                childFaces,
-                                metrics
-                            )
-                        )
-                        {
-                            ++score.invalid;
-                            return false;
-                        }
-
-                        score.concave += metrics.concave;
-                        score.faceTet += metrics.badFaceTet;
-
-                        continue;
                     }
-
-                    if( refType[cellI] != 1 )
-                    {
-                        ++score.invalid;
+                    else if( refType[cellI] != 1 || !v29BuildOrientedType1Children(cellI, ch) || !ch.size() )
                         return false;
-                    }
-
-                    DynList
-                    <
-                        DynList
-                        <
-                            DynList<label,8>,
-                            10
-                        >,
-                        64
-                    > children;
-
-                    if
-                    (
-                        !v29BuildOrientedType1Children
-                        (
-                            cellI,
-                            children
-                        )
-                     || children.size() == 0
-                    )
+                    if( cellI == seedCellI )
+                        w.seed = w.nCells;
+                    w.first.push_back(label(w.cellOf.size()));
+                    forAll(ch, i)
                     {
-                        ++score.invalid;
-                        return false;
-                    }
-
-                    List<V52aChildMetrics>
-                        metrics(children.size());
-
-                    forAll(children, childI)
-                    {
-                        if
-                        (
-                            !v52aMeasureChild
-                            (
-                                children[childI],
-                                metrics[childI]
-                            )
-                        )
-                        {
-                            ++score.invalid;
-                            return false;
-                        }
-
-                        score.concave +=
-                            metrics[childI].concave;
-
-                        score.faceTet +=
-                            metrics[childI].badFaceTet;
-                    }
-
-                    for
-                    (
-                        label childI=0;
-                        childI<label(children.size())-1;
-                        ++childI
-                    )
-                    {
-                        label invalid = 0;
-                        label badShared = 0;
-                        label severe = 0;
-                        label nonOrthError = 0;
-                        scalar angle = scalar(0);
-                        scalar bestShared = -GREAT;
-
-                        v52aInterfaceMetrics
-                        (
-                            children[childI],
-                            metrics[childI].centre,
-                            children[childI+1],
-                            metrics[childI+1].centre,
-                            invalid,
-                            badShared,
-                            severe,
-                            nonOrthError,
-                            angle,
-                            bestShared
-                        );
-
-                        score.invalid += invalid;
-                        score.sharedTet += badShared;
-                        score.severe += severe;
-                        score.nonOrthError += nonOrthError;
-
-                        if
-                        (
-                            invalid
-                         || nonOrthError
-                        )
+                        w.cellOf.push_back(w.nCells);
+                        w.shared.push_back(i + 1 < ch.size() ? v52aSharedFace(ch[i], ch[i + 1]) : label(-1));
+                        if( i + 1 < ch.size() && w.shared.back() < 0 )
                             return false;
                     }
+                    ++w.nCells;
                 }
+                const std::size_t n = w.cellOf.size();
+                w.first.push_back(label(n));
+                w.now.assign(n, V59aCells::quality());
+                w.tried.resize(n);
+                w.moved.assign(n, 0);
+                w.touched.assign(n, 0);
+                return w.seed >= 0;
+            };
 
-                return score.invalid == 0;
+            // The quality of every cell as it is; false where one is unsound
+            auto v59aMeasureAll = [&](V59aCells& w) -> bool
+            {
+                const label n = w.cellOf.size();
+                w.minVolume = GREAT;
+                for(label i = 0; i < n; ++i)
+                {
+                    if( !v52aMeasureChild(w.child(i), w.now[i].cell) || !v59aSound(w.now[i].cell) )
+                        return false;
+                    w.minVolume = Foam::min(w.minVolume, w.now[i].cell.volume);
+                }
+                return true;
+            };
+
+            // ... and of every face between two layer cells of one column
+            auto v59aMeasureAllShared = [&](V59aCells& w) -> bool
+            {
+                const label n = w.cellOf.size();
+                w.concave = w.faceTet = w.sharedTet = w.severe = 0;
+                for(label i = 0; i < n; ++i)
+                {
+                    if( w.shared[i] >= 0 && !v59aMeasureShared(w, i, w.now[i].cell.centre, w.now[i + 1].cell.centre, w.now[i]) )
+                        return false;
+                    w.concave += w.now[i].cell.concave;
+                    w.faceTet += w.now[i].cell.badFaceTet;
+                    w.sharedTet += w.now[i].badShared;
+                    w.severe += w.now[i].severe;
+                }
+                return true;
             };
 
 
@@ -4838,33 +4874,17 @@ void refineBoundaryLayers::generateNewCells()
             mesh_.owner();
             mesh_.neighbour();
             mesh_.points();
-            auto v59aColumnNeedsWork = [&](const label parentCellI) -> bool
+            // (the cells round the column are looked at afterwards: a cell
+            // has some nine columns round it and is measured once)
+            auto v59aHasBadRow = [&](const label parentCellI) -> bool
             {
                 // mirrors the serial pass up to its first "no bad row" exit
                 if( refType[parentCellI] != 1 )
                     return false;
                 DynList<DynList<DynList<label,8>,10>,64> children;
-                DynList<label,16> parentEdges;
-                if
-                (
-                    !v29Type1Edges(parentCellI, parentEdges)
-                 || !v29BuildOrientedType1Children(parentCellI, children)
-                 || children.size() < 2
-                )
+                if( !v29BuildOrientedType1Children(parentCellI, children) || children.size() < 2 )
                     return false;
                 const label requestedLayers = children.size();
-                std::set<label> affected;
-                if( !v29AffectedParents(parentEdges, affected) )
-                    return false;
-                V29Score initialHard;
-                if
-                (
-                    !v29EvaluateSet(affected, initialHard)
-                 || initialHard.invalid != 0
-                 || initialHard.negative != 0
-                 || initialHard.badPyr != 0
-                )
-                    return false;
                 List<V52aChildMetrics> baseMetrics(requestedLayers);
                 forAll(children, childI)
                 {
@@ -4889,7 +4909,8 @@ void refineBoundaryLayers::generateNewCells()
                     );
                     if( invalid || nonOrthError )
                         return false;
-                    if( badShared && wallStep > 1 )
+                    if( wallStep > 1 && (badShared || baseMetrics[coreChildI].badFaceTet
+                     || baseMetrics[wallChildI].badFaceTet) )
                         return true;     // a bad row: the serial pass will act
                 }
                 return false;
@@ -4902,7 +4923,7 @@ void refineBoundaryLayers::generateNewCells()
                 # pragma omp parallel for num_threads(nThreads) schedule(dynamic, 64)
                 # endif
                 for(label cellI = 0; cellI < nCells; ++cellI)
-                    v59aNeedsWork[cellI] = v59aColumnNeedsWork(cellI) ? 1 : 0;
+                    v59aNeedsWork[cellI] = v59aHasBadRow(cellI) ? 1 : 0;
             }
 
             // ==========================================================
@@ -4948,6 +4969,47 @@ void refineBoundaryLayers::generateNewCells()
             // parallel. Columns that were clean but whose affected cells a
             // commit has changed are scheduled in a further round. The result
             // does not depend on the number of threads.)
+            // Of the columns with a bad row those are repaired whose cells,
+            // and the cells round them, are all sound.
+            {
+                const int nThreads = threadBudget::requested();
+                std::vector<char> asked(nCells, 0), unsound(nCells, 0);
+                # ifdef USE_OMP
+                # pragma omp parallel num_threads(nThreads)
+                # endif
+                {
+                    # ifdef USE_OMP
+                    # pragma omp for schedule(static)
+                    # endif
+                    for(label cellI = 0; cellI < nCells; ++cellI)
+                        if( v59aNeedsWork[cellI] )
+                            for(const label c : v59aAffectedOf[cellI])
+                            {
+                                # ifdef USE_OMP
+                                # pragma omp atomic write
+                                # endif
+                                asked[c] = 1;
+                            }
+                    # ifdef USE_OMP
+                    # pragma omp for schedule(dynamic, 64)
+                    # endif
+                    for(label cellI = 0; cellI < nCells; ++cellI)
+                        if( asked[cellI] )
+                        {
+                            V29Score hard;
+                            unsound[cellI] =
+                                !v29EvaluateParent(cellI, hard) || hard.invalid || hard.negative || hard.badPyr;
+                        }
+                    # ifdef USE_OMP
+                    # pragma omp for schedule(static)
+                    # endif
+                    for(label cellI = 0; cellI < nCells; ++cellI)
+                        if( v59aNeedsWork[cellI] )
+                            for(const label c : v59aAffectedOf[cellI])
+                                if( unsound[c] )
+                                    v59aNeedsWork[cellI] = 0;
+                }
+            }
             std::vector<std::vector<label>> v59aLevels;
             std::vector<char> v59aScheduled(nCells, 0);
             auto v59aSchedule =
@@ -4994,6 +5056,7 @@ void refineBoundaryLayers::generateNewCells()
             v52aSections.next("census block: V5.9a row repair (colours)");
             std::vector<char> v59aChangedCell(nCells, 0);
             const int v59aThreads = threadBudget::requested();
+            std::vector<V59aCells> v59aWork(v59aThreads);
             for(std::size_t v59aLevelI = 0; v59aLevelI < v59aLevels.size(); ++v59aLevelI)
             {
             // (copied: the list grows when a further round is scheduled)
@@ -5001,7 +5064,7 @@ void refineBoundaryLayers::generateNewCells()
             const label v59aLevelSize = v59aLevel.size();
             # ifdef USE_OMP
             # pragma omp parallel for num_threads(v59aThreads) schedule(dynamic, 1) \
-                reduction(+: v59aColumnsSeen, v59aColumnsEligible, v59aColumnsChanged, v59aColumnsFullyCleaned, v59aH1Protected, v59aAffectedUnsupported, v59aBaselineHardReject, v59aPasses, v59aAttempts, v59aLocalPromising, v59aAccepted, v59aWallwardAccepted, v59aCorewardAccepted, v59aRejectRowInvalid, v59aRejectLocalHard, v59aRejectLocalSoft, v59aRejectLocalNoGain, v59aRejectAffectedHard, v59aRejectAffectedSoft, v59aRejectVolumeFloor, v59aNoProgress, v59aSeedSharedBefore, v59aSeedSharedAfter, v59aAffectedSharedBefore, v59aAffectedSharedAfter) \
+                reduction(+: v59aColumnsSeen, v59aColumnsEligible, v59aColumnsChanged, v59aColumnsFullyCleaned, faceOnlyAccepted, v59aH1Protected, v59aAffectedUnsupported, v59aBaselineHardReject, v59aPasses, v59aAttempts, v59aLocalPromising, v59aAccepted, v59aWallwardAccepted, v59aCorewardAccepted, v59aRejectRowInvalid, v59aRejectLocalHard, v59aRejectLocalSoft, v59aRejectLocalNoGain, v59aRejectAffectedHard, v59aRejectAffectedSoft, v59aRejectVolumeFloor, v59aNoProgress, v59aSeedSharedBefore, v59aSeedSharedAfter, v59aAffectedSharedBefore, v59aAffectedSharedAfter) \
                 reduction(max: v59aAcceptedMaxColumn)
             # endif
             for(label v59aTaskI = 0; v59aTaskI < v59aLevelSize; ++v59aTaskI)
@@ -5024,62 +5087,32 @@ void refineBoundaryLayers::generateNewCells()
 
                 ++v59aColumnsSeen;
 
-
-                DynList
-                <
-                    DynList<DynList<label,8>,10>,
-                    64
-                > children;
-
                 DynList<label,16> parentEdges;
-
-                if
-                (
-                    !v29Type1Edges
+                {
+                    DynList<DynList<DynList<label,8>,10>,64> children;
+                    if
                     (
-                        parentCellI,
-                        parentEdges
+                        !v29Type1Edges(parentCellI, parentEdges)
+                     || !v29BuildOrientedType1Children(parentCellI, children)
+                     || children.size() < 2
                     )
-                 || !v29BuildOrientedType1Children
-                    (
-                        parentCellI,
-                        children
-                    )
-                 || children.size() < 2
-                )
-                    continue;
-
-                const label requestedLayers =
-                    children.size();
+                        continue;
+                }
 
                 std::set<label> affected;
-
-                if
-                (
-                    !v29AffectedParents
-                    (
-                        parentEdges,
-                        affected
-                    )
-                )
+                if( !v29AffectedParents(parentEdges, affected) )
                 {
                     ++v59aAffectedUnsupported;
                     continue;
                 }
 
-                V29Score initialHard;
+                # ifdef USE_OMP
+                V59aCells& w = v59aWork[omp_get_thread_num()];
+                # else
+                V59aCells& w = v59aWork[0];
+                # endif
 
-                if
-                (
-                    !v29EvaluateSet
-                    (
-                        affected,
-                        initialHard
-                    )
-                 || initialHard.invalid != 0
-                 || initialHard.negative != 0
-                 || initialHard.badPyr != 0
-                )
+                if( !v59aLoad(affected, parentCellI, w) || !v59aMeasureAll(w) )
                 {
                     ++v59aBaselineHardReject;
                     continue;
@@ -5089,480 +5122,220 @@ void refineBoundaryLayers::generateNewCells()
 
                 label acceptedThisColumn = 0;
 
-                // Shared-tet count is strictly monotonic downward for every
-                // accepted transaction, therefore more passes than twice the
-                // number of layer interfaces should never be necessary.
-                const label maxPasses =
-                    2*requestedLayers + 2;
+                // the column's own cells, from core to wall
+                const label from = w.first[w.seed], to = w.first[w.seed + 1];
+                const label requestedLayers = to - from;
+                bool sharedMeasured = false, sound = true;
 
-                for
-                (
-                    label repairPass=0;
-                    repairPass<maxPasses;
-                    ++repairPass
-                )
+                // A step may now reduce one-sided failures alone. Keep
+                // the same bound on passes through a long layer stack.
+                const label maxPasses = 2*requestedLayers + 2;
+
+                for(label repairPass=0; repairPass<maxPasses; ++repairPass)
                 {
                     ++v59aPasses;
 
-                    List<V52aChildMetrics>
-                        baseMetrics(requestedLayers);
+                    // (measured once; a row that is accepted leaves its
+                    // measurements behind)
+                    if( !sharedMeasured )
+                    {
+                        for(label i = from; i < to - 1 && sound; ++i)
+                            sound = v59aMeasureShared(w, i, w.now[i].cell.centre, w.now[i + 1].cell.centre, w.now[i]);
+                        if( !sound )
+                        {
+                            ++v59aBaselineHardReject;
+                            break;
+                        }
+                    }
 
-                    bool seedHardClean = true;
+                    label baseConcave = 0, baseFaceTet = 0, baseShared = 0, baseSevere = 0;
+                    for(label i = from; i < to; ++i)
+                    {
+                        baseConcave += w.now[i].cell.concave;
+                        baseFaceTet += w.now[i].cell.badFaceTet;
+                        baseShared += w.now[i].badShared;
+                        baseSevere += w.now[i].severe;
+                    }
 
-                    label baseConcave = 0;
-                    label baseFaceTet = 0;
-                    label baseShared = 0;
-                    label baseSevere = 0;
-
+                    // A shared diagonal can work while one child has an
+                    // inverted centre triangle. Use the same prospective row
+                    // move and protect the first row.
                     DynList<label,32> badRows;
-
-                    forAll(children, childI)
+                    for(label wallStep=1; wallStep<requestedLayers; ++wallStep)
                     {
-                        if
-                        (
-                            !v52aMeasureChild
-                            (
-                                children[childI],
-                                baseMetrics[childI]
-                            )
-                        )
+                        const label core = to - 1 - wallStep;
+                        if( wallStep == 1 )
                         {
-                            seedHardClean = false;
-                            break;
+                            if( w.now[core].badShared )
+                                ++v59aH1Protected;
                         }
-
-                        if
+                        else if
                         (
-                            v52aChildFailureMask
-                            (
-                                baseMetrics[childI]
-                            )
-                          & v52aHardFailureBits
+                            w.now[core].badShared
+                         || w.now[core].cell.badFaceTet
+                         || w.now[core + 1].cell.badFaceTet
                         )
-                        {
-                            seedHardClean = false;
-                            break;
-                        }
-
-                        baseConcave +=
-                            baseMetrics[childI].concave;
-
-                        baseFaceTet +=
-                            baseMetrics[childI].badFaceTet;
-                    }
-
-                    bool h1Bad = false;
-
-                    if( seedHardClean )
-                    {
-                        for
-                        (
-                            label wallStep=1;
-                            wallStep<requestedLayers;
-                            ++wallStep
-                        )
-                        {
-                            const label coreChildI =
-                                requestedLayers
-                              - 1
-                              - wallStep;
-
-                            const label wallChildI =
-                                coreChildI + 1;
-
-                            label invalid = 0;
-                            label badShared = 0;
-                            label severe = 0;
-                            label nonOrthError = 0;
-                            scalar angle = scalar(0);
-                            scalar bestShared = -GREAT;
-
-                            v52aInterfaceMetrics
-                            (
-                                children[coreChildI],
-                                baseMetrics[coreChildI].centre,
-                                children[wallChildI],
-                                baseMetrics[wallChildI].centre,
-                                invalid,
-                                badShared,
-                                severe,
-                                nonOrthError,
-                                angle,
-                                bestShared
-                            );
-
-                            if
-                            (
-                                invalid
-                             || nonOrthError
-                            )
-                            {
-                                seedHardClean = false;
-                                break;
-                            }
-
-                            baseShared += badShared;
-                            baseSevere += severe;
-
-                            if( badShared )
-                            {
-                                if( wallStep == 1 )
-                                    h1Bad = true;
-                                else
-                                    badRows.append(wallStep);
-                            }
-                        }
-                    }
-
-                    if( h1Bad )
-                        ++v59aH1Protected;
-
-                    if( !seedHardClean )
-                    {
-                        ++v59aBaselineHardReject;
-                        break;
+                            badRows.append(wallStep);
                     }
 
                     if( badRows.size() == 0 )
                     {
-                        if( acceptedThisColumn > 0 )
+                        if( acceptedThisColumn > 0 && !baseFaceTet && !baseShared )
                             ++v59aColumnsFullyCleaned;
-
                         break;
                     }
 
                     v59aSeedSharedBefore += baseShared;
 
-                    V29Score baseAffectedHard;
-
-                    if
-                    (
-                        !v29EvaluateSet
-                        (
-                            affected,
-                            baseAffectedHard
-                        )
-                     || baseAffectedHard.invalid != 0
-                     || baseAffectedHard.negative != 0
-                     || baseAffectedHard.badPyr != 0
-                    )
+                    if( !sharedMeasured )
                     {
-                        ++v59aBaselineHardReject;
-                        break;
+                        if( !v59aMeasureAllShared(w) )
+                        {
+                            ++v59aBaselineHardReject;
+                            break;
+                        }
+                        sharedMeasured = true;
                     }
 
-                    V59aSoftScore baseAffectedSoft;
-
-                    if
-                    (
-                        !v59aEvaluateAffectedSoft
-                        (
-                            affected,
-                            baseAffectedSoft
-                        )
-                     || baseAffectedSoft.nonOrthError != 0
-                    )
-                    {
-                        ++v59aBaselineHardReject;
-                        break;
-                    }
-
-                    v59aAffectedSharedBefore +=
-                        baseAffectedSoft.sharedTet;
+                    v59aAffectedSharedBefore += w.sharedTet;
 
                     bool acceptedPass = false;
 
-                    for
-                    (
-                        label badRowI=0;
-                        badRowI<label(badRows.size())
-                     && !acceptedPass;
-                        ++badRowI
-                    )
+                    for(label badRowI=0; badRowI<label(badRows.size()) && !acceptedPass; ++badRowI)
                     {
-                        const label failedRow =
-                            badRows[badRowI];
+                        const label failedRow = badRows[badRowI];
 
-                        const label coreChildI =
-                            requestedLayers
-                          - 1
-                          - failedRow;
-
-                        const label wallChildI =
-                            coreChildI + 1;
-
-                        if
-                        (
-                            failedRow < 2
-                         || coreChildI < 0
-                         || wallChildI < 0
-                         || coreChildI >= requestedLayers
-                         || wallChildI >= requestedLayers
-                        )
-                        {
-                            ++v59aRejectRowInvalid;
-                            continue;
-                        }
-
-                        std::map<label,point>
-                            originalRow;
-
+                        // the points of this row, where they are now
+                        DynList<std::pair<label,point>,16> row;
                         bool rowValid = true;
-
                         forAll(parentEdges, edgeI)
                         {
-                            const label seI =
-                                parentEdges[edgeI];
-
+                            const label seI = parentEdges[edgeI];
                             if
                             (
                                 seI < 0
                              || seI >= label(splitEdges_.size())
-                             || seI >=
-                                label
-                                (
-                                    newVerticesForSplitEdge_.
-                                        size()
-                                )
+                             || seI >= label(newVerticesForSplitEdge_.size())
+                             || failedRow >= label(newVerticesForSplitEdge_.sizeOfRow(seI)) - 1
                             )
                             {
                                 rowValid = false;
                                 break;
                             }
-
-                            const label rowSize =
-                                newVerticesForSplitEdge_.
-                                    sizeOfRow(seI);
-
-                            if
-                            (
-                                failedRow <= 1
-                             || failedRow >= rowSize-1
-                            )
-                            {
-                                rowValid = false;
-                                break;
-                            }
-
-                            const label movingPointI =
-                                newVerticesForSplitEdge_
-                                (
-                                    seI,
-                                    failedRow
-                                );
-
+                            const label movingPointI = newVerticesForSplitEdge_(seI, failedRow);
                             if
                             (
                                 movingPointI < 0
-                             || movingPointI >=
-                                label(v29Points.size())
-                             || movingPointI ==
-                                splitEdges_[seI].start()
-                             || movingPointI ==
-                                splitEdges_[seI].end()
+                             || movingPointI >= label(v29Points.size())
+                             || movingPointI == splitEdges_[seI].start()
+                             || movingPointI == splitEdges_[seI].end()
                             )
                             {
                                 rowValid = false;
                                 break;
                             }
-
-                            originalRow[movingPointI] =
-                                v29Points[movingPointI];
+                            row.append(std::make_pair(movingPointI, point(v29Points[movingPointI])));
                         }
-
-                        if
-                        (
-                            !rowValid
-                         || originalRow.empty()
-                        )
+                        if( !rowValid || row.size() == 0 )
                         {
                             ++v59aRejectRowInvalid;
                             continue;
                         }
 
-                        for
-                        (
-                            label fractionI=0;
-                            fractionI<nV59aFractions
-                         && !acceptedPass;
-                            ++fractionI
-                        )
+                        const auto hasMoved = [&](const label i) -> bool
                         {
-                            const scalar fraction =
-                                v59aFractions[fractionI];
+                            const DynList<DynList<label,8>,10>& c = w.child(i);
+                            forAll(c, fI)
+                                forAll(c[fI], pI)
+                                    forAll(row, k)
+                                        if( c[fI][pI] == row[k].first )
+                                            return true;
+                            return false;
+                        };
+                        // the cells i with a point of the row, and the shared
+                        // faces next to them: between i and i + 1
+                        const auto addCells = [&](const label a, const label b)
+                        {
+                            for(label i = a; i < b; ++i)
+                                if( hasMoved(i) )
+                                {
+                                    w.moved[i] = 1;
+                                    w.toMeasure.push_back(i);
+                                }
+                            for(label i = a; i < b; ++i)
+                                if( w.shared[i] >= 0 && (w.moved[i] || w.moved[i + 1]) )
+                                {
+                                    w.touched[i] = 1;
+                                    w.faces.push_back(i);
+                                }
+                        };
+                        w.toMeasure.clear();
+                        w.faces.clear();
+                        addCells(from, to);
+                        const std::size_t nSeedCells = w.toMeasure.size(), nSeedFaces = w.faces.size();
+                        bool othersFound = false;
+
+                        const auto centreTried = [&](const label i) -> const point&
+                        {
+                            return w.moved[i] ? w.tried[i].cell.centre : w.now[i].cell.centre;
+                        };
+
+                        for(label fractionI=0; fractionI<nV59aFractions && !acceptedPass; ++fractionI)
+                        {
+                            const scalar fraction = v59aFractions[fractionI];
 
                             // 0 = wallward
                             // 1 = coreward
-                            for
-                            (
-                                label direction=0;
-                                direction<2;
-                                ++direction
-                            )
+                            for(label direction=0; direction<2; ++direction)
                             {
                                 ++v59aAttempts;
 
                                 forAll(parentEdges, edgeI)
                                 {
-                                    const label seI =
-                                        parentEdges[edgeI];
-
-                                    const label movingPointI =
-                                        newVerticesForSplitEdge_
-                                        (
-                                            seI,
-                                            failedRow
-                                        );
-
-                                    const label targetPointI =
-                                        newVerticesForSplitEdge_
-                                        (
-                                            seI,
-                                            direction == 0
-                                          ? failedRow-1
-                                          : failedRow+1
-                                        );
-
-                                    const point oldP =
-                                        originalRow.at
-                                        (
-                                            movingPointI
-                                        );
-
-                                    v29Points[movingPointI] =
-                                        oldP
-                                      + fraction
-                                       *(
-                                            v29Points[targetPointI]
-                                          - oldP
-                                        );
+                                    const label targetPointI = newVerticesForSplitEdge_
+                                    (
+                                        parentEdges[edgeI],
+                                        direction == 0 ? failedRow-1 : failedRow+1
+                                    );
+                                    const point& oldP = row[edgeI].second;
+                                    v29Points[row[edgeI].first] =
+                                        oldP + fraction*(v29Points[targetPointI] - oldP);
                                 }
 
-
                                 // --------------------------------------
-                                // Cheap/seed-local screening first.
+                                // The column itself first.
                                 // --------------------------------------
-                                List<V52aChildMetrics>
-                                    trialMetrics(requestedLayers);
-
-                                bool localHardOK = true;
-
-                                label trialConcave = 0;
-                                label trialFaceTet = 0;
-                                label trialShared = 0;
-                                label trialSevere = 0;
-
-                                bool targetStillBad = false;
-                                bool volumeFloorOK = true;
-
-                                forAll(children, childI)
+                                bool localHardOK = true, volumeFloorOK = true;
+                                label trialConcave = baseConcave, trialFaceTet = baseFaceTet;
+                                label trialShared = baseShared, trialSevere = baseSevere;
+                                for(std::size_t k = 0; k < nSeedCells && localHardOK; ++k)
                                 {
-                                    if
-                                    (
-                                        !v52aMeasureChild
-                                        (
-                                            children[childI],
-                                            trialMetrics[childI]
-                                        )
-                                    )
+                                    const label i = w.toMeasure[k];
+                                    V52aChildMetrics& t = w.tried[i].cell;
+                                    const V52aChildMetrics& now = w.now[i].cell;
+                                    if( !v52aMeasureChild(w.child(i), t) || !v59aSound(t) )
                                     {
                                         localHardOK = false;
                                         break;
                                     }
-
-                                    if
-                                    (
-                                        v52aChildFailureMask
-                                        (
-                                            trialMetrics[childI]
-                                        )
-                                      & v52aHardFailureBits
-                                    )
-                                    {
-                                        localHardOK = false;
-                                        break;
-                                    }
-
-                                    if
-                                    (
-                                        trialMetrics[childI].volume
-                                          < scalar(0.50)
-                                           *baseMetrics[childI].volume
-                                    )
+                                    if( t.volume < scalar(0.50)*now.volume )
                                         volumeFloorOK = false;
-
-                                    trialConcave +=
-                                        trialMetrics[childI].concave;
-
-                                    trialFaceTet +=
-                                        trialMetrics[childI].badFaceTet;
+                                    trialConcave += t.concave - now.concave;
+                                    trialFaceTet += t.badFaceTet - now.badFaceTet;
                                 }
-
-                                if( localHardOK )
+                                for(std::size_t k = 0; k < nSeedFaces && localHardOK; ++k)
                                 {
-                                    for
-                                    (
-                                        label wallStep=1;
-                                        wallStep<requestedLayers;
-                                        ++wallStep
-                                    )
+                                    const label i = w.faces[k];
+                                    if( !v59aMeasureShared(w, i, centreTried(i), centreTried(i + 1), w.tried[i]) )
                                     {
-                                        const label trialCoreI =
-                                            requestedLayers
-                                          - 1
-                                          - wallStep;
-
-                                        const label trialWallI =
-                                            trialCoreI + 1;
-
-                                        label invalid = 0;
-                                        label badShared = 0;
-                                        label severe = 0;
-                                        label nonOrthError = 0;
-                                        scalar angle = scalar(0);
-                                        scalar bestShared = -GREAT;
-
-                                        v52aInterfaceMetrics
-                                        (
-                                            children[trialCoreI],
-                                            trialMetrics
-                                            [
-                                                trialCoreI
-                                            ].centre,
-                                            children[trialWallI],
-                                            trialMetrics
-                                            [
-                                                trialWallI
-                                            ].centre,
-                                            invalid,
-                                            badShared,
-                                            severe,
-                                            nonOrthError,
-                                            angle,
-                                            bestShared
-                                        );
-
-                                        if
-                                        (
-                                            invalid
-                                         || nonOrthError
-                                        )
-                                        {
-                                            localHardOK = false;
-                                            break;
-                                        }
-
-                                        trialShared += badShared;
-                                        trialSevere += severe;
-
-                                        if
-                                        (
-                                            wallStep == failedRow
-                                         && badShared
-                                        )
-                                            targetStillBad = true;
+                                        localHardOK = false;
+                                        break;
                                     }
+                                    trialShared += w.tried[i].badShared - w.now[i].badShared;
+                                    trialSevere += w.tried[i].severe - w.now[i].severe;
                                 }
+                                // (the face the row lies in)
+                                const label target = to - 1 - failedRow;
 
                                 if( !localHardOK )
                                 {
@@ -5583,8 +5356,9 @@ void refineBoundaryLayers::generateNewCells()
                                 }
                                 else if
                                 (
-                                    targetStillBad
-                                 || trialShared >= baseShared
+                                    (w.touched[target] ? w.tried[target] : w.now[target]).badShared
+                                 || trialShared > baseShared
+                                 || (trialShared == baseShared && trialFaceTet >= baseFaceTet)
                                 )
                                 {
                                     ++v59aRejectLocalNoGain;
@@ -5594,33 +5368,42 @@ void refineBoundaryLayers::generateNewCells()
                                     ++v59aLocalPromising;
 
                                     // ----------------------------------
-                                    // Full affected-parent HARD gate.
+                                    // Then every other cell with a point
+                                    // of the row.
                                     // ----------------------------------
-                                    V29Score trialAffectedHard;
-
-                                    bool affectedHardOK =
-                                    (
-                                        v29EvaluateSet
-                                        (
-                                            affected,
-                                            trialAffectedHard
-                                        )
-                                     && trialAffectedHard.invalid == 0
-                                     && trialAffectedHard.negative == 0
-                                     && trialAffectedHard.badPyr == 0
-                                    );
-
-                                    if
-                                    (
-                                        affectedHardOK
-                                     && baseAffectedHard.minPositiveVol
-                                        < GREAT/scalar(2)
-                                     && trialAffectedHard.minPositiveVol
-                                        < scalar(0.50)
-                                         *baseAffectedHard.minPositiveVol
-                                    )
+                                    if( !othersFound )
                                     {
-                                        affectedHardOK = false;
+                                        for(label c = 0; c < w.nCells; ++c)
+                                            if( c != w.seed )
+                                                addCells(w.first[c], w.first[c + 1]);
+                                        othersFound = true;
+                                    }
+
+                                    bool affectedHardOK = true;
+                                    label concave = w.concave + trialConcave - baseConcave;
+                                    label faceTet = w.faceTet + trialFaceTet - baseFaceTet;
+                                    label sharedTet = w.sharedTet + trialShared - baseShared;
+                                    label severe = w.severe + trialSevere - baseSevere;
+                                    for(std::size_t k = nSeedCells; k < w.toMeasure.size(); ++k)
+                                    {
+                                        const label i = w.toMeasure[k];
+                                        V52aChildMetrics& t = w.tried[i].cell;
+                                        if( !v52aMeasureChild(w.child(i), t) || !v59aSound(t) )
+                                        {
+                                            affectedHardOK = false;
+                                            break;
+                                        }
+                                        concave += t.concave - w.now[i].cell.concave;
+                                        faceTet += t.badFaceTet - w.now[i].cell.badFaceTet;
+                                    }
+                                    scalar minVolume = GREAT;
+                                    if( affectedHardOK )
+                                    {
+                                        const label n = w.cellOf.size();
+                                        for(label i = 0; i < n; ++i)
+                                            minVolume = Foam::min(minVolume, (w.moved[i] ? w.tried[i] : w.now[i]).cell.volume);
+                                        if( w.minVolume < GREAT/scalar(2) && minVolume < scalar(0.50)*w.minVolume )
+                                            affectedHardOK = false;
                                     }
 
                                     if( !affectedHardOK )
@@ -5629,33 +5412,25 @@ void refineBoundaryLayers::generateNewCells()
                                     }
                                     else
                                     {
-                                        // ------------------------------
-                                        // Full affected-parent SOFT gate.
-                                        // ------------------------------
-                                        V59aSoftScore
-                                            trialAffectedSoft;
-
-                                        const bool affectedSoftEval =
-                                            v59aEvaluateAffectedSoft
-                                            (
-                                                affected,
-                                                trialAffectedSoft
-                                            );
-
-                                        const bool affectedSoftOK =
-                                        (
-                                            affectedSoftEval
-                                         && trialAffectedSoft.invalid == 0
-                                         && trialAffectedSoft.nonOrthError == 0
-                                         && trialAffectedSoft.sharedTet
-                                                < baseAffectedSoft.sharedTet
-                                         && trialAffectedSoft.concave
-                                                <= baseAffectedSoft.concave
-                                         && trialAffectedSoft.faceTet
-                                                <= baseAffectedSoft.faceTet
-                                         && trialAffectedSoft.severe
-                                                <= baseAffectedSoft.severe
-                                        );
+                                        bool affectedSoftOK = true;
+                                        for(std::size_t k = nSeedFaces; k < w.faces.size(); ++k)
+                                        {
+                                            const label i = w.faces[k];
+                                            if( !v59aMeasureShared(w, i, centreTried(i), centreTried(i + 1), w.tried[i]) )
+                                            {
+                                                affectedSoftOK = false;
+                                                break;
+                                            }
+                                            sharedTet += w.tried[i].badShared - w.now[i].badShared;
+                                            severe += w.tried[i].severe - w.now[i].severe;
+                                        }
+                                        affectedSoftOK =
+                                            affectedSoftOK
+                                         && sharedTet <= w.sharedTet
+                                         && (sharedTet < w.sharedTet || faceTet < w.faceTet)
+                                         && concave <= w.concave
+                                         && faceTet <= w.faceTet
+                                         && severe <= w.severe;
 
                                         if( !affectedSoftOK )
                                         {
@@ -5666,62 +5441,57 @@ void refineBoundaryLayers::generateNewCells()
                                             // ==========================
                                             // COMMIT.
                                             //
-                                            // Do NOT restore originalRow.
-                                            // Next repair pass starts from
-                                            // this accepted geometry.
+                                            // The row stays where it is; the
+                                            // next pass starts from here.
                                             // ==========================
                                             ++v59aAccepted;
+                                            if( trialShared == baseShared ) ++faceOnlyAccepted;
                                             ++acceptedThisColumn;
 
                                             # ifdef USE_OMP
-
                                             # pragma omp atomic
-
                                             # endif
-
-                                            ++v59aFractionHits
-                                            [
-                                                fractionI
-                                            ];
+                                            ++v59aFractionHits[fractionI];
 
                                             if( direction == 0 )
                                                 ++v59aWallwardAccepted;
                                             else
                                                 ++v59aCorewardAccepted;
 
-                                            v59aSeedSharedAfter +=
-                                                trialShared;
+                                            for(const label i : w.toMeasure)
+                                                w.now[i].cell = w.tried[i].cell;
+                                            for(const label i : w.faces)
+                                            {
+                                                w.now[i].badShared = w.tried[i].badShared;
+                                                w.now[i].severe = w.tried[i].severe;
+                                            }
+                                            w.concave = concave;
+                                            w.faceTet = faceTet;
+                                            w.sharedTet = sharedTet;
+                                            w.severe = severe;
+                                            w.minVolume = minVolume;
 
-                                            v59aAffectedSharedAfter +=
-                                                trialAffectedSoft.sharedTet;
-
+                                            v59aSeedSharedAfter += trialShared;
+                                            v59aAffectedSharedAfter += sharedTet;
                                             acceptedPass = true;
                                         }
                                     }
                                 }
 
-
                                 if( acceptedPass )
                                     break;
 
-
                                 // Exact prospective rollback.
-                                for
-                                (
-                                    std::map<label,point>::
-                                        const_iterator
-                                        pIt=originalRow.begin();
-                                    pIt!=originalRow.end();
-                                    ++pIt
-                                )
-                                {
-                                    v29Points[pIt->first] =
-                                        pIt->second;
-                                }
+                                forAll(row, k)
+                                    v29Points[row[k].first] = row[k].second;
                             }
                         }
-                    }
 
+                        for(const label i : w.toMeasure)
+                            w.moved[i] = 0;
+                        for(const label i : w.faces)
+                            w.touched[i] = 0;
+                    }
 
                     if( !acceptedPass )
                     {
@@ -5780,6 +5550,7 @@ void refineBoundaryLayers::generateNewCells()
                 << " eligible=" << v59aColumnsEligible
                 << " columnsChanged=" << v59aColumnsChanged
                 << " columnsFullyCleaned=" << v59aColumnsFullyCleaned
+                << " faceOnlyAccepted=" << faceOnlyAccepted
                 << " h1Protected=" << v59aH1Protected
                 << " affectedUnsupported="
                 << v59aAffectedUnsupported
@@ -5821,10 +5592,12 @@ void refineBoundaryLayers::generateNewCells()
                 << v59aAffectedSharedAfter
                 << " h1Moved=false"
                 << " topologyChanged=false"
-                << " committed=true"
+                << " committed=" << Switch(v59aColumnsChanged>0)
                 << endl;
+            } // repairLayerRows_
 
-
+            if( cfmitchV52aFrontCensus_ )
+            {
             // The column loop below is parallel: each parent cell is
             // evaluated independently (read-only mesh data; the lazily built
             // surface-engine and owner/neighbour addressing is built first),
@@ -5843,7 +5616,7 @@ void refineBoundaryLayers::generateNewCells()
                 plannerCaps(nPlannerThreads);
             # ifdef USE_OMP
             # pragma omp parallel for num_threads(nPlannerThreads) schedule(dynamic, 64) \
-                reduction(+: backtrackAttempts, backtracked, concaveColumns, evaluatedChildren, evaluatedInterfaces, faceTetColumns, invalidColumns, negativeColumns, noValidFirstLayer, nonOrthColumns, nonOrthErrorInterfaces, periodicColumns, pyramidColumns, requestedColumns, safe0, safe1to3, safe4to7, safe8to14, safeFullDepth, severeInterfaces, supportedColumns, terminatedEarly, tripleJunctionColumns, unsupportedColumns, v53UnsupportedNoCap)
+                reduction(+: backtrackAttempts, backtracked, concaveColumns, evaluatedChildren, evaluatedInterfaces, faceTetColumns, invalidColumns, negativeColumns, noValidFirstLayer, nonOrthColumns, nonOrthErrorInterfaces, periodicColumns, pyramidColumns, requestedColumns, safe0, safe1to3, safe4to7, safe8to14, safe15plus, safeFullDepth, severeInterfaces, supportedColumns, terminatedEarly, tripleJunctionColumns, unsupportedColumns, v53UnsupportedNoCap)
             # endif
             for(label parentCellI=0; parentCellI<nCells; ++parentCellI)
             {
@@ -5984,14 +5757,14 @@ void refineBoundaryLayers::generateNewCells()
                     firstFailureMask = observedMask;
                     firstFailureMetrics = childMetrics[childI];
 
-                    // Virtual local line search.  The fixed core endpoint is
+                    // Virtual local line search. The fixed core endpoint is
                     // never moved.  This reports recoverability only.
                     const label coreRow = wallStep + 1;
                     const label wallRow = wallStep;
 
                     if( coreRow < requestedLayers )
                     {
-                        std::map<label,point> originalCoreRow;
+                        TrialRow trialRow;
                         bool rowValid = true;
 
                         forAll(parentEdges, edgeI)
@@ -6021,10 +5794,10 @@ void refineBoundaryLayers::generateNewCells()
                                 rowValid = false;
                                 break;
                             }
-                            originalCoreRow[pointI] = v29Points[pointI];
+                            trialRow[pointI] = v29Points[pointI];
                         }
 
-                        if( rowValid && !originalCoreRow.empty() )
+                        if( rowValid && !trialRow.empty() )
                         {
                             for
                             (
@@ -6044,11 +5817,11 @@ void refineBoundaryLayers::generateNewCells()
                                         newVerticesForSplitEdge_(seI, wallRow);
                                     const label corePointI =
                                         newVerticesForSplitEdge_(seI, coreRow);
-                                    v29Points[corePointI] =
+                                    trialRow.at(corePointI) =
                                         v29Points[wallPointI]
                                       + factor
                                        *(
-                                            originalCoreRow.at(corePointI)
+                                            v29Points[corePointI]
                                           - v29Points[wallPointI]
                                         );
                                 }
@@ -6060,7 +5833,7 @@ void refineBoundaryLayers::generateNewCells()
                                     !v52aMeasureChild
                                     (
                                         children[childI],
-                                        trialMetrics
+                                        trialMetrics, &trialRow
                                     )
                                 )
                                     trialMask |= V52A_INVALID;
@@ -6091,7 +5864,7 @@ void refineBoundaryLayers::generateNewCells()
                                         trialSevere,
                                         trialNonOrth,
                                         trialAngle,
-                                        trialBest
+                                        trialBest, &trialRow
                                     );
                                     if( trialInvalid )
                                         trialMask |= V52A_INVALID;
@@ -6101,15 +5874,6 @@ void refineBoundaryLayers::generateNewCells()
                                     if( trialNonOrth )
                                         trialMask |= V52A_NONORTH_ERROR;
                                 }
-
-                                for
-                                (
-                                    std::map<label,point>::const_iterator
-                                        pointIt=originalCoreRow.begin();
-                                    pointIt!=originalCoreRow.end();
-                                    ++pointIt
-                                )
-                                    v29Points[pointIt->first] = pointIt->second;
 
                                 if( trialMask == 0 )
                                 {
@@ -6277,8 +6041,9 @@ void refineBoundaryLayers::generateNewCells()
                 << cfmitchV52bApplyFrontCaps_
                 << " commitCurrentTopology=false"
                 << " diagnosticOnly="
-                << !cfmitchV52bApplyFrontCaps_
+                << Switch(!repairLayerRows_ && !cfmitchV52bApplyFrontCaps_)
                 << endl;
+            } // cfmitchV52aFrontCensus_
         }
 
 
@@ -6351,6 +6116,8 @@ void refineBoundaryLayers::generateNewCells()
         };
 
 
+        front_.next("front: asks");
+        label clearanceSeeds=0, clearanceAccepted=0;
         label v29Seeds = 0;
         label v29Attempted = 0;
         label v29Accepted = 0;
@@ -6373,548 +6140,237 @@ void refineBoundaryLayers::generateNewCells()
             scalar(-0.20), scalar( 0.20)
         };
 
-        const label nV29Amplitudes =
-            sizeof(v29Amplitudes)
-           /sizeof(v29Amplitudes[0]);
 
-
-        for
-        (
-            label parentCellI=0;
-            parentCellI<nCells;
-            ++parentCellI
-        )
+        // Cells whose child at the wall asks for a trial: 1: a face with its cell on the wrong side, 2: a
+        // triangle of a face folded over (a positive pyramid can still have one).
+        std::vector<char> asks(nCells, 0);
+        auto wallAsks = [&](const label parentCellI) -> char
         {
-            if( refType[parentCellI] != 1 )
-                continue;
-
-
-            // Seed only on a positive-volume prospective WALL child whose
-            // baseline geometry contains a bad pyramid.
+            if( refType[parentCellI] != 1 ) return 0;
             V29Score wallScore;
+            wallScore.screen=true;
+            if( !v29WallChildScore(parentCellI, wallScore) || wallScore.invalid || wallScore.negative ) return 0;
+            return wallScore.badPyr ? 1 : wallScore.folded ? 2 : 0;
+        };
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 256)
+        # endif
+        for(label cellI=0; cellI<nCells; ++cellI) asks[cellI] = wallAsks(cellI);
 
-            if
-            (
-                !v29WallChildScore
-                (
-                    parentCellI,
-                    wallScore
-                )
-            )
-                continue;
-
-            if
-            (
-                wallScore.invalid != 0
-             || wallScore.negative != 0
-             || wallScore.badPyr == 0
-            )
-                continue;
-
-            ++v29Seeds;
-
-
-            DynList<label,16> seedEdges;
-
-            if
-            (
-                !v29Type1Edges
-                (
-                    parentCellI,
-                    seedEdges
-                )
-            )
-            {
-                ++v29SkippedInvalid;
-                continue;
-            }
-
-
+        // One cell's trials: its rows of points moved along their edges a little, with the points of the
+        // mesh left as they are.
+        struct RowTrial
+        {
+            enum { notTried, skippedMixed, skippedInvalid, nothingToGain, tried } state=notTried;
+            bool better=false;
+            label nHairs=0, nTrials=0;
+            scalar amplitude=0;
+            V29Score before, after;
             std::set<label> affected;
-
-            if
-            (
-                !v29AffectedParents
-                (
-                    seedEdges,
-                    affected
-                )
-            )
-            {
-                ++v29SkippedInvalid;
-                continue;
-            }
-
-            affected.insert(parentCellI);
-
-
-            bool mixedUnsupported = false;
-
-            for
-            (
-                std::set<label>::const_iterator
-                    cIt=affected.begin();
-                cIt!=affected.end();
-                ++cIt
-            )
-            {
-                if
-                (
-                    refType[*cIt] != 0
-                 && refType[*cIt] != 1
-                )
+            TrialRow positions;
+        };
+        auto tryRows = [&](const label parentCellI, const bool faceTrial, RowTrial& r)
+        {
+            r = RowTrial();
+            r.state = RowTrial::skippedInvalid;
+            DynList<label,16> seedEdges;
+            if( !v29Type1Edges(parentCellI, seedEdges) ) return;
+            r.nHairs = seedEdges.size();
+            if( !v29AffectedParents(seedEdges, r.affected) ) return;
+            r.affected.insert(parentCellI);
+            for(const label cellI : r.affected)
+                if( refType[cellI] != 0 && refType[cellI] != 1 )
                 {
-                    mixedUnsupported = true;
-                    break;
+                    r.state = RowTrial::skippedMixed;
+                    return;
                 }
-            }
 
-            if( mixedUnsupported )
+            FrontClearance reference;
+            if( faceTrial ) r.before.front=&reference;
+            const bool scored = v29EvaluateSet(r.affected, r.before);
+            r.before.front = nullptr;
+            if( !scored || r.before.invalid || r.before.negative ) return;
+            if( faceTrial && (r.before.badPyr || reference.bad.empty()) )
             {
-                ++v29SkippedMixed;
-                continue;
+                r.state = RowTrial::nothingToGain;
+                return;
             }
 
-
-            V29Score baseline;
-
-            if
-            (
-                !v29EvaluateSet
-                (
-                    affected,
-                    baseline
-                )
-             || baseline.invalid != 0
-             || baseline.negative != 0
-            )
-            {
-                ++v29SkippedInvalid;
-                continue;
-            }
-
-
-            // Snapshot every unique interior split-row point.
-            std::map<label,point> originalPositions;
-
-            bool snapshotValid = true;
-
+            // The points between the ends of every split edge; a point on two
+            // of these edges cannot be moved along one.
+            TrialRow original;
             forAll(seedEdges, eeI)
             {
-                const label seI =
-                    seedEdges[eeI];
-
-                const edge& se =
-                    splitEdges_[seI];
-
-                const label rowSize =
-                    newVerticesForSplitEdge_.
-                        sizeOfRow(seI);
-
-                if( rowSize < 3 )
+                const label seI = seedEdges[eeI];
+                const edge& se = splitEdges_[seI];
+                const label rowSize = newVerticesForSplitEdge_.sizeOfRow(seI);
+                if( rowSize < 3 ) return;
+                for(label rowI=1; rowI<rowSize-1; ++rowI)
                 {
-                    snapshotValid = false;
-                    break;
-                }
-
-                for
-                (
-                    label rowI=1;
-                    rowI<rowSize-1;
-                    ++rowI
-                )
-                {
-                    const label pointI =
-                        newVerticesForSplitEdge_
-                        (
-                            seI,
-                            rowI
-                        );
-
+                    const label pointI = newVerticesForSplitEdge_(seI, rowI);
                     if
                     (
-                        pointI == se.start()
-                     || pointI == se.end()
+                        pointI == se.start() || pointI == se.end()
+                     || !original.emplace(pointI, v29Points[pointI]).second
                     )
-                    {
-                        snapshotValid = false;
-                        break;
-                    }
-
-                    std::map<label,point>::const_iterator
-                        oldIt =
-                            originalPositions.find(pointI);
-
-                    if
-                    (
-                        oldIt != originalPositions.end()
-                    )
-                    {
-                        // A generated point participating in more than one
-                        // seed hair is not a legal v2.9a scalar variable.
-                        snapshotValid = false;
-                        break;
-                    }
-
-                    originalPositions.insert
-                    (
-                        std::make_pair
-                        (
-                            pointI,
-                            v29Points[pointI]
-                        )
-                    );
+                        return;
                 }
-
-                if( !snapshotValid )
-                    break;
             }
+            if( original.empty() ) return;
+            r.state = RowTrial::tried;
 
-            if
-            (
-                !snapshotValid
-             || originalPositions.empty()
-            )
+            TrialRow moved(original);
+            auto applyAmplitude = [&](const scalar amplitude) -> bool
             {
-                ++v29SkippedInvalid;
-                continue;
-            }
-
-
-            auto restoreOriginal =
-            [&]()
-            {
-                for
-                (
-                    std::map<label,point>::const_iterator
-                        pIt=originalPositions.begin();
-                    pIt!=originalPositions.end();
-                    ++pIt
-                )
-                {
-                    v29Points[pIt->first] =
-                        pIt->second;
-                }
-            };
-
-
-            auto applyAmplitude =
-            [&]
-            (
-                const scalar amplitude
-            ) -> bool
-            {
-                restoreOriginal();
-
                 forAll(seedEdges, eeI)
                 {
-                    const label seI =
-                        seedEdges[eeI];
+                    const label seI = seedEdges[eeI];
+                    const edge& se = splitEdges_[seI];
+                    const point& from = v29Points[se.start()];
+                    const vector edgeVec = v29Points[se.end()] - from;
+                    const scalar edgeMagSqr = edgeVec & edgeVec;
+                    if( edgeMagSqr <= VSMALL ) return false;
 
-                    const edge& se =
-                        splitEdges_[seI];
-
-                    const vector edgeVec =
-                        v29Points[se.end()]
-                       -v29Points[se.start()];
-
-                    const scalar edgeMagSqr =
-                        edgeVec & edgeVec;
-
-                    if( edgeMagSqr <= VSMALL )
-                    {
-                        restoreOriginal();
-                        return false;
-                    }
-
-                    const label rowSize =
-                        newVerticesForSplitEdge_.
-                            sizeOfRow(seI);
-
-                    const label firstPointI =
-                        newVerticesForSplitEdge_
-                        (
-                            seI,
-                            1
-                        );
-
-                    std::map<label,point>::const_iterator
-                        firstIt =
-                            originalPositions.find
-                            (
-                                firstPointI
-                            );
-
-                    if
-                    (
-                        firstIt ==
-                        originalPositions.end()
-                    )
-                    {
-                        restoreOriginal();
-                        return false;
-                    }
-
+                    const label rowSize = newVerticesForSplitEdge_.sizeOfRow(seI);
                     const scalar firstT =
-                        (
-                            (
-                                firstIt->second
-                               -v29Points[se.start()]
-                            )
-                          & edgeVec
-                        )
+                        ((original.at(newVerticesForSplitEdge_(seI, 1)) - from) & edgeVec)
                        /(edgeMagSqr + VSMALL);
+                    if( firstT <= scalar(0) || firstT >= scalar(1) ) return false;
 
-                    if
-                    (
-                        firstT <= scalar(0)
-                     || firstT >= scalar(1)
-                    )
+                    scalar prevOriginalT(0), prevWarpedT(0);
+                    for(label rowI=1; rowI<rowSize-1; ++rowI)
                     {
-                        restoreOriginal();
-                        return false;
-                    }
-
-                    scalar prevOriginalT =
-                        scalar(0);
-
-                    scalar prevWarpedT =
-                        scalar(0);
-
-                    for
-                    (
-                        label rowI=1;
-                        rowI<rowSize-1;
-                        ++rowI
-                    )
-                    {
-                        const label pointI =
-                            newVerticesForSplitEdge_
-                            (
-                                seI,
-                                rowI
-                            );
-
-                        std::map<label,point>::const_iterator
-                            pIt =
-                                originalPositions.find
-                                (
-                                    pointI
-                                );
-
-                        if
-                        (
-                            pIt ==
-                            originalPositions.end()
-                        )
-                        {
-                            restoreOriginal();
-                            return false;
-                        }
-
+                        const label pointI = newVerticesForSplitEdge_(seI, rowI);
                         const scalar t =
-                            (
-                                (
-                                    pIt->second
-                                   -v29Points[se.start()]
-                                )
-                              & edgeVec
-                            )
-                           /(edgeMagSqr + VSMALL);
-
-                        if
-                        (
-                            !(t > prevOriginalT)
-                         || !(t < scalar(1))
-                        )
-                        {
-                            restoreOriginal();
-                            return false;
-                        }
+                            ((original.at(pointI) - from) & edgeVec)/(edgeMagSqr + VSMALL);
+                        if( !(t > prevOriginalT) || !(t < scalar(1)) ) return false;
 
                         const scalar decayBase =
-                            Foam::max
-                            (
-                                scalar(0),
-                                (
-                                    scalar(1)-t
-                                )
-                               /(
-                                    scalar(1)
-                                   -firstT
-                                   +VSMALL
-                                )
-                            );
+                            Foam::max(scalar(0), (scalar(1) - t)/(scalar(1) - firstT + VSMALL));
+                        const scalar deltaT = amplitude*firstT*Foam::pow(decayBase, scalar(4));
+                        const scalar warpedT = t + deltaT;
+                        if( !(warpedT > prevWarpedT) || !(warpedT < scalar(1)) ) return false;
 
-                        const scalar deltaT =
-                            amplitude
-                           *firstT
-                           *Foam::pow
-                            (
-                                decayBase,
-                                scalar(4)
-                            );
-
-                        const scalar warpedT =
-                            t + deltaT;
-
-                        if
-                        (
-                            !(warpedT > prevWarpedT)
-                         || !(warpedT < scalar(1))
-                        )
-                        {
-                            restoreOriginal();
-                            return false;
-                        }
-
-                        v29Points[pointI] =
-                            v29Points[se.start()]
-                          + warpedT*edgeVec;
-
+                        moved.at(pointI) = from + warpedT*edgeVec;
                         prevOriginalT = t;
                         prevWarpedT = warpedT;
                     }
                 }
-
                 return true;
             };
 
-
-            ++v29Attempted;
-
-            bool foundBetter = false;
-
-            V29Score bestScore =
-                baseline;
-
-            scalar bestAmplitude =
-                scalar(0);
-
-            std::map<label,point> bestPositions;
-
-
-            for
-            (
-                label ampI=0;
-                ampI<nV29Amplitudes;
-                ++ampI
-            )
+            # ifdef USE_OMP
+            const TrialRow*& mine = rowsMoved[omp_get_thread_num()];
+            # else
+            const TrialRow*& mine = rowsMoved[0];
+            # endif
+            r.after = r.before;
+            for(const scalar amplitude : v29Amplitudes)
             {
-                const scalar amplitude =
-                    v29Amplitudes[ampI];
+                if( faceTrial && mag(amplitude)>0.05 ) continue;
+                if( !applyAmplitude(amplitude) ) continue;
+                ++r.nTrials;
 
-                if
-                (
-                    !applyAmplitude
-                    (
-                        amplitude
-                    )
-                )
-                    continue;
-
-                ++v29Trials;
-
+                FrontClearance proposal;
                 V29Score trial;
+                if( faceTrial ) trial.front=&proposal;
+                mine = &moved;
+                const bool valid = v29EvaluateSet(r.affected, trial);
+                mine = nullptr;
+                trial.front = nullptr;
+                if( !valid ) continue;
 
-                if
-                (
-                    !v29EvaluateSet
-                    (
-                        affected,
-                        trial
-                    )
-                )
-                    continue;
-
-                if
-                (
-                    !v29CandidateBetter
-                    (
-                        trial,
-                        bestScore
-                    )
-                )
-                    continue;
-
-                foundBetter = true;
-
-                bestScore =
-                    trial;
-
-                bestAmplitude =
-                    amplitude;
-
-                bestPositions.clear();
-
-                for
-                (
-                    std::map<label,point>::const_iterator
-                        pIt=originalPositions.begin();
-                    pIt!=originalPositions.end();
-                    ++pIt
-                )
+                if( faceTrial )
                 {
-                    bestPositions.insert
-                    (
-                        std::make_pair
-                        (
-                            pIt->first,
-                            v29Points[pIt->first]
-                        )
-                    );
+                    if( trial.invalid || trial.negative || trial.badPyr
+                     || proposal.bad.size()>=reference.bad.size()
+                     || proposal.volumes.size()!=reference.volumes.size() ) continue;
+                    bool safe=true;
+                    for( const auto& key : proposal.bad )
+                        if( !reference.bad.count(key) ) safe=false;
+                    for( size_t i=0; i<proposal.volumes.size(); ++i )
+                        if( mag(proposal.volumes[i]-reference.volumes[i])>0.1*reference.volumes[i] )
+                            safe=false;
+                    if( !safe ) continue;
                 }
+                else if( !v29CandidateBetter(trial, r.after) ) continue;
+
+                r.better = true;
+                r.after = trial;
+                r.amplitude = amplitude;
+                r.positions = moved;
+                // The smallest move that helps keeps the first height best.
+                if( faceTrial ) break;
             }
+        };
 
+        // Some at a time on all threads, then taken in the order of the cells. The few that are accepted
+        // move points: what had looked at those is looked at again.
+        front_.next("front: trials");
+        const label nAtOnce = 8*threadBudget::requested(), maxFaceTrials = 512;
+        std::vector<RowTrial> trials(nAtOnce);
+        for(label from=0; from<nCells; )
+        {
+            std::vector<label> todo;
+            label upTo = from, nFaceTrials = clearanceSeeds;
+            for(; upTo<nCells && label(todo.size())<nAtOnce; ++upTo)
+                if( asks[upTo] == 1 || (asks[upTo] == 2 && ++nFaceTrials <= maxFaceTrials) )
+                    todo.push_back(upTo);
+            const label nTodo = todo.size();
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 1) if( nTodo > 1 )
+            # endif
+            for(label i=0; i<nTodo; ++i) tryRows(todo[i], asks[todo[i]] == 2, trials[i]);
 
-            restoreOriginal();
-
-
-            if( foundBetter )
+            std::set<label> changed;
+            label at = 0;
+            RowTrial again;
+            for(label parentCellI=from; parentCellI<upTo; ++parentCellI)
             {
-                for
-                (
-                    std::map<label,point>::const_iterator
-                        pIt=bestPositions.begin();
-                    pIt!=bestPositions.end();
-                    ++pIt
-                )
-                {
-                    v29Points[pIt->first] =
-                        pIt->second;
-                }
+                while( at<nTodo && todo[at]<parentCellI ) ++at;
+                const char asked = changed.count(parentCellI) ? wallAsks(parentCellI) : asks[parentCellI];
+                if( !asked ) continue;
+                const bool faceTrial = asked == 2;
+                if( faceTrial && ++clearanceSeeds>maxFaceTrials ) continue;
+                ++v29Seeds;
 
+                bool known = at<nTodo && todo[at]==parentCellI && asked==asks[parentCellI];
+                if( known && !changed.empty() )
+                    for(const label cellI : trials[at].affected)
+                        if( changed.count(cellI) ) { known = false; break; }
+                if( !known ) tryRows(parentCellI, faceTrial, again);
+                const RowTrial& r = known ? trials[at] : again;
+
+                if( r.state == RowTrial::skippedMixed ) ++v29SkippedMixed;
+                if( r.state == RowTrial::skippedInvalid ) ++v29SkippedInvalid;
+                if( r.state != RowTrial::tried ) continue;
+                ++v29Attempted;
+                v29Trials += r.nTrials;
+                if( !r.better ) continue;
+
+                for(const auto& moved : r.positions) v29Points[moved.first] = moved.second;
+                changed.insert(r.affected.begin(), r.affected.end());
                 ++v29Accepted;
-
+                if( faceTrial ) ++clearanceAccepted;
                 if( v29Reported < 50 )
                 {
                     ++v29Reported;
-
-                    Info
-                        << "CFMITCH V2.9a.1 FRONT ACCEPT"
+                    Info<< "CFMITCH V2.9a.1 FRONT ACCEPT"
                         << " parent=" << parentCellI
-                        << " hairs=" << seedEdges.size()
-                        << " affectedParents="
-                        << affected.size()
-                        << " amplitude="
-                        << bestAmplitude
-                        << " badPyr="
-                        << baseline.badPyr
-                        << "->"
-                        << bestScore.badPyr
-                        << " minPyr="
-                        << baseline.minPyr
-                        << "->"
-                        << bestScore.minPyr
-                        << " minPositiveVol="
-                        << baseline.minPositiveVol
-                        << "->"
-                        << bestScore.minPositiveVol
+                        << " hairs=" << r.nHairs
+                        << " affectedParents=" << label(r.affected.size())
+                        << " amplitude=" << r.amplitude
+                        << " badPyr=" << r.before.badPyr << "->" << r.after.badPyr
+                        << " minPyr=" << r.before.minPyr << "->" << r.after.minPyr
+                        << " minPositiveVol=" << r.before.minPositiveVol
+                        << "->" << r.after.minPositiveVol
                         << endl;
                 }
             }
+            // (further on: what the moves of this turn have changed)
+            for(const label cellI : changed) if( cellI >= upTo ) asks[cellI] = wallAsks(cellI);
+            from = upTo;
         }
-
 
         Info
             << "CFMITCH V2.9a.1 PROSPECTIVE FRONT SUMMARY:"
@@ -6925,9 +6381,12 @@ void refineBoundaryLayers::generateNewCells()
             << " skippedMixed=" << v29SkippedMixed
             << " skippedInvalid=" << v29SkippedInvalid
             << endl;
+        if( clearanceSeeds ) Info<< "Prism layer clearance: " << clearanceSeeds
+            << " suspect wall children, " << clearanceAccepted << " row adjustments" << endl;
     }
 
 
+    part_.next("new cells: provenance and faces at points");
     //- provenance map: newCellI -> bfI that generated it (-1 if not a BL cell)
     cellToBaseBndFace_.setSize(nCells+nNewCells, -1);
     forAll(cellToBfI, cI)
@@ -6937,10 +6396,30 @@ void refineBoundaryLayers::generateNewCells()
     //- start creating new cells
     //- store the information which new cells were generated from
     //- an existing cell
-    VRWGraph newCellsFromCell(refType.size());
+    //  (the cell itself, then a run of new labels)
+    std::vector<label> firstNewCell(refType.size(), -1), nCellsNow(refType.size(), 1);
 
     VRWGraph pointNewFaces;
-    pointNewFaces.reverseAddressing(newFaces_);
+    VRWGraphSMPModifier(pointNewFaces).reverseAddressing(newFaces_);
+
+    //- the label of the face with these points; made if there is none
+    label nFacesListed = newFaces_.size();
+    auto faceWith = [&](const auto& f) -> label
+    {
+        for(; nFacesListed<newFaces_.size(); ++nFacesListed)
+            forAllRow(newFaces_, nFacesListed, pI)
+                pointNewFaces.append(newFaces_(nFacesListed, pI), nFacesListed);
+
+        forAllRow(pointNewFaces, f[0], pfI)
+        {
+            const label faceI = pointNewFaces(f[0], pfI);
+            if( help::areFacesEqual(f, newFaces_[faceI]) )
+                return faceI;
+        }
+
+        newFaces_.appendList(f);
+        return newFaces_.size() - 1;
+    };
 
     auto checkedNewCellLabel =
     [&]
@@ -6972,151 +6451,12 @@ void refineBoundaryLayers::generateNewCells()
                 << exit(FatalError);
         }
 
+        nCellsNow[parentCellI] = localChildI + 1;
+        if( localChildI == 1 )
+            firstNewCell[parentCellI] = newCellI;
+
         return newCellI;
     };
-
-    // ============================================================
-    // CFMITCH V10I TYPE2 BIRTH LINEAGE
-    //
-    // Diagnostic only.
-    //
-    // Record final child-cell labels at the exact moment they are
-    // allocated by generateNewCells().  Cell labels remain stable
-    // through the later face reconstruction, so this can be joined
-    // directly against V10F owner/neighbour cell labels.
-    //
-    // One CSV is written per generateNewCells() invocation so a
-    // rejected construction attempt can never overwrite provenance
-    // belonging to another candidate.
-    //
-    // No points, faces, topology, layer counts, or acceptance
-    // decisions are changed.
-    // ============================================================
-    static label v10iInvocationCounter = 0;
-
-    const label v10iInvocation =
-        ++v10iInvocationCounter;
-
-    const fileName v10iCsvName
-    (
-        "CFMITCH_V10I_type2Birth_"
-      + Foam::name(v10iInvocation)
-      + ".csv"
-    );
-
-    label v10iType2Parents = 0;
-    label v10iType2Children = 0;
-
-    // ============================================================
-    // CFMITCH V10J TYPE1 CROSS-PATCH LINEAGE
-    //
-    // Diagnostic only.
-    //
-    // The V10I Rotor37 audit proved that the accepted BL contains
-    // zero refType-2 parents even though all 49 internal skew>4
-    // faces are BL_BL_CROSS_PATCH.
-    //
-    // Therefore identify neighbouring ORIGINAL refType-1 parents
-    // whose active BL boundary faces belong to different patches.
-    // Their children are the independent BL columns meeting at
-    // the suspected lateral seam.
-    //
-    // No geometry, topology, points, layer counts, or acceptance
-    // decisions are changed.
-    // ============================================================
-
-    labelList v10jParentPatch(refType.size(), -1);
-    boolList v10jCrossPatchParent(refType.size(), false);
-    labelList v10jCrossPatchDegree(refType.size(), 0);
-
-    forAll(refType, parentCellI)
-    {
-        if
-        (
-            refType[parentCellI] == 1
-         && cellToBfI[parentCellI] >= 0
-         && cellToBfI[parentCellI] <
-            label(exactVolumeFacePatch.size())
-        )
-        {
-            v10jParentPatch[parentCellI] =
-                exactVolumeFacePatch[cellToBfI[parentCellI]];
-        }
-    }
-
-    const labelList& v10jOwner =
-        mesh_.owner();
-
-    const labelList& v10jNeighbour =
-        mesh_.neighbour();
-
-    label v10jCrossPatchOriginalFaces = 0;
-    labelHashSet v10jCrossPatchOriginalParents;
-
-    for
-    (
-        label faceI=0;
-        faceI<label(v10jNeighbour.size());
-        ++faceI
-    )
-    {
-        const label own =
-            v10jOwner[faceI];
-
-        const label nei =
-            v10jNeighbour[faceI];
-
-        if
-        (
-            own < 0
-         || nei < 0
-         || own >= label(refType.size())
-         || nei >= label(refType.size())
-        )
-            continue;
-
-        if
-        (
-            refType[own] != 1
-         || refType[nei] != 1
-        )
-            continue;
-
-        const label op =
-            v10jParentPatch[own];
-
-        const label np =
-            v10jParentPatch[nei];
-
-        if
-        (
-            op < 0
-         || np < 0
-         || op == np
-        )
-            continue;
-
-        v10jCrossPatchParent[own] = true;
-        v10jCrossPatchParent[nei] = true;
-
-        ++v10jCrossPatchDegree[own];
-        ++v10jCrossPatchDegree[nei];
-
-        v10jCrossPatchOriginalParents.insert(own);
-        v10jCrossPatchOriginalParents.insert(nei);
-
-        ++v10jCrossPatchOriginalFaces;
-    }
-
-    const fileName v10jCsvName
-    (
-        "CFMITCH_V10J_type1CrossPatchBirth_"
-      + Foam::name(v10iInvocation)
-      + ".csv"
-    );
-
-    label v10jRecordedParents = 0;
-    label v10jRecordedChildren = 0;
 
     // Local fallback. A parent whose children do not close is kept as one
     // cell bounded by the refined faces of its own faces, exactly as an
@@ -7163,13 +6503,11 @@ void refineBoundaryLayers::generateNewCells()
         return ok;
     };
 
-    auto keepParentWhole =
-    [&](const label parentCellI)
+    //- a cell that is not split: with the faces its own faces are split into
+    auto takeSplitFaces =
+    [&](const label cellI)
     {
-        newCellsFromCell.append(parentCellI, parentCellI);
-
-        cell& c = cells[parentCellI];
-
+        cell& c = cells[cellI];
         DynList<label, 64> newC;
         forAll(c, fI)
         {
@@ -7180,73 +6518,239 @@ void refineBoundaryLayers::generateNewCells()
         c.setSize(newC.size());
         forAll(c, fI)
             c[fI] = newC[fI];
+    };
 
+    auto keepParentWhole =
+    [&](const label parentCellI)
+    {
+        takeSplitFaces(parentCellI);
         ++nParentsKeptWhole;
     };
 
-    forAll(nCellsFromCell, cellI)
+    part_.next("new cells: prisms");
+    // The cells that are not split and the prisms split in one direction,
+    // some at a time on all threads. A face of a layer cell is a face of the
+    // split mesh already, or lies between two cells of the same prism. Where
+    // it is neither, or a layer cell does not close, the prism is taken
+    // again below, by itself.
+    struct prismCells
     {
-        if( refType[cellI] == 0 )
+        bool good=false, tellSweep=false;
+        label nCells=0;
+        std::vector<label> faces;       // of each cell: how many, their labels (-1-i: new face i)
+        std::vector<label> newFaces;    // of each new face: how many points, the points
+    };
+    const label nAtOnce = 20000;
+    std::vector<prismCells> prisms(Foam::min(nAtOnce, label(refType.size())));
+
+    auto splitPrisms =
+    [&](const label from, const label upTo)
+    {
+        # ifdef USE_OMP
+        # pragma omp parallel num_threads(threadBudget::requested()) if( upTo - from > 1000 )
+        # endif
         {
-            //- this cell is not refined
-            //- update face labels
-            newCellsFromCell.append(cellI, cellI);
+            std::vector<DynList<label, 8>> between;
+            std::vector<label> nUsed;
+            cellEdgeUse<label> use;
+            sweepCounts mine;
 
-            cell& c = cells[cellI];
-
-            //- copy the new faces of this cell
-            DynList<label, 64> newC;
-            forAll(c, fI)
+            # ifdef USE_OMP
+            # pragma omp for schedule(dynamic, 64)
+            # endif
+            for(label cellI=from; cellI<upTo; ++cellI)
             {
-                forAllRow(facesFromFace_, c[fI], cfI)
-                    newC.append(facesFromFace_(c[fI], cfI));
+                if( refType[cellI] == 0 ) takeSplitFaces(cellI);
+                if( refType[cellI] != 1 ) continue;
+
+                prismCells& p = prisms[cellI - from];
+                p.good = false;
+                p.faces.clear();
+                p.newFaces.clear();
+
+                sweepCounts here;
+                auditExactPrismChildren(cellI, here, false);
+                p.tellSweep = here.unsafe || here.bad;
+                if( !p.tellSweep )
+                {
+                    mine.parents += here.parents;
+                    mine.children += here.children;
+                    mine.skipped += here.skipped;
+                }
+
+                // (a new list for each: a list that is cleared keeps what its lists hold)
+                DynList<DynList<DynList<label, 8>, 10>, 64> cellsFromCell;
+                if( !generateNewCellsPrism(cellI, cellsFromCell) ) continue;
+
+                bool good = true;
+                between.clear();
+                nUsed.clear();
+                forAll(cellsFromCell, cI)
+                {
+                    const DynList<DynList<label, 8>, 10>& nc = cellsFromCell[cI];
+                    use.clear();
+                    p.faces.push_back(nc.size());
+                    forAll(nc, fI)
+                    {
+                        const DynList<label, 8>& nf = nc[fI];
+                        if( nf.size() < 3 ) { good = false; break; }
+                        forAll(nf, pI)
+                        {
+                            const label a = nf[pI], b = nf[(pI+1)%nf.size()];
+                            if( a == b ) good = false;
+                            use.add(a, b);
+                        }
+
+                        label faceLabel = labelMax;
+                        forAllRow(pointNewFaces, nf[0], pfI)
+                        {
+                            const label nfI = pointNewFaces(nf[0], pfI);
+                            if( help::areFacesEqual(nf, newFaces_[nfI]) )
+                            {
+                                faceLabel = nfI;
+                                break;
+                            }
+                        }
+                        for(size_t i=0; faceLabel==labelMax && i<between.size(); ++i)
+                            if( help::areFacesEqual(nf, between[i]) )
+                            {
+                                faceLabel = -1 - label(i);
+                                ++nUsed[i];
+                            }
+                        if( faceLabel == labelMax )
+                        {
+                            between.push_back(nf);
+                            nUsed.push_back(1);
+                            faceLabel = -label(between.size());
+                        }
+                        p.faces.push_back(faceLabel);
+                    }
+                    if( good ) use.forEach([&](const auto&, const label uses) { if( uses != 2 ) good = false; });
+                    if( !good ) break;
+                }
+                for(const label n : nUsed) if( n != 2 ) good = false;
+
+                p.good = good;
+                p.nCells = cellsFromCell.size();
+                if( good )
+                    for(const DynList<label, 8>& f : between)
+                    {
+                        p.newFaces.push_back(f.size());
+                        forAll(f, pI) p.newFaces.push_back(f[pI]);
+                    }
             }
 
-            // TYPE0_PROVENANCE_AUDIT
-            //
-            // Target the first simple bad cell and one larger bad cell
-            // previously identified by REFINE_PRE_RELABEL_CLOSURE.
-            // At this point:
-            //
-            //   c     = original cell face labels
-            //   newC  = replacement newFaces_ labels
-            //
-            // Nothing has yet been written back to c.
+            # ifdef USE_OMP
+            # pragma omp critical(splitPrismsSwept)
+            # endif
+            {
+                swept.parents += mine.parents;
+                swept.children += mine.children;
+                swept.skipped += mine.skipped;
+            }
+        }
+    };
 
+    //- the cells of these prisms, once their labels are known
+    std::vector<label> firstNewFace(prisms.size());
+    auto storePrisms =
+    [&](const label from, const label upTo)
+    {
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 64) if( upTo - from > 1000 )
+        # endif
+        for(label cellI=from; cellI<upTo; ++cellI)
+        {
+            const prismCells& p = prisms[cellI - from];
+            if( refType[cellI] != 1 || !p.good ) continue;
 
-            //- update the cell
-            c.setSize(newC.size());
-            forAll(c, fI)
-                c[fI] = newC[fI];
+            const label* at = p.faces.data();
+            for(label cI=0; cI<p.nCells; ++cI)
+            {
+                const label newCellI = cI ? firstNewCell[cellI] + cI - 1 : cellI;
+                cellToBaseBndFace_[newCellI] = cellToBfI[cellI];
+                exactVolumeParent[newCellI] = cellI;
+                exactVolumeLocalChild[newCellI] = cI;
+                exactVolumeRefType[newCellI] = 1;
+
+                cell& c = cells[newCellI];
+                c.setSize(*at++);
+                forAll(c, fI)
+                {
+                    const label f = *at++;
+                    c[fI] = f >= 0 ? f : firstNewFace[cellI - from] - 1 - f;
+                }
+            }
+        }
+    };
+
+    for(label from=0; from<label(refType.size()); from+=nAtOnce)
+    {
+      const label upTo = Foam::min(from + nAtOnce, label(refType.size()));
+      splitPrisms(from, upTo);
+
+      for(label cellI=from; cellI<upTo; ++cellI)
+      {
+        if( refType[cellI] == 0 )
+        {
+            // (done: only its faces are split)
         }
         else if( refType[cellI] == 1 )
         {
-            //- generate new cells from this prism refined in one direction
+            prismCells& p = prisms[cellI - from];
+            if( p.tellSweep )
+                auditExactPrismChildren(cellI, swept, true);
+
+            if( p.good && nCells + p.nCells - 1 <= label(cells.size()) )
+            {
+                nGeneratedChildrenChecked += p.nCells;
+                nCellsNow[cellI] = p.nCells;
+                firstNewCell[cellI] = nCells;
+                nCells += p.nCells - 1;
+                firstNewFace[cellI - from] = newFaces_.size();
+                DynList<label, 8> f;
+                for(size_t i=0; i<p.newFaces.size(); i+=p.newFaces[i]+1)
+                {
+                    f.setSize(p.newFaces[i]);
+                    forAll(f, pI) f[pI] = p.newFaces[i + 1 + pI];
+                    newFaces_.appendList(f);
+                }
+                continue;
+            }
+            p.good = false;
+
             DynList<DynList<DynList<label, 8>, 10>, 64> cellsFromCell;
-
-            // Report-only audit of the exact discrete split geometry.
-            auditExactPrismChildren(cellI);
-
-            if
-            (
-                !generateNewCellsPrism
-                (
-                    cellI,
-                    cellsFromCell
-                )
-            )
+            if( !generateNewCellsPrism(cellI, cellsFromCell) )
             {
                 refinementValid_ = false;
-
-                WarningIn
-                (
-                    "void refineBoundaryLayers::generateNewCells()"
-                )
+                // The wall faces of the cells that cannot be cut are named,
+                // for the split to be made again with those cells whole.
+                {
+                    const label start = mesh_.boundaries()[0].patchStart();
+                    for(label cellJ=cellI; cellJ<upTo; ++cellJ)
+                    {
+                        if( refType[cellJ] != 1 || prisms[cellJ - from].good )
+                            continue;
+                        if
+                        (
+                            cellJ != cellI
+                         && generateNewCellsPrism(cellJ, cellsFromCell)
+                        )
+                            continue;
+                        const cell& c = mesh_.cells()[cellJ];
+                        forAll(c, cfI)
+                        {
+                            const label bfI = c[cfI] - start;
+                            if( bfI >= 0 && !childrenTurnFaces_.found(bfI) )
+                                childrenTurnFaces_.insert(bfI, 1);
+                        }
+                    }
+                }
+                WarningIn("void refineBoundaryLayers::generateNewCells()")
                     << "CFMitch V3.5 rejected structurally invalid "
                     << "type-1 prism parent " << cellI
                     << " -- aborting this refinement transaction"
                     << endl;
-
                 return;
             }
 
@@ -7260,89 +6764,19 @@ void refineBoundaryLayers::generateNewCells()
             {
                 const DynList<DynList<label, 8>, 10>& nc = cellsFromCell[cI];
 
-
                 auditGeneratedChild(nc, cellI, cI, refType[cellI]);
 
-                const label newCellI =
-                    checkedNewCellLabel(cellI, cI, refType[cellI]);
-                cellToBaseBndFace_[newCellI] = cellToBfI[cellI];
+                const label newCellI = checkedNewCellLabel(cellI, cI, refType[cellI]);
 
+                cellToBaseBndFace_[newCellI] = cellToBfI[cellI];
                 exactVolumeParent[newCellI] = cellI;
                 exactVolumeLocalChild[newCellI] = cI;
                 exactVolumeRefType[newCellI] = 1;
 
-                if
-                (
-                    cellI >= 0
-                 && cellI < label(v10jCrossPatchParent.size())
-                 && v10jCrossPatchParent[cellI]
-                )
-                {
-                    const label v10jBfI =
-                        cellToBfI[cellI];
-
-                    const label v10jPatch =
-                        (
-                            v10jBfI >= 0
-                         && v10jBfI <
-                            label(exactVolumeFacePatch.size())
-                        )
-                      ? exactVolumeFacePatch[v10jBfI]
-                      : -1;
-
-                    word v10jPatchName("?");
-
-                    if
-                    (
-                        v10jPatch >= 0
-                     && v10jPatch <
-                        label(childSweepBoundaries.size())
-                    )
-                    {
-                        v10jPatchName =
-                            childSweepBoundaries
-                            [
-                                v10jPatch
-                            ].patchName();
-                    }
-
-                    if( cI == 0 )
-                        ++v10jRecordedParents;
-
-                    ++v10jRecordedChildren;
-                }
-
-                newCellsFromCell.append(cellI, newCellI);
-
                 cell& c = cells[newCellI];
                 c.setSize(nc.size());
-
-                //- find face labels for this cell
                 forAll(nc, fI)
-                {
-                    const DynList<label, 8>& nf = nc[fI];
-
-                    label faceLabel(-1);
-                    forAllRow(pointNewFaces, nf[0], pfI)
-                    {
-                        const label nfI = pointNewFaces(nf[0], pfI);
-
-                        if( help::areFacesEqual(nf, newFaces_[nfI]) )
-                        {
-                            c[fI] = nfI;
-                            faceLabel = nfI;
-                            break;
-                        }
-                    }
-
-                    if( faceLabel < 0 )
-                    {
-                        forAll(nf, pI)
-                            pointNewFaces.append(nf[pI], newFaces_.size());
-                        c[fI] = newFaces_.size();
-                        newFaces_.appendList(nf);
-                    }
-                }
+                    c[fI] = faceWith(nc[fI]);
             }
         }
         else if( refType[cellI] == 2 )
@@ -7634,7 +7068,6 @@ void refineBoundaryLayers::generateNewCells()
                 continue;
             }
 
-            ++v10iType2Parents;
 
             forAll(cellsFromCell, cI)
             {
@@ -8059,39 +7492,13 @@ void refineBoundaryLayers::generateNewCells()
                     checkedNewCellLabel(cellI, cI, refType[cellI]);
                 cellToBaseBndFace_[newCellI] = cellToBfI[cellI];
 
-                ++v10iType2Children;
-
-                newCellsFromCell.append(cellI, newCellI);
 
                 cell& c = cells[newCellI];
                 c.setSize(nc.size());
 
                 //- find face labels for this cell
                 forAll(nc, fI)
-                {
-                    const DynList<label, 4>& nf = nc[fI];
-
-                    label faceLabel(-1);
-                    forAllRow(pointNewFaces, nf[0], pfI)
-                    {
-                        const label nfI = pointNewFaces(nf[0], pfI);
-
-                        if( help::areFacesEqual(nf, newFaces_[nfI]) )
-                        {
-                            c[fI] = nfI;
-                            faceLabel = nfI;
-                            break;
-                        }
-                    }
-
-                    if( faceLabel < 0 )
-                    {
-                        forAll(nf, pI)
-                            pointNewFaces.append(nf[pI], newFaces_.size());
-                        c[fI] = newFaces_.size();
-                        newFaces_.appendList(nf);
-                    }
-                }
+                    c[fI] = faceWith(nc[fI]);
             }
         }
         else if( refType[cellI] == 3 )
@@ -8123,37 +7530,12 @@ void refineBoundaryLayers::generateNewCells()
                     checkedNewCellLabel(cellI, cI, refType[cellI]);
                 cellToBaseBndFace_[newCellI] = cellToBfI[cellI];
 
-                newCellsFromCell.append(cellI, newCellI);
-
                 cell& c = cells[newCellI];
                 c.setSize(nc.size());
 
                 //- find face labels for this cell
                 forAll(nc, fI)
-                {
-                    const DynList<label, 4>& nf = nc[fI];
-
-                    label faceLabel(-1);
-                    forAllRow(pointNewFaces, nf[0], pfI)
-                    {
-                        const label nfI = pointNewFaces(nf[0], pfI);
-
-                        if( help::areFacesEqual(nf, newFaces_[nfI]) )
-                        {
-                            c[fI] = nfI;
-                            faceLabel = nfI;
-                            break;
-                        }
-                    }
-
-                    if( faceLabel < 0 )
-                    {
-                        forAll(nf, pI)
-                            pointNewFaces.append(nf[pI], newFaces_.size());
-                        c[fI] = newFaces_.size();
-                        newFaces_.appendList(nf);
-                    }
-                }
+                    c[fI] = faceWith(nc[fI]);
             }
         }
         else
@@ -8164,7 +7546,18 @@ void refineBoundaryLayers::generateNewCells()
             ) << "Cannot refine boundary layer for cell "
               << cellI << abort(FatalError);
         }
+      }
+      storePrisms(from, upTo);
     }
+
+    VRWGraph newCellsFromCell;
+    newCellsFromCell.setSizeAndRowSize(nCellsNow);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(static)
+    # endif
+    for(label cellI=0; cellI<label(nCellsNow.size()); ++cellI)
+        for(label i=0; i<nCellsNow[cellI]; ++i)
+            newCellsFromCell(cellI, i) = i ? firstNewCell[cellI] + i - 1 : cellI;
 
     if( nParentsKeptWhole )
     {
@@ -8176,6 +7569,7 @@ void refineBoundaryLayers::generateNewCells()
             << " no layers at those cells" << endl;
     }
 
+    part_.next("new cells: closure audits");
     Info << "REFINE_CHILD_CLOSURE"
          << " checked=" << nGeneratedChildrenChecked
          << " bad=" << nGeneratedChildrenBad
@@ -8230,7 +7624,15 @@ void refineBoundaryLayers::generateNewCells()
         label nDegenerateFaces = 0;
         label nPinchedBefore = 0;
 
-        forAll(cells, cellI)
+        for
+        (
+            const label cellI : openCells
+            (
+                newFaces_.size(),
+                [&](const label f) { return newFaces_.sizeOfRow(f); },
+                [&](const label f, const label i) { return newFaces_(f, i); }
+            )
+        )
         {
             const cell& c = cells[cellI];
 
@@ -8387,6 +7789,7 @@ void refineBoundaryLayers::generateNewCells()
         }
     }
 
+    part_.next("new cells: orientation");
     //- check the orientation of new faces, because owner and neighbour cells
     //- may require a face to be flipped
     //
@@ -8404,11 +7807,11 @@ void refineBoundaryLayers::generateNewCells()
     labelList orientationFailureNeighbour(nOrigInternalFaces, -1);
 
     # ifdef USE_OMP
-    # pragma omp parallel
+    # pragma omp parallel num_threads(listThreads(nOrigInternalFaces))
     # endif
     {
         # ifdef USE_OMP
-        # pragma omp for schedule(dynamic, 40)
+        # pragma omp for schedule(dynamic, 1024)
         # endif
         for(label fI=0;fI<nOrigInternalFaces;++fI)
         {
@@ -8520,6 +7923,7 @@ void refineBoundaryLayers::generateNewCells()
         return;
     }
 
+    part_.next("new cells: faces into the mesh");
     //- update cell sets
     mesh_.updateCellSubsets(newCellsFromCell);
     newCellsFromCell.setSize(0);
@@ -8538,25 +7942,37 @@ void refineBoundaryLayers::generateNewCells()
     faces.setSize(newFaces_.size());
 
     label currFace = 0;
-    label nInternalRelabelMismatch = 0;
 
+    // (where the faces of each go, counted first: then on all threads)
+    std::vector<label> facesUpTo(nOrigInternalFaces + 1, 0);
+    label nInternalRelabelMismatch = 0;
+    const int nThr = listThreads(newFaces_.size());
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(nThr) schedule(static)
+    # endif
+    for(label faceI=0;faceI<nOrigInternalFaces;++faceI)
+        facesUpTo[faceI + 1] = facesFromFace_.sizeOfRow(faceI);
+    runningSums(facesUpTo, 1, nOrigInternalFaces);
+
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(nThr) schedule(static) reduction(+ : nInternalRelabelMismatch)
+    # endif
     for(label faceI=0;faceI<nOrigInternalFaces;++faceI)
     {
         forAllRow(facesFromFace_, faceI, ffI)
         {
             const label newFaceI = facesFromFace_(faceI, ffI);
-
-            face& f = faces[currFace];
+            const label at = facesUpTo[faceI] + ffI;
+            face& f = faces[at];
 
             // newFaceLabel maps an index in newFaces_ to its final
-            // face index in the reconstructed mesh.  Using currFace
-            // as both key and value is only valid accidentally when
-            // newFaceI == currFace.
-            if( newFaceI != currFace )
+            // face index in the reconstructed mesh.  Using the final
+            // index as both key and value is only valid accidentally
+            // when the two are equal.
+            if( newFaceI != at )
                 ++nInternalRelabelMismatch;
 
-            newFaceLabel[newFaceI] = currFace;
-            ++currFace;
+            newFaceLabel[newFaceI] = at;
 
             f.setSize(newFaces_.sizeOfRow(newFaceI));
 
@@ -8564,6 +7980,7 @@ void refineBoundaryLayers::generateNewCells()
                 f[pI] = newFaces_(newFaceI, pI);
         }
     }
+    currFace = facesUpTo[nOrigInternalFaces];
 
     Info << "REFINE_RELABEL internalDerivedMismatch="
          << nInternalRelabelMismatch
@@ -8578,17 +7995,21 @@ void refineBoundaryLayers::generateNewCells()
     Pout << "Total number of faces " << newFaces_.size() << endl;
     # endif
 
-    for(label faceI=numFacesBefore;faceI<newFaces_.size();++faceI)
+    const label nNewAtEnd = newFaces_.size() - numFacesBefore;
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(nThr) schedule(static)
+    # endif
+    for(label i=0;i<nNewAtEnd;++i)
     {
-        newFaceLabel[faceI] = currFace;
-        face& f = faces[currFace];
-        ++currFace;
+        newFaceLabel[numFacesBefore + i] = currFace + i;
+        face& f = faces[currFace + i];
 
-        f.setSize(newFaces_.sizeOfRow(faceI));
+        f.setSize(newFaces_.sizeOfRow(numFacesBefore + i));
 
         forAll(f, pI)
-            f[pI] = newFaces_(faceI, pI);
+            f[pI] = newFaces_(numFacesBefore + i, pI);
     }
+    currFace += nNewAtEnd;
 
     //- store new boundary faces
     # ifdef DEBUGLayer
@@ -8599,39 +8020,49 @@ void refineBoundaryLayers::generateNewCells()
     # endif
 
     PtrList<boundaryPatch>& boundaries = meshModifier.boundariesAccess();
-    forAll(boundaries, patchI)
     {
-        const label start = boundaries[patchI].patchStart();
-        const label size = boundaries[patchI].patchSize();
-
-        const label newStart = currFace;
-        label nNewFacesInPatch(0);
-        for(label fI=0;fI<size;++fI)
-        {
-            const label faceI = start + fI;
-
-            forAllRow(facesFromFace_, faceI, nfI)
+        // (as inside: the places counted first, patch by patch, then all threads)
+        std::vector<label> bndFace;
+        forAll(boundaries, patchI)
+            for(label fI=0;fI<boundaries[patchI].patchSize();++fI)
+                bndFace.push_back(boundaries[patchI].patchStart() + fI);
+        const label nBnd = bndFace.size();
+        std::vector<label> upTo(nBnd + 1, 0);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nThr) schedule(static)
+        # endif
+        for(label i=0;i<nBnd;++i)
+            upTo[i + 1] = facesFromFace_.sizeOfRow(bndFace[i]);
+        runningSums(upTo, 1, nBnd);
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(nThr) schedule(static)
+        # endif
+        for(label i=0;i<nBnd;++i)
+            forAllRow(facesFromFace_, bndFace[i], nfI)
             {
-                face& f = faces[currFace];
+                const label at = currFace + upTo[i] + nfI;
+                face& f = faces[at];
 
                 //- update the new label
-                const label origFaceI = facesFromFace_(faceI, nfI);
-                newFaceLabel[origFaceI] = currFace;
-                facesFromFace_(faceI, nfI) = currFace;
-                ++currFace;
+                const label origFaceI = facesFromFace_(bndFace[i], nfI);
+                newFaceLabel[origFaceI] = at;
+                facesFromFace_(bndFace[i], nfI) = at;
 
                 //- copy the face into the mesh
                 f.setSize(newFaces_.sizeOfRow(origFaceI));
                 forAll(f, pI)
                     f[pI] = newFaces_(origFaceI, pI);
-
-                ++nNewFacesInPatch;
             }
+        label i = 0;
+        forAll(boundaries, patchI)
+        {
+            //- update patch
+            const label end = i + boundaries[patchI].patchSize();
+            boundaries[patchI].patchStart() = currFace + upTo[i];
+            boundaries[patchI].patchSize() = upTo[end] - upTo[i];
+            i = end;
         }
-
-        //- update patch
-        boundaries[patchI].patchStart() = newStart;
-        boundaries[patchI].patchSize() = nNewFacesInPatch;
+        currFace += upTo[nBnd];
     }
 
     if( Pstream::parRun() )
@@ -8689,11 +8120,15 @@ void refineBoundaryLayers::generateNewCells()
     facesFromFace_.setSize(0);
     newFaces_.setSize(0);
 
+    part_.next("new cells: cells to faces");
     //- update cells to match the faces
     # ifdef DEBUGLayer
     Pout << "Updating cells to match new faces" << endl;
     # endif
 
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(cells.size())) schedule(static)
+    # endif
     forAll(cells, cellI)
     {
         cell& c = cells[cellI];
@@ -8702,6 +8137,7 @@ void refineBoundaryLayers::generateNewCells()
             c[fI] = newFaceLabel[c[fI]];
     }
 
+    part_.next("new cells: quad fans");
     // =================================================================
     // CFMITCH V5.7a QUAD-FAN ESCAPE
     //
@@ -10850,6 +10286,7 @@ void refineBoundaryLayers::generateNewCells()
         }
     }
 
+    part_.next("new cells: audits after");
     // REFINE_POST_RELABEL_CLOSURE_AUDIT
     // Diagnostic only. At this point cells reference the reconstructed
     // mesh face list, so test the actual committed cell shells.
@@ -10859,7 +10296,15 @@ void refineBoundaryLayers::generateNewCells()
         label nBadFaceRefs = 0;
         label nDegenerateFaces = 0;
 
-        forAll(cells, cellI)
+        for
+        (
+            const label cellI : openCells
+            (
+                faces.size(),
+                [&](const label f) { return faces[f].size(); },
+                [&](const label f, const label i) { return faces[f][i]; }
+            )
+        )
         {
             const cell& c = cells[cellI];
 
@@ -10950,31 +10395,7 @@ void refineBoundaryLayers::generateNewCells()
 
     //- delete all adressing which is no longer up-to-date
 
-    Info
-        << "CFMITCH V10I TYPE2 BIRTH SUMMARY:"
-        << " invocation=" << v10iInvocation
-        << " file=" << v10iCsvName
-        << " parents=" << v10iType2Parents
-        << " children=" << v10iType2Children
-        << " finalCells=" << cells.size()
-        << endl;
-
-    Info
-        << "CFMITCH V10J TYPE1 CROSS_PATCH SUMMARY:"
-        << " invocation=" << v10iInvocation
-        << " file=" << v10jCsvName
-        << " originalInterfaces="
-        << v10jCrossPatchOriginalFaces
-        << " originalParents="
-        << v10jCrossPatchOriginalParents.size()
-        << " recordedParents="
-        << v10jRecordedParents
-        << " recordedChildren="
-        << v10jRecordedChildren
-        << " finalCells="
-        << cells.size()
-        << endl;
-
+    part_.next("new cells: incidence gate");
     // ==================================================================
     // CFMITCH V4.5 FINAL FACE-INCIDENCE GATE
     //
@@ -11138,6 +10559,7 @@ void refineBoundaryLayers::generateNewCells()
     meshModifier.clearAll();
     deleteDemandDrivenData(msePtr_);
 
+    part_.next("new cells: volume audit");
     // REFINE_EXACT_VOLUME_BIRTH_AUDIT
     //
     // Diagnostic only.
@@ -11178,12 +10600,55 @@ void refineBoundaryLayers::generateNewCells()
         scalar minVolume = GREAT;
         scalar minType1Volume = GREAT;
 
-        forAll(exactCells, exactCellI)
+        const auto childOfPrism = [&](const label cellI)
+        {
+            return cellI < label(exactVolumeRefType.size()) && exactVolumeRefType[cellI] == 1;
+        };
+
+        // (measured on all threads; the few without a volume are looked at one by one)
+        std::vector<label> without;
+        const label nExactCells = exactCells.size();
+        # ifdef USE_OMP
+        # pragma omp parallel for num_threads(listThreads(nExactCells)) schedule(static) \
+            reduction(+ : nType1Checked) reduction(min : minVolume, minType1Volume)
+        # endif
+        for(label exactCellI=0; exactCellI<nExactCells; ++exactCellI)
         {
             const cell& ec = exactCells[exactCellI];
+            if( ec.size() == 0 ) continue;
 
-            if( ec.size() == 0 )
-                continue;
+            vector cEst(vector::zero);
+            forAll(ec, fI) cEst += exactFCtrs[ec[fI]];
+            cEst /= ec.size();
+
+            scalar cellVol = 0;
+            forAll(ec, fI)
+            {
+                scalar pyr3Vol = exactFAreas[ec[fI]] & (exactFCtrs[ec[fI]] - cEst);
+                if( exactOwner[ec[fI]] != exactCellI ) pyr3Vol *= scalar(-1);
+                cellVol += pyr3Vol;
+            }
+            cellVol /= scalar(3);
+
+            minVolume = Foam::min(minVolume, cellVol);
+            if( childOfPrism(exactCellI) )
+            {
+                ++nType1Checked;
+                minType1Volume = Foam::min(minType1Volume, cellVol);
+            }
+            if( cellVol < VSMALL )
+            {
+                # ifdef USE_OMP
+                # pragma omp critical(cellsWithoutVolume)
+                # endif
+                without.push_back(exactCellI);
+            }
+        }
+        std::sort(without.begin(), without.end());
+
+        for(const label exactCellI : without)
+        {
+            const cell& ec = exactCells[exactCellI];
 
             vector cEst(vector::zero);
 
@@ -11208,9 +10673,6 @@ void refineBoundaryLayers::generateNewCells()
 
             cellVol /= scalar(3);
 
-            minVolume =
-                Foam::min(minVolume, cellVol);
-
             if( cellVol < VSMALL )
                 ++nBelowVSmall;
 
@@ -11218,20 +10680,10 @@ void refineBoundaryLayers::generateNewCells()
                 ++nTrueNegative;
 
 
-            const bool isGeneratedType1 =
-            (
-                exactCellI >= 0
-             && exactCellI < label(exactVolumeRefType.size())
-             && exactVolumeRefType[exactCellI] == 1
-            );
+            const bool isGeneratedType1 = childOfPrism(exactCellI);
 
             if( !isGeneratedType1 )
                 continue;
-
-            ++nType1Checked;
-
-            minType1Volume =
-                Foam::min(minType1Volume, cellVol);
 
             if( cellVol < VSMALL )
                 ++nType1BelowVSmall;
@@ -11475,10 +10927,10 @@ void refineBoundaryLayers::generateNewCells()
         > blV1WorsePyrDiagSeen;
 
         {
-            pointFieldPMG& v1Points =
-                mesh_.points();
+            pointsOnTrial v1Points(mesh_.points());
 
-            scopeTimer v1BlockTimer("generateNewCells: V1 birth-quality block (whole)");
+        part_.stop();
+        scopeTimer v1BlockTimer("generateNewCells: V1 birth-quality block (whole)");
 
             const faceListPMG& v1Faces =
                 mesh_.faces();
@@ -11571,10 +11023,23 @@ void refineBoundaryLayers::generateNewCells()
             // Mirrors polyMeshGenChecks::checkCellVolumes().
             // ----------------------------------------------------------
 
-            auto v1CellVolume =
+            // the same for a face of the mesh, kept while a trial does not move its points
+            auto v1PlainFace = [&](const label faceI, vector& fCtr, vector& fArea, bool& any)
+            {
+                const pointsOnTrial::value v = v1Points.remembered(1, faceI, any, [&](pointsOnTrial::value& r, bool& moved)
+                {
+                    v1FaceCentreArea(v1Faces[faceI], r.a, r.b);
+                    moved = v1Points.moved(v1Faces[faceI]);
+                });
+                fCtr = v.a;
+                fArea = v.b;
+            };
+
+            auto v1CellVolumeNow =
             [&]
             (
-                const label cellI
+                const label cellI,
+                bool& moved
             ) -> scalar
             {
                 if
@@ -11607,12 +11072,7 @@ void refineBoundaryLayers::generateNewCells()
                     vector fc(vector::zero);
                     vector fa(vector::zero);
 
-                    v1FaceCentreArea
-                    (
-                        v1Faces[faceI],
-                        fc,
-                        fa
-                    );
+                    v1PlainFace(faceI, fc, fa, moved);
 
                     cEst += fc;
                 }
@@ -11630,12 +11090,7 @@ void refineBoundaryLayers::generateNewCells()
                     vector fc(vector::zero);
                     vector fa(vector::zero);
 
-                    v1FaceCentreArea
-                    (
-                        v1Faces[faceI],
-                        fc,
-                        fa
-                    );
+                    v1PlainFace(faceI, fc, fa, moved);
 
                     scalar pyr3Vol =
                         fa & (fc-cEst);
@@ -11647,6 +11102,16 @@ void refineBoundaryLayers::generateNewCells()
                 }
 
                 return cellVol/scalar(3);
+            };
+
+            // (kept while a trial does not move its points)
+            auto v1CellVolume = [&](const label cellI) -> scalar
+            {
+                bool any = false;
+                return v1Points.remembered(2, cellI, any, [&](pointsOnTrial::value& v, bool& moved)
+                {
+                    v.s = v1CellVolumeNow(cellI, moved);
+                }).s;
             };
 
 
@@ -11771,12 +11236,27 @@ void refineBoundaryLayers::generateNewCells()
             // defective intermediate meshes numerically finite.
             // ----------------------------------------------------------
 
-            auto v1OFCellCentreVolume =
+            // the face for the label, kept while a trial does not move its points
+            auto v1OFFace = [&](const label faceI, vector& fCtr, vector& fArea, bool& any) -> bool
+            {
+                const pointsOnTrial::value v = v1Points.remembered(3, faceI, any, [&](pointsOnTrial::value& r, bool& moved)
+                {
+                    r.sound = v1OFFaceCentreArea(v1Faces[faceI], r.a, r.b);
+                    moved = v1Points.moved(v1Faces[faceI]);
+                });
+                if( !v.sound ) return false;
+                fCtr = v.a;
+                fArea = v.b;
+                return true;
+            };
+
+            auto v1OFCellCentreVolumeNow =
             [&]
             (
                 const label cellI,
                 point& cellCtr,
-                scalar& cellVol
+                scalar& cellVol,
+                bool& moved
             ) -> bool
             {
                 if
@@ -11811,12 +11291,7 @@ void refineBoundaryLayers::generateNewCells()
 
                     if
                     (
-                        !v1OFFaceCentreArea
-                        (
-                            v1Faces[faceI],
-                            fc,
-                            fa
-                        )
+                        !v1OFFace(faceI, fc, fa, moved)
                     )
                         return false;
 
@@ -11838,12 +11313,7 @@ void refineBoundaryLayers::generateNewCells()
 
                     if
                     (
-                        !v1OFFaceCentreArea
-                        (
-                            v1Faces[faceI],
-                            fc,
-                            fa
-                        )
+                        !v1OFFace(faceI, fc, fa, moved)
                     )
                         return false;
 
@@ -11871,6 +11341,20 @@ void refineBoundaryLayers::generateNewCells()
                 cellVol =
                     vol3/scalar(3);
 
+                return true;
+            };
+
+            // (kept while a trial does not move its points)
+            auto v1OFCellCentreVolume = [&](const label cellI, point& cellCtr, scalar& cellVol) -> bool
+            {
+                bool any = false;
+                const pointsOnTrial::value v = v1Points.remembered(4, cellI, any, [&](pointsOnTrial::value& r, bool& moved)
+                {
+                    r.sound = v1OFCellCentreVolumeNow(cellI, r.a, r.s, moved);
+                });
+                if( !v.sound ) return false;
+                cellCtr = v.a;
+                cellVol = v.s;
                 return true;
             };
 
@@ -11911,17 +11395,13 @@ void refineBoundaryLayers::generateNewCells()
                 )
                     return false;
 
+                bool any = false;
                 vector fc(vector::zero);
                 vector fa(vector::zero);
 
                 if
                 (
-                    !v1OFFaceCentreArea
-                    (
-                        v1Faces[faceI],
-                        fc,
-                        fa
-                    )
+                    !v1OFFace(faceI, fc, fa, any)
                 )
                     return false;
 
@@ -11942,11 +11422,7 @@ void refineBoundaryLayers::generateNewCells()
                     return false;
 
                 const scalar ownerPyrVol =
-                    pyramidPointFaceRef
-                    (
-                        v1Faces[faceI],
-                        ownCc
-                    ).mag(v1Points);
+                    v1Points.pyramid(faceI, v1Faces[faceI], ownCc);
 
                 pyrMargin =
                     -ownerPyrVol;
@@ -11973,11 +11449,7 @@ void refineBoundaryLayers::generateNewCells()
                         return false;
 
                     const scalar neighbourPyrVol =
-                        pyramidPointFaceRef
-                        (
-                            v1Faces[faceI],
-                            neiCc
-                        ).mag(v1Points);
+                        v1Points.pyramid(faceI, v1Faces[faceI], neiCc);
 
                     pyrMargin =
                         Foam::min
@@ -12128,17 +11600,9 @@ void refineBoundaryLayers::generateNewCells()
                             rowI
                         );
 
-                    std::map<label,label>::iterator it =
-                        v1PointEdge.find(pointI);
-
-                    if( it == v1PointEdge.end() )
-                    {
-                        v1PointEdge[pointI] = seI;
-                    }
-                    else if( it->second != seI )
-                    {
+                    // (mostly the largest so far)
+                    if( v1PointEdge.emplace_hint(v1PointEdge.end(), pointI, seI)->second != seI )
                         v1AmbiguousPoints.insert(pointI);
-                    }
                 }
             }
 
@@ -12216,11 +11680,7 @@ void refineBoundaryLayers::generateNewCells()
                         return labelMax;
 
                     const scalar pyrVol =
-                        pyramidPointFaceRef
-                        (
-                            v1Faces[faceI],
-                            cellCtr
-                        ).mag(v1Points);
+                        v1Points.pyramid(faceI, v1Faces[faceI], cellCtr);
 
                     if
                     (
@@ -12346,11 +11806,7 @@ void refineBoundaryLayers::generateNewCells()
                         continue;
 
                     const scalar pyrVol =
-                        pyramidPointFaceRef
-                        (
-                            v1Faces[faceI],
-                            cellCtr
-                        ).mag(v1Points);
+                        v1Points.pyramid(faceI, v1Faces[faceI], cellCtr);
 
                     bool badForThisCell = false;
                     bool thisCellIsOwner = false;
@@ -12594,9 +12050,66 @@ void refineBoundaryLayers::generateNewCells()
             }
             const label v1NCellsScan = v1Cells.size();
 
+            // Nearly all cells are sound, and that shows with the centre and
+            // the area of every face made once for its two cells: every face
+            // seen from the centre of the cell on the right side, by more
+            // than rounding. Only the others are looked at one by one.
+            struct faceShape { vector centre, area; bool valid; };
+            rawList<faceShape> v1Shapes(v1Faces.size());
             # ifdef USE_OMP
-            # pragma omp parallel for schedule(dynamic, 1024) \
-                reduction(+ : nV25GeneratedEdgeCells, nV25PyramidEvalFailed, blV25PyramidAdditionalSeeds)
+            # pragma omp parallel for num_threads(listThreads(v1Faces.size())) schedule(static)
+            # endif
+            forAll(v1Faces, faceI)
+            {
+                faceShape& s = v1Shapes[faceI];
+                s.valid = v1OFFaceCentreArea(v1Faces[faceI], s.centre, s.area);
+            }
+            const auto v1SurelySound = [&](const label cellI) -> bool
+            {
+                const cell& c = v1Cells[cellI];
+                if( c.empty() ) return false;
+                vector cEst(vector::zero);
+                forAll(c, cfI)
+                {
+                    if( c[cfI] < 0 || c[cfI] >= label(v1Faces.size()) || !v1Shapes[c[cfI]].valid ) return false;
+                    cEst += v1Shapes[c[cfI]].centre;
+                }
+                cEst /= scalar(c.size());
+                vector weighted(vector::zero);
+                scalar vol3 = 0;
+                forAll(c, cfI)
+                {
+                    const faceShape& s = v1Shapes[c[cfI]];
+                    const scalar pyr3 = (exactOwner[c[cfI]] == cellI ? 1 : -1)*(s.area & (s.centre - cEst));
+                    weighted += pyr3*(scalar(0.75)*s.centre + scalar(0.25)*cEst);
+                    vol3 += pyr3;
+                }
+                if( !(Foam::mag(vol3) > vSmall) ) return false;
+                const vector centre = weighted/vol3;
+                forAll(c, cfI)
+                {
+                    const label faceI = c[cfI];
+                    const faceShape& s = v1Shapes[faceI];
+                    const scalar pyramid = (s.area & (centre - s.centre))/3;
+                    if( faceI < label(exactOwner.size()) && exactOwner[faceI] == cellI )
+                    {
+                        if( !(pyramid < -SMALL) ) return false;
+                    }
+                    else if( faceI < label(v1Neighbour.size()) && v1Neighbour[faceI] == cellI )
+                    {
+                        if( !(pyramid > SMALL) ) return false;
+                    }
+                    else return false;
+                }
+                return true;
+            };
+
+            // (on all threads; the few that are not surely sound one by one,
+            // for these are measured through what the trials remember)
+            std::vector<char> v1InDoubt(v1NCellsScan, 0);
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(listThreads(v1NCellsScan)) schedule(dynamic, 1024) \
+                reduction(+ : nV25GeneratedEdgeCells)
             # endif
             for(label cellI=0; cellI<v1NCellsScan; ++cellI)
             {
@@ -12643,8 +12156,15 @@ void refineBoundaryLayers::generateNewCells()
 
                 ++nV25GeneratedEdgeCells;
 
-                const label nBadPyr =
-                    v1CellBadPyramidCount(cellI);
+                v1InDoubt[cellI] = !v1SurelySound(cellI);
+            }
+
+            for(label cellI=0; cellI<v1NCellsScan; ++cellI)
+            {
+                if( !v1InDoubt[cellI] )
+                    continue;
+
+                const label nBadPyr = v1CellBadPyramidCount(cellI);
 
                 if( nBadPyr == labelMax )
                 {
@@ -12792,46 +12312,27 @@ void refineBoundaryLayers::generateNewCells()
                     v1CandidateEdgeOfPoint[pIt->first] = pIt->second;
             }
 
-            forAll(v1Cells, cellI)
+            std::vector<std::pair<label, label>> edgeAndCell;
+            gatherInOrder<std::pair<label, label>>(v1Cells.size(), edgeAndCell, [&](const label cellI, auto& mine)
             {
-                std::set<label> touchedEdges;
-
-                const cell& c =
-                    v1Cells[cellI];
-
+                const cell& c = v1Cells[cellI];
                 forAll(c, cfI)
                 {
-                    const face& f =
-                        v1Faces[c[cfI]];
-
+                    const face& f = v1Faces[c[cfI]];
                     forAll(f, fpI)
                     {
-                        if
-                        (
-                            f[fpI] >= 0
-                         && f[fpI] < label(v1CandidateEdgeOfPoint.size())
-                         && v1CandidateEdgeOfPoint[f[fpI]] >= 0
-                        )
-                            touchedEdges.insert
-                            (
-                                v1CandidateEdgeOfPoint[f[fpI]]
-                            );
+                        const label edgeI =
+                            f[fpI] >= 0 && f[fpI] < label(v1CandidateEdgeOfPoint.size())
+                          ? v1CandidateEdgeOfPoint[f[fpI]] : -1;
+                        if( edgeI >= 0 ) mine.push_back(std::make_pair(edgeI, cellI));
                     }
                 }
-
-                for
-                (
-                    std::set<label>::const_iterator
-                        eIt=touchedEdges.begin();
-                    eIt!=touchedEdges.end();
-                    ++eIt
-                )
-                {
-                    v1EdgeCells[*eIt].
-                        insert(cellI);
-                }
+            });
+            for(const auto& ec : edgeAndCell)
+            {
+                std::set<label>& round = v1EdgeCells[ec.first];
+                round.insert(round.end(), ec.second);
             }
-
 
             // Search smallest amplitudes first.
             static const scalar v1AmplitudeMag[] =
@@ -12864,21 +12365,17 @@ void refineBoundaryLayers::generateNewCells()
 
 
             // ==========================================================
-            // The repair search, one repair cell at a time or several at once.
+            // The repair search, several repair cells at once.
             //
             // A search reads the cells around the split edges of its cell
             // and moves points on those edges (trials, then the best one).
-            // Two repair cells whose neighbourhoods share no cell cannot
-            // affect each other. Each gets a colour: the lowest one not
-            // taken by an earlier repair cell whose neighbourhood overlaps
-            // its own. The colours are done in order, the cells of a colour
-            // in parallel. The result does not depend on the number of
-            // threads. (It is not the result of the original one-by-one
-            // order: keeping that order left about two cells per step on
-            // Rotor37, where the bad cells sit in clusters.)
+            // Most find nothing. So all are made at once, each on points of
+            // its own (pointsOnTrial), and what one found is taken in the
+            // order of the cells: inTurnAhead. The result is that of one
+            // search after the other, at any number of threads.
             //
             // The body below is the original loop body. Inside it the
-            // counters, the diagnostic set and Info are per-thread (same
+            // counters, the diagnostic set and Info are its own (same
             // names), added up and printed in the original order afterwards.
             // ==========================================================
             typedef std::set<std::pair<label, std::pair<label,label> > > v1DiagSet;
@@ -13313,7 +12810,7 @@ void refineBoundaryLayers::generateNewCells()
                                         rowI
                                     );
 
-                                v1Points[pointI] =
+                                v1Points.at(pointI) =
                                     originalPositions[rowI-1];
                             }
                         };
@@ -13396,7 +12893,7 @@ void refineBoundaryLayers::generateNewCells()
                                         rowI
                                     );
 
-                                v1Points[pointI] =
+                                v1Points.at(pointI) =
                                     edgeStart
                                   + warpedT*edgeVec;
 
@@ -14458,11 +13955,7 @@ void refineBoundaryLayers::generateNewCells()
                                 }
 
                                 const scalar pyrVol =
-                                    pyramidPointFaceRef
-                                    (
-                                        v1Faces[faceI],
-                                        v271TargetCentre
-                                    ).mag(v1Points);
+                                    v1Points.pyramid(faceI, v1Faces[faceI], v271TargetCentre);
 
                                 bool badForTarget = false;
 
@@ -14907,7 +14400,7 @@ void refineBoundaryLayers::generateNewCells()
                                                         rowI
                                                     );
 
-                                                v1Points[pointI] =
+                                                v1Points.at(pointI) =
                                                     originalPositions
                                                     [
                                                         rowI-1
@@ -15014,7 +14507,7 @@ void refineBoundaryLayers::generateNewCells()
                                                         rowI
                                                     );
 
-                                                v1Points[pointI] =
+                                                v1Points.at(pointI) =
                                                     edgeStart
                                                   + warpedT*edgeVec;
 
@@ -16403,7 +15896,7 @@ void refineBoundaryLayers::generateNewCells()
                                                             )
                                                         );
 
-                                                    v1Points[pointI] =
+                                                    v1Points.at(pointI) =
                                                         bestPositions[rowI-1];
                                                 }
                                             }
@@ -16822,7 +16315,7 @@ void refineBoundaryLayers::generateNewCells()
                                         rowI
                                     );
 
-                                v1Points[pointI] =
+                                v1Points.at(pointI) =
                                     edgeStart
                                   + warpedT*edgeVec;
 
@@ -16930,7 +16423,7 @@ void refineBoundaryLayers::generateNewCells()
                                             rowI
                                         );
 
-                                    v1Points[pointI] =
+                                    v1Points.at(pointI) =
                                         originalPositionsA[rowI-1];
                                 }
 
@@ -16948,7 +16441,7 @@ void refineBoundaryLayers::generateNewCells()
                                             rowI
                                         );
 
-                                    v1Points[pointI] =
+                                    v1Points.at(pointI) =
                                         originalPositionsB[rowI-1];
                                 }
                             };
@@ -18262,7 +17755,7 @@ void refineBoundaryLayers::generateNewCells()
                                     )
                                 );
 
-                            v1Points[pointI] =
+                            v1Points.at(pointI) =
                                 bestPositionsA[rowI-1];
                         }
 
@@ -18292,7 +17785,7 @@ void refineBoundaryLayers::generateNewCells()
                                     )
                                 );
 
-                            v1Points[pointI] =
+                            v1Points.at(pointI) =
                                 bestPositionsB[rowI-1];
                         }
 
@@ -18386,7 +17879,7 @@ void refineBoundaryLayers::generateNewCells()
                                     )
                                 );
 
-                            v1Points[pointI] =
+                            v1Points.at(pointI) =
                                 bestPositions[rowI-1];
                         }
 
@@ -18547,158 +18040,93 @@ void refineBoundaryLayers::generateNewCells()
             // split edges, and the face neighbours of those (face
             // quality reads the cell on the other side of every face)
             const label v1NRepair = blV1RepairCells.size();
-            std::vector<label> v1LevelOf(v1NRepair, 1);
-            label v1NLevels = 1;
-            {
-                // the colours taken at each mesh cell, one bit per colour
-                std::vector<unsigned long long> cellColours(v1Cells.size(), 0ull);
-                std::vector<label> region, ring;
-                std::vector<unsigned char> inRegion(v1Cells.size(), 0);
+            const label v1NThreads = threadBudget::requested();
+            std::vector<v1ThreadState> v1States(v1NRepair);
+            std::vector<pointsOnTrial::trial> v1Trials(v1NThreads);
+            std::vector<pointsOnTrial::moves> v1Moves(v1NRepair);
 
-                forAll(blV1RepairCells, badI)
+            // A search moves the points of the split edges of its cell, and reads the cells round these and
+            // their neighbours. Few searches move anything in the end (15 of 300 on Rotor 37).
+            inTurnAhead
+            (
+                v1NRepair,
+                [&](const label badI, const auto& add)
                 {
                     const label badCellI = blV1RepairCells[badI];
-                    region.clear();
+                    if( badCellI < 0 || badCellI >= label(v1Cells.size()) ) return;
 
-                    auto addCell = [&](const label c)
+                    std::vector<label> region(1, badCellI);
+                    const cell& bc = v1Cells[badCellI];
+                    forAll(bc, cfI)
                     {
-                        if( c >= 0 && c < label(v1Cells.size()) && !inRegion[c] )
+                        const face& f = v1Faces[bc[cfI]];
+                        forAll(f, fpI)
                         {
-                            inRegion[c] = 1;
-                            region.push_back(c);
-                        }
-                    };
-
-                    addCell(badCellI);
-                    if( badCellI >= 0 && badCellI < label(v1Cells.size()) )
-                    {
-                        const cell& bc = v1Cells[badCellI];
-                        forAll(bc, cfI)
-                        {
-                            const face& f = v1Faces[bc[cfI]];
-                            forAll(f, fpI)
-                            {
-                                std::map<label,label>::const_iterator it =
-                                    v1PointEdge.find(f[fpI]);
-                                if( it == v1PointEdge.end() )
-                                    continue;
-                                std::map<label, std::set<label> >::const_iterator sIt =
-                                    v1EdgeCells.find(it->second);
-                                if( sIt == v1EdgeCells.end() )
-                                    continue;
-                                for
-                                (
-                                    std::set<label>::const_iterator cIt=sIt->second.begin();
-                                    cIt!=sIt->second.end();
-                                    ++cIt
-                                )
-                                    addCell(*cIt);
-                            }
+                            const auto edgeAt = v1PointEdge.find(f[fpI]);
+                            if( edgeAt == v1PointEdge.end() ) continue;
+                            const auto round = v1EdgeCells.find(edgeAt->second);
+                            if( round != v1EdgeCells.end() )
+                                region.insert(region.end(), round->second.begin(), round->second.end());
                         }
                     }
+                    std::sort(region.begin(), region.end());
+                    region.erase(std::unique(region.begin(), region.end()), region.end());
 
-                    for(label ringI=0; ringI<1; ++ringI)
+                    for(const label cellI : region)
                     {
-                        ring = region;
-                        for(std::size_t k=0; k<ring.size(); ++k)
+                        add(cellI, true);
+                        const cell& c = v1Cells[cellI];
+                        forAll(c, cfI)
                         {
-                            const cell& c = v1Cells[ring[k]];
-                            forAll(c, cfI)
-                            {
-                                const label faceI = c[cfI];
-                                if( faceI < 0 || faceI >= label(exactOwner.size()) )
-                                    continue;
-                                if( exactOwner[faceI] != ring[k] )
-                                    addCell(exactOwner[faceI]);
-                                else if( faceI < label(v1Neighbour.size()) )
-                                    addCell(v1Neighbour[faceI]);
-                            }
+                            const label faceI = c[cfI];
+                            if( faceI < 0 || faceI >= label(exactOwner.size()) ) continue;
+                            const label other =
+                                exactOwner[faceI] != cellI ? exactOwner[faceI]
+                              : faceI < label(v1Neighbour.size()) ? v1Neighbour[faceI] : -1;
+                            if( other >= 0 ) add(other, false);
                         }
                     }
-
-                    unsigned long long taken = 0ull;
-                    for(std::size_t k=0; k<region.size(); ++k)
-                        taken |= cellColours[region[k]];
-                    // (colour 64 and above, should it ever come to that: one
-                    // repair cell per step, after all the others)
-                    label l = 1;
-                    while( l <= 63 && (taken & (1ull << (l-1))) )
-                        ++l;
-                    if( l > 63 )
-                    {
-                        l = Foam::max(label(64), v1NLevels + 1);
-                    }
-                    for(std::size_t k=0; k<region.size(); ++k)
-                    {
-                        if( l <= 63 )
-                            cellColours[region[k]] |= (1ull << (l-1));
-                        inRegion[region[k]] = 0;
-                    }
-
-                    v1LevelOf[badI] = l;
-                    v1NLevels = Foam::max(v1NLevels, l);
-                }
-            }
-
-            std::vector<std::vector<label> > v1LevelCells(v1NLevels + 1);
-            for(label badI=0; badI<v1NRepair; ++badI)
-                v1LevelCells[v1LevelOf[badI]].push_back(badI);
-
-            label v1NThreads = 1;
-            # ifdef USE_OMP
-            v1NThreads = Foam::max(label(1), label(threadBudget::requested()));
-            # endif
-            std::vector<v1ThreadState> v1States(v1NThreads);
-
-            for(label levelI=1; levelI<=v1NLevels; ++levelI)
-            {
-                const std::vector<label>& todo = v1LevelCells[levelI];
-                const label nTodo = todo.size();
-
-                # ifdef USE_OMP
-                # pragma omp parallel for num_threads(v1NThreads) schedule(dynamic, 1) if( nTodo > 1 )
-                # endif
-                for(label k=0; k<nTodo; ++k)
+                },
+                [&](const label badI, const int threadI)
                 {
-                    # ifdef USE_OMP
-                    v1ThreadState& mine = v1States[omp_get_thread_num()];
-                    # else
-                    v1ThreadState& mine = v1States[0];
-                    # endif
+                    v1States[badI] = v1ThreadState();
+                    v1Points.start(v1Trials[threadI]);
+                    v1ProcessRepairCell(badI, v1States[badI]);
+                    v1Moves[badI] = v1Points.stop();
+                    return !v1Moves[badI].empty();
+                },
+                [&](const label badI) { v1Points.make(v1Moves[badI]); }
+            );
 
-                    v1ProcessRepairCell(todo[k], mine);
-                }
-            }
-
-            for(label threadI=0; threadI<v1NThreads; ++threadI)
+            for(const v1ThreadState& v1Of : v1States)
             {
-                blV1CommittedChains += v1States[threadI].blV1CommittedChains;
-                blV1Fixed += v1States[threadI].blV1Fixed;
-                blV1Unresolved += v1States[threadI].blV1Unresolved;
-                blV25TargetPyrRejects += v1States[threadI].blV25TargetPyrRejects;
-                blV271FaceBreathAttempted += v1States[threadI].blV271FaceBreathAttempted;
-                blV271FaceBreathEligible += v1States[threadI].blV271FaceBreathEligible;
-                blV271FaceBreathFixed += v1States[threadI].blV271FaceBreathFixed;
-                blV271FaceBreathQualityPass += v1States[threadI].blV271FaceBreathQualityPass;
-                blV271FaceBreathQualityReject += v1States[threadI].blV271FaceBreathQualityReject;
-                blV271FaceBreathSkipped += v1States[threadI].blV271FaceBreathSkipped;
-                blV271FaceBreathTargetReject += v1States[threadI].blV271FaceBreathTargetReject;
-                blV271FaceBreathTrials += v1States[threadI].blV271FaceBreathTrials;
-                blV271FaceBreathVolumePass += v1States[threadI].blV271FaceBreathVolumePass;
-                blV271RejectNewNonOrtho90 += v1States[threadI].blV271RejectNewNonOrtho90;
-                blV271RejectNewPyramid += v1States[threadI].blV271RejectNewPyramid;
-                blV271RejectNewSkew += v1States[threadI].blV271RejectNewSkew;
-                blV271RejectOFGeometry += v1States[threadI].blV271RejectOFGeometry;
-                blV271RejectOnOtherStarFace += v1States[threadI].blV271RejectOnOtherStarFace;
-                blV271RejectOnTargetCellFace += v1States[threadI].blV271RejectOnTargetCellFace;
-                blV271RejectOther += v1States[threadI].blV271RejectOther;
-                blV271RejectWorseNonOrtho += v1States[threadI].blV271RejectWorseNonOrtho;
-                blV271RejectWorsePyramid += v1States[threadI].blV271RejectWorsePyramid;
-                blV271RejectWorseSkew += v1States[threadI].blV271RejectWorseSkew;
+                blV1CommittedChains += v1Of.blV1CommittedChains;
+                blV1Fixed += v1Of.blV1Fixed;
+                blV1Unresolved += v1Of.blV1Unresolved;
+                blV25TargetPyrRejects += v1Of.blV25TargetPyrRejects;
+                blV271FaceBreathAttempted += v1Of.blV271FaceBreathAttempted;
+                blV271FaceBreathEligible += v1Of.blV271FaceBreathEligible;
+                blV271FaceBreathFixed += v1Of.blV271FaceBreathFixed;
+                blV271FaceBreathQualityPass += v1Of.blV271FaceBreathQualityPass;
+                blV271FaceBreathQualityReject += v1Of.blV271FaceBreathQualityReject;
+                blV271FaceBreathSkipped += v1Of.blV271FaceBreathSkipped;
+                blV271FaceBreathTargetReject += v1Of.blV271FaceBreathTargetReject;
+                blV271FaceBreathTrials += v1Of.blV271FaceBreathTrials;
+                blV271FaceBreathVolumePass += v1Of.blV271FaceBreathVolumePass;
+                blV271RejectNewNonOrtho90 += v1Of.blV271RejectNewNonOrtho90;
+                blV271RejectNewPyramid += v1Of.blV271RejectNewPyramid;
+                blV271RejectNewSkew += v1Of.blV271RejectNewSkew;
+                blV271RejectOFGeometry += v1Of.blV271RejectOFGeometry;
+                blV271RejectOnOtherStarFace += v1Of.blV271RejectOnOtherStarFace;
+                blV271RejectOnTargetCellFace += v1Of.blV271RejectOnTargetCellFace;
+                blV271RejectOther += v1Of.blV271RejectOther;
+                blV271RejectWorseNonOrtho += v1Of.blV271RejectWorseNonOrtho;
+                blV271RejectWorsePyramid += v1Of.blV271RejectWorsePyramid;
+                blV271RejectWorseSkew += v1Of.blV271RejectWorseSkew;
                 blV1WorsePyrDiagSeen.insert
                 (
-                    v1States[threadI].seen.begin(),
-                    v1States[threadI].seen.end()
+                    v1Of.seen.begin(),
+                    v1Of.seen.end()
                 );
             }
 
@@ -18708,8 +18136,6 @@ void refineBoundaryLayers::generateNewCells()
                 if( !v1SearchLog[badI].empty() )
                     Info<< v1SearchLog[badI].c_str();
             }
-            Info<< "V1 repair search: " << v1NRepair << " repair cells in "
-                << v1NLevels << " colours on " << v1NThreads << " threads" << endl;
 
 
 
@@ -18938,15 +18364,15 @@ void refineBoundaryLayers::generateNewCells()
     Info
         << "BL_CHILD_SWEEP_SUMMARY"
         << " triParentsChecked="
-        << nChildSweepParentsChecked
+        << swept.parents
         << " childrenChecked="
-        << nChildSweepChildrenChecked
+        << swept.children
         << " badChildren="
-        << nChildSweepBadChildren
+        << swept.bad
         << " parentUnsafe="
-        << nChildSweepParentUnsafe
+        << swept.unsafe
         << " skippedParents="
-        << nChildSweepSkippedParents
+        << swept.skipped
         << endl;
 }
 

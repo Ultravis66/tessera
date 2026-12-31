@@ -19,7 +19,7 @@ line, and reported with the lines it had sent; the browser's own dialogs are ans
 --hold-solver pauses running foamRun processes for the duration and a guardian lets them go on even if this
 script is killed. tests/gui/check_runner.py drills all of that.
 
-Names: browse, cht, cht_results, export, guide, handover, layers, mesher, notes, parts, prep_all, prep_bodies, prep_domain, prep_open, solid_features, remesh, results, results_line, results_movie, results_scene, results_vortices, settings, setup, sliding, sliding_join, solver, solver_monitor, warnings.
+Names: browse, cht, cht_results, export, files, guide, handover, layers, mesher, monitor_page, notes, odd_cases, parts, pick_parts, prep_all, prep_bodies, prep_domain, prep_open, solid_features, remesh, results, results_line, results_movie, results_scene, results_vortices, settings, setup, sliding, sliding_join, solver, solver_monitor, warnings.
 results_scene opens a copy (scene_gui) of the dam break that tests/solver/movies/run.py records; remesh needs
 the flap of tests/solver/remesh/run.py; they are skipped when those are not in GUI_TEST_CASES. The tests that
 work on several cases by name run on the cases themselves (IN_PLACE), as every test does with --in-place.
@@ -35,9 +35,9 @@ import tempfile
 import time
 from pathlib import Path
 
-NAMES = ['mesher', 'browse', 'guide', 'notes', 'export', 'settings', 'layers', 'wall_views', 'solver', 'solver_monitor', 'results', 'results_vortices', 'results_movie', 'results_scene', 'results_line', 'handover', 'prep_bodies', 'prep_open', 'prep_all', 'prep_domain', 'solid_features', 'setup', 'sliding', 'sliding_join', 'cht', 'cht_results', 'warnings', 'parts', 'remesh']
+NAMES = ['mesher', 'browse', 'guide', 'notes', 'export', 'settings', 'layers', 'pick_parts', 'wall_views', 'solver', 'solver_monitor', 'monitor_page', 'files', 'odd_cases', 'results', 'results_vortices', 'results_movie', 'results_scene', 'results_line', 'handover', 'prep_bodies', 'prep_open', 'prep_all', 'prep_domain', 'solid_features', 'setup', 'sliding', 'sliding_join', 'cht', 'cht_results', 'warnings', 'parts', 'remesh']
 # tests that open a case of their own (unless --case is given)
-CASE_OF = {'setup': 'wing_disk', 'results_scene': 'scene_gui', 'remesh': 'remesh_gui', 'parts': 'parts_project', 'warnings': 'warn_layers', 'sliding': 'sliding_demo', 'sliding_join': 'sliding_stator', 'cht': 'cht_fluid', 'cht_results': 'cht_result'}
+CASE_OF = {'setup': 'wing_disk', 'files': 'bubble', 'results_scene': 'scene_gui', 'remesh': 'remesh_gui', 'parts': 'parts_project', 'warnings': 'warn_layers', 'sliding': 'sliding_demo', 'sliding_join': 'sliding_stator', 'cht': 'cht_fluid', 'cht_results': 'cht_result'}
 # cases the tests make: removed before the test when GUI_TEST_CASES names the server's case folder
 MADE = {'sliding_join': 'sliding_joined_selftest', 'cht': 'cht_joined_selftest'}
 

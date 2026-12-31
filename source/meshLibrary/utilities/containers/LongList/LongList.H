@@ -148,6 +148,12 @@ public:
             //- Reset size of List.
             void setSize(const label);
 
+            //- Make the table of blocks large enough for n elements. (The
+            //- blocks never move, but a table that has to grow is replaced:
+            //- one thread may not append while others read elements unless
+            //- the table has room for all it will append.)
+            inline void reserveTable(const label n);
+
             //- Clear the list, i.e. set next free to zero.
             //  Allocated size does not change
             void clear();

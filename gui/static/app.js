@@ -57,7 +57,7 @@ const S = {
   info: null, schema: [], schemaIndex: new Map(), cases: [],
   case: null, caseInfo: null, meshDict: null, edits: {},
   patches: new Map(), geom: new Map(), slice: null, problems: new Map(), markers: [], tess: new Map(), sizes: null, activeShape: null, showAllShapes: false, axisLock: null,
-  bounds: null, sliceAxis: 'x', sliceMode: 'crinkle', edgesOn: true, chat: [], pollTimer: null,
+  bounds: null, sliceAxis: 'x', sliceMode: 'crinkle', edgesOn: true, chatId: null, chatN: 0, chatTimer: null, pollTimer: null,
 };
 // short case names: relative to the default work root, else the folder name
 // (a case folder can itself be a root)
@@ -81,6 +81,52 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(35, 1, 1e-6, 1e6);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true; controls.dampingFactor = 0.12; controls.screenSpacePanning = true;
+// the wheel zooms towards the point under the cursor, and the near plane follows the distance, so a small region far
+// from the middle of a large domain can be reached (G32)
+controls.zoomToCursor = true;
+// Rotation is done here, not by the orbit controls: those keep one axis upright and stop at its poles, so the view
+// could not be turned past looking straight down that axis. A left drag turns the camera about the point looked at,
+// round the screen's own two axes, without a limit; the camera's up direction turns with it. The X, Y and Z view
+// buttons set it upright again. The controls still do the wheel, panning and touch zoom.
+controls.enableRotate = false;
+{
+  const el = renderer.domElement; let drag = null; const touches = new Set();
+  const end = (ev) => { touches.delete(ev.pointerId); if (drag && drag.id === ev.pointerId) drag = null; };
+  el.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'touch') { touches.add(ev.pointerId); if (touches.size > 1) { drag = null; return; } }
+    if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+  });
+  el.addEventListener('pointermove', (ev) => {
+    if (!drag || drag.id !== ev.pointerId) return;
+    const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y; drag.x = ev.clientX; drag.y = ev.clientY;
+    if (!controls.enabled || !(ev.buttons & 1)) return;
+    turnView(dx, dy);
+  });
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+}
+// the point the view turns about, picked on a surface; null: the middle of the view. `took`: the click that picked it,
+// which the other uses of a click leave alone
+const PIVOT = { at: null, picking: false, took: null };
+function turnView(dx, dy) {
+  const k = 2 * Math.PI / Math.max(1, view.clientHeight);
+  camera.updateMatrixWorld();
+  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+  const q = new THREE.Quaternion().setFromAxisAngle(up, -dx * k).multiply(new THREE.Quaternion().setFromAxisAngle(right, -dy * k));
+  // about the rotation point if one was picked (it stays where it is on the screen), else the point looked at
+  const about = PIVOT.at || controls.target;
+  const offset = camera.position.clone().sub(about).applyQuaternion(q);
+  const target = controls.target.clone().sub(about).applyQuaternion(q).add(about);
+  camera.up.copy(up.applyQuaternion(q)).normalize();
+  camera.position.copy(about).add(offset); controls.target.copy(target); camera.lookAt(target);
+}
+// upright for a view along `d` (from the point looked at to the camera): Y up, and for a view along Y, X to the right
+function uprightFor(d) { if (Math.abs(d.y) > 0.999 * d.length()) camera.up.set(0, 0, d.y > 0 ? -1 : 1); else camera.up.set(0, 1, 0); }
+controls.addEventListener('change', () => {
+  const n = Math.max(camera.position.distanceTo(controls.target) / 1000, 1e-9);
+  if (n < camera.near * 0.5 || n > camera.near * 2) { camera.near = n; camera.updateProjectionMatrix(); }
+});
 scene.add(new THREE.AmbientLight(0xffffff, 0.55));
 const headlight = new THREE.DirectionalLight(0xffffff, 0.9);
 camera.add(headlight); headlight.position.set(0.3, 0.5, 1); scene.add(camera);
@@ -89,14 +135,74 @@ Object.values(groups).forEach((g) => scene.add(g));
 const clipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
 
 // axes triad in the corner
-const triScene = new THREE.Scene(); const triCam = new THREE.OrthographicCamera(-1.6, 1.6, 1.6, -1.6, 0.1, 10);
-triScene.add(new THREE.AxesHelper(1.2));
+const triScene = new THREE.Scene(); const triCam = new THREE.OrthographicCamera(-1.9, 1.9, 1.9, -1.9, 0.1, 10);
+// a letter that always faces the screen
+function axisLetter(text, colour, depthTest = true) {
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
+  g.font = 'bold 48px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = colour; g.fillText(text, 32, 34);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest, transparent: true }));
+  return s;
+}
+const AXIS_COLOURS = ['#ff5050', '#40d060', '#5090ff'];
+['X', 'Y', 'Z'].forEach((t, i) => {
+  const s = axisLetter(t, AXIS_COLOURS[i]); s.position.setComponent(i, 1.5); s.scale.setScalar(0.75); triScene.add(s);
+  // an arrow: lines of WebGL are one pixel wide and get lost on a large screen
+  const arrow = new THREE.Group(), m = new THREE.MeshBasicMaterial({ color: AXIS_COLOURS[i] });
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.85, 12), m); shaft.position.y = 0.425;
+  const head = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.32, 16), m); head.position.y = 1.01;
+  arrow.add(shaft, head); if (i === 0) arrow.rotation.z = -Math.PI / 2; if (i === 2) arrow.rotation.x = Math.PI / 2;
+  triScene.add(arrow);
+});
+// axes at the origin (0 0 0), switched on and off in the toolbar: drawn over everything, the same size on screen
+// at any zoom, and not counted when the view is fitted
+const measureGroup = new THREE.Group(); scene.add(measureGroup);       // the ruler and the measured box; not counted when the view is fitted
+const pivotMark = new THREE.Group(); scene.add(pivotMark);              // the rotation point; not counted when the view is fitted
+const originAxes = new THREE.Group(); originAxes.visible = false; originAxes.renderOrder = 50; scene.add(originAxes);
+{
+  const a = new THREE.AxesHelper(1); a.material.depthTest = false; a.material.transparent = true; a.renderOrder = 50; originAxes.add(a);
+  ['X', 'Y', 'Z'].forEach((t, i) => { const s = axisLetter(t, AXIS_COLOURS[i], false); s.position.setComponent(i, 1.15); s.scale.setScalar(0.22); s.renderOrder = 51; originAxes.add(s); });
+}
 
 function themeColours() {
   const cs = getComputedStyle(document.documentElement);
   return { bg: cs.getPropertyValue('--view-bg').trim(), edge: cs.getPropertyValue('--accent').trim() };
 }
+// Keep the preserved WebGL buffer when the mesher scene stays still. A
+// software renderer can otherwise occupy many of the meshing threads.
+// Track display objects, never the contents of vertex or index arrays.
+let viewDirty = true;
+let logHeight = 0;          // of the open log dock, px
+new ResizeObserver(() => { logHeight = $('#logdock').offsetHeight; viewDirty = true; }).observe($('#logdock'));
+const previousFrame = [];
+controls.addEventListener('change', () => { viewDirty = true; });
+renderer.domElement.addEventListener('webglcontextrestored', () => { viewDirty = true; });
+function mesherChanged() {
+  let i = 0;
+  function track(value) {
+    if (previousFrame[i] !== value) viewDirty = true;
+    previousFrame[i++] = value;
+  }
+  track(clipPlane.constant);
+  track(clipPlane.normal.x); track(clipPlane.normal.y); track(clipPlane.normal.z);
+  scene.traverseVisible((o) => {
+    if (!o.geometry) return;
+    const m = o.material;
+    // Three.js increments the material version while rendering transparent
+    // double-sided surfaces. Compare the properties the viewer changes.
+    track(o.id); track(o.geometry.id); track(m.id);
+    track(m.visible); track(m.transparent); track(m.depthWrite); track(m.clippingPlanes?.length);
+    track(m.opacity); track(m.color?.r); track(m.color?.g); track(m.color?.b);
+    track(o.position.x); track(o.position.y); track(o.position.z);
+    track(o.quaternion.x); track(o.quaternion.y); track(o.quaternion.z); track(o.quaternion.w);
+    track(o.scale.x); track(o.scale.y); track(o.scale.z);
+  });
+  const changed = viewDirty || previousFrame.length !== i;
+  previousFrame.length = i;
+  viewDirty = false;
+  return changed;
+}
 function applyTheme() {
+  viewDirty = true;
   const c = themeColours();
   renderer.setClearColor(new THREE.Color(c.bg));
   const edge = new THREE.Color(c.edge);
@@ -104,17 +210,23 @@ function applyTheme() {
   if (S.slice && !S.slice.edges.userData.dark) S.slice.edges.material.color = edge;
 }
 function resize() {
+  viewDirty = true;
   const w = view.clientWidth, h = view.clientHeight;
   renderer.setSize(w, h); camera.aspect = w / Math.max(1, h); camera.updateProjectionMatrix();
 }
 new ResizeObserver(resize).observe(view);
 function animate() {
   requestAnimationFrame(animate);
-  drawView();
+  drawView(true);
 }
 // one picture of the view (also called when a picture is saved: a hidden page gets no animation frames)
-function drawView() {
+function drawView(animationFrame = false) {
   controls.update();
+  // Other modes animate their own fields. Explicit picture requests
+  // always draw, even if the visible objects have not changed.
+  if (animationFrame && S.mode === 'mesher') {
+    if (!mesherChanged()) return;
+  } else viewDirty = true;
   // The range the camera sees (near to far) follows where it is: it used to be set when the view was fitted, to
   // the size of what was fitted then, and a far field 100 m across vanished when the view was zoomed out from a
   // 1 m wing. Far: beyond everything in the scene; near: a five-hundredth of the distance to what is looked at.
@@ -125,14 +237,18 @@ function drawView() {
     const near = Math.max(dist / 500, far / 2e7);
     if (Math.abs(far - camera.far) > 0.01 * camera.far || Math.abs(near - camera.near) > 0.01 * camera.near) { camera.near = near; camera.far = far; camera.updateProjectionMatrix(); }
   }
+  // the origin axes: a seventh of the height of the view
+  if (originAxes.visible) originAxes.scale.setScalar(Math.max(camera.position.length() * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.28, 1e-12));
   const w = view.clientWidth, h = view.clientHeight;
+  measureGroup.visible = S.mode === 'prep';
   renderer.setViewport(0, 0, w, h); renderer.setScissorTest(false);
   renderer.render(scene, camera);
   // triad: same orientation as the main camera
   triCam.position.copy(camera.position).sub(controls.target).normalize().multiplyScalar(4);
   triCam.quaternion.copy(camera.quaternion);
   renderer.autoClear = false; renderer.clearDepth();
-  renderer.setViewport(8, 8, 90, 90); renderer.render(triScene, triCam);
+  // (above the log dock while that is open: it covers the lower part of the view)
+  renderer.setViewport(8, 26 + logHeight, 110, 110); renderer.render(triScene, triCam);
   renderer.autoClear = true;
 }
 animate();
@@ -167,18 +283,23 @@ const MODES = {};
 const MODE_GROUPS = { prep: 'prep', solve: 'solve', results: 'res' };
 const modeOfGroup = (k) => Object.keys(MODE_GROUPS).find((m) => k.startsWith(MODE_GROUPS[m])) || 'mesher';
 
-function fitView(dir = null) {
+// ticked: only the ticked patches of the pre-processor; only: just this object, or these
+function fitView(dir = null, ticked = false, only = null) {
   // frame what is solid on screen (walls), not see-through farfield boxes
   const box = new THREE.Box3();
-  if (wallViews.active()) {
+  if (only) {
+    for (const o of [only].flat()) box.expandByObject(o);
+  } else if (wallViews.active()) {
     box.copy(wallViews.bounds());
   } else if (S.mode === 'prep') {
     // pre-processor: the body (walls); while the enclosure is being set up,
     // everything including the shape drawn for it
     const all = $('#prepEncGroup').open;
-    for (const p of PREP.patches.values()) if (p.mesh.visible && (all || p.type !== 'patch')) box.expandByObject(p.mesh);
-    if (all && groups.prepPreview.children.length) box.expandByObject(groups.prepPreview);
-    if (box.isEmpty()) for (const p of PREP.patches.values()) if (p.mesh.visible) box.expandByObject(p.mesh);
+    // ticked: only the ticked patches that are shown, without the enclosure's shape
+    if (ticked) { for (const n of PREP.selected) { const p = PREP.patches.get(n); if (p && p.mesh.visible) box.expandByObject(p.mesh); } }
+    else for (const p of PREP.patches.values()) if (p.mesh.visible && (all || p.type !== 'patch')) box.expandByObject(p.mesh);
+    if (all && !ticked && groups.prepPreview.children.length) box.expandByObject(groups.prepPreview);
+    if (box.isEmpty() && !ticked) for (const p of PREP.patches.values()) if (p.mesh.visible) box.expandByObject(p.mesh);
   } else if (MODE_GROUPS[S.mode]) {
     // solver, results: everything that mode shows
     for (const k of Object.keys(groups)) if (modeOfGroup(k) === S.mode && groups[k].children.length) box.expandByObject(groups[k]);
@@ -193,6 +314,7 @@ function fitView(dir = null) {
   const c = box.getCenter(new THREE.Vector3()); const r = box.getSize(new THREE.Vector3()).length() / 2;
   const d = dir ? dir.clone().normalize() : camera.position.clone().sub(controls.target).normalize();
   if (!dir && d.lengthSq() === 0) d.set(1, 0.6, 0.8).normalize();
+  if (dir) uprightFor(d);
   const frame = new THREE.Matrix4().lookAt(d, new THREE.Vector3(), camera.up);
   const right = new THREE.Vector3().setFromMatrixColumn(frame, 0);
   const up = new THREE.Vector3().setFromMatrixColumn(frame, 1);
@@ -209,21 +331,73 @@ function fitView(dir = null) {
   camera.position.copy(c).addScaledVector(d, distance + camera.near);
   controls.target.copy(c); controls.update();
 }
-function flyTo(p) {
+// least: no nearer than this (m)
+function flyTo(p, fraction = 0.04, least = 0) {
   const box = new THREE.Box3().expandByObject(groups.mesh.children.length ? groups.mesh : groups.geom);
   const r = box.isEmpty() ? 1 : box.getSize(new THREE.Vector3()).length();
   const d = camera.position.clone().sub(controls.target).normalize();
   controls.target.set(p[0], p[1], p[2]);
-  camera.position.copy(controls.target).addScaledVector(d, r * 0.04); controls.update();
+  camera.position.copy(controls.target).addScaledVector(d, Math.max(r * fraction, least)); controls.update();
 }
-function setMarker(points) {
-  groups.markers.clear(); S.markers = points;
-  const box = new THREE.Box3().expandByObject(groups.mesh);
-  const r = box.isEmpty() ? 0.01 : box.getSize(new THREE.Vector3()).length() / 250;
-  for (const p of points) {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff5a5f, depthTest: false, transparent: true, opacity: 0.9 }));
-    m.position.set(...p.at); m.renderOrder = 10; groups.markers.add(m);
+// A marker is a cursor. Keep the centre visible while zooming in on a
+// single face in a domain that can be thousands of cells across.
+const targetTexture = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const g = c.getContext('2d');
+  g.translate(48, 48);
+  g.beginPath();
+  g.arc(0, 0, 30, 0, 2 * Math.PI);
+  for (let j = 0; j < 4; ++j) {
+    g.moveTo(18, 0); g.lineTo(42, 0); g.rotate(Math.PI / 2);
   }
+  g.lineCap = 'round';
+  for (const [width, color] of [[11, '#1c1720'], [8, '#ffffff'], [5, '#f32d44']]) {
+    g.lineWidth = width; g.strokeStyle = color; g.stroke();
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  return map;
+})();
+function setMarker(points) {
+  for (const o of groups.markers.children) { o.geometry.dispose(); o.material.dispose(); }
+  groups.markers.clear(); S.markers = points;
+  viewDirty = true;
+  if (!points.length) return;
+  const geometry = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p.at)));
+  const m = new THREE.Points(geometry, new THREE.PointsMaterial({
+    map: targetTexture, size: 36, sizeAttenuation: false,
+    depthTest: false, depthWrite: false, transparent: true,
+  }));
+  m.renderOrder = 10; groups.markers.add(m);
+}
+// Display the real sizing radius. A marker scaled to the far field can
+// cover the entire blade foot. Three great circles leave the mesh visible.
+function showRepairSphere(site) {
+  const { centre, radius, adjacentCentre } = site;
+  setMarker([]);
+  S.markers = [{ at: centre, repair: site.face }];
+  const at = new THREE.Vector3(...centre);
+  const toward = adjacentCentre ? new THREE.Vector3(...adjacentCentre).sub(at) : new THREE.Vector3();
+  if (!toward.lengthSq()) toward.copy(camera.position).sub(controls.target);
+  toward.normalize();
+  const points = [];
+  for (let plane = 0; plane < 3; ++plane) {
+    for (let i = 0; i < 96; ++i) for (const j of [i, i + 1]) {
+      const angle = Math.PI * j / 48;
+      points.push(new THREE.Vector3().setComponent(plane, radius * Math.cos(angle))
+        .setComponent((plane + 1) % 3, radius * Math.sin(angle)));
+    }
+  }
+  const style = { color: 0xffb852, depthTest: false, depthWrite: false, transparent: true };
+  const wire = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial(style));
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(radius / 40, 12, 8), new THREE.MeshBasicMaterial(style));
+  wire.position.copy(at); dot.position.copy(at);
+  wire.renderOrder = 10; dot.renderOrder = 11; groups.markers.add(wire, dot);
+  const halfAngle = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(1, camera.aspect));
+  controls.target.copy(at);
+  camera.position.copy(at).addScaledVector(toward, 1.55 * radius / Math.sin(halfAngle));
+  camera.lookAt(at); controls.update();
 }
 function updateClipping() {
   const on = $('#clipSurfaces').checked && S.slice;
@@ -244,27 +418,30 @@ async function loadInfo() {
     const threads = $('#runThreads');
     threads.max = S.info.cores;
     threads.value = S.info.cores;
-    threads.title = `Mesher threads (${S.info.cores} cores available to this process)`;
+    threads.title = `Mesher threads (${S.info.cores} logical CPUs available to this process)`;
   }
   fillBuilds();
   S.schema = await api('schema');
   S.schemaIndex = new Map(S.schema.map((e) => [e.path + ' ' + e.key, e]));
   await refreshCases();
   showAiStatus(S.info.ai);
-  if (!S.info.ai.ready) addChat('sys', 'The assistant is not set up yet. Click ⚙ above to choose Claude or an OpenAI-compatible provider (GPT, Azure, or a local model) and add a key. The mesher tools also work from Claude Code or Codex through the MCP server.');
+  await pollChat(true);
+  if (!S.info.ai.ready) addChat('sys', 'The assistant is not set up yet. Click ⚙ above to choose Claude, Gemini, DeepSeek or an OpenAI-compatible provider (GPT, Azure, or a local model) and add a key. The mesher tools also work from Claude Code or Codex through the MCP server.');
 }
 // assistant settings (stored on the server; the key never comes back)
 const AI_HINTS = {
   'claude-code': { model: 'optional: opus, sonnet … (blank = your default)', base: '', sub: true },
   codex: { model: 'optional (blank = your default)', base: '', sub: true },
-  anthropic: { model: 'claude-opus-5-5', base: 'https://api.anthropic.com (default)' },
+  anthropic: { model: 'claude-opus-5-6', base: 'https://api.anthropic.com (default)' },
   openai: { model: 'model name, e.g. from your provider’s list', base: 'https://api.openai.com/v1 (default) · local: http://localhost:11434/v1' },
+  gemini: { model: 'model name: use List models for my key', base: 'https://generativelanguage.googleapis.com/v1beta/openai (default)' },
+  deepseek: { model: 'model name: use List models for my key', base: 'https://api.deepseek.com (default)' },
 };
-const AI_LABELS = { 'claude-code': 'Claude (subscription)', codex: 'ChatGPT (plan)', anthropic: 'Claude API', openai: 'OpenAI-compatible' };
+const AI_LABELS = { 'claude-code': 'Claude (subscription)', codex: 'ChatGPT (plan)', anthropic: 'Claude API', openai: 'OpenAI-compatible', gemini: 'Gemini API', deepseek: 'DeepSeek API' };
 function showAiStatus(ai) {
   S.ai = ai;
   const label = ai.provider === 'openai' && ai.local ? 'local model' : (AI_LABELS[ai.provider] || ai.provider);
-  $('#aiStatus').textContent = ai.ready ? label + (ai.model ? ' · ' + ai.model : '') + (ai.access === 'write' ? ' · can run' : ' · read-only') : (ai.subscription ? 'CLI not found' : 'not set up');
+  $('#aiStatus').textContent = ai.ready ? label + (ai.model ? ' · ' + ai.model : '') + ({ write: ' · can run', full: ' · full access' }[ai.access] || ' · read-only') : (ai.subscription ? 'CLI not found' : 'not set up');
   $('#aiStatus').className = 'small ' + (ai.ready ? 'good' : 'warnc');
 }
 function openAiSettings() {
@@ -273,7 +450,8 @@ function openAiSettings() {
   fillAiHints();
   $('#aiModel').value = ai.model || '';
   $('#aiBase').value = ai.baseUrl && !Object.values(AI_HINTS).some((h) => h.base.startsWith(ai.baseUrl)) ? ai.baseUrl : '';
-  for (const r of document.querySelectorAll('input[name=aiAccess]')) r.checked = r.value === (ai.access || 'read');
+  for (const r of document.querySelectorAll('input[name=aiAccess]')) { r.checked = r.value === (ai.access || 'read'); r.onchange = () => { $('#aiFullNote').hidden = aiAccess() !== 'full'; }; }
+  $('#aiFullNote').hidden = aiAccess() !== 'full';
   $('#aiKey').value = ''; $('#aiKey').placeholder = ai.hasKey ? `in memory (${ai.keyHint}) — paste to replace` : 'paste key (kept in memory until the GUI closes)';
   $('#aiSettings').hidden = false;
 }
@@ -290,10 +468,8 @@ $('#aiProvider').onchange = () => { fillAiHints(); if ($('#aiProvider').value !=
 $('#aiSettings').onsubmit = async (e) => {
   e.preventDefault();
   try {
-    const providerChanged = S.ai && $('#aiProvider').value !== S.ai.provider;
     const ai = await post('ai', { provider: $('#aiProvider').value, model: $('#aiModel').value, baseUrl: $('#aiBase').value, access: aiAccess(), key: $('#aiKey').value });
     showAiStatus(ai); $('#aiSettings').hidden = true;
-    if (providerChanged) { S.chat = []; S.chatSession = null; $('#chat').innerHTML = ''; }
     addChat('sys', ai.ready ? `Assistant ready: ${ai.model} (this session only).` : 'Set, but not ready yet: a model' + (ai.local ? '' : ' and a key') + ' are needed.');
   } catch (err) { toast('Error: ' + err.message, 6000); }
 };
@@ -332,7 +508,7 @@ function caseMatches(text) {
 function showCasePanel() {
   const list = caseMatches($('#caseInput').value).slice(0, 200);
   const p = $('#casePanel');
-  p.innerHTML = list.length ? list.map((c, i) => `<div class="item ${i === 0 ? 'sel' : ''}" data-open="${esc(c.case)}"><span class="chip ${statusClass(c.status)}">${esc((c.status || '').split(' ')[0])}</span><span class="name">${esc(rel(c.case))}</span><span class="meta">${c.cells ? (c.cells / 1e6).toFixed(2) + 'M' : ''}</span></div>`).join('')
+  p.innerHTML = list.length ? list.map((c, i) => `<div class="item ${i === 0 ? 'sel' : ''}" data-open="${esc(c.case)}">${statusChip(c.status)}<span class="name">${esc(rel(c.case))}</span><span class="meta">${c.cells ? (c.cells / 1e6).toFixed(2) + 'M' : ''}</span></div>`).join('')
     : '<p class="muted small" style="padding:6px">No case matches.</p>';
   p.innerHTML += '<div class="item browse" id="casePanelBrowse"><span class="name">Browse folders for a case that is not in this list…</span></div>';
   $('#casePanelBrowse').onmousedown = (e) => { e.preventDefault(); p.hidden = true; openBrowser(); };
@@ -451,8 +627,9 @@ function renderBrowser() {
     <div class="row browse-roots"><span class="muted small">Go to:</span> <a href="#" data-go="${esc(d.home)}">Home</a>${d.roots.map((r) =>
       ` <span class="root${r.missing ? ' missing' : ''}"><a href="#" data-go="${esc(r.path)}" title="${esc(r.path)}${r.missing ? ' (folder not found)' : ''}">${esc(r.path.split('/').pop() || '/')}</a>${r.default ? '' : `<button class="x" data-drop="${esc(r.path)}" title="Take this folder out of the case list (nothing is deleted)">&times;</button>`}</span>`).join('')}</div>
     <p class="small" id="browseHere">${here}</p>
+    <p class="small"><a href="#" id="browseTutorial">Start from an OpenFOAM tutorial…</a></p>
     <div id="browseList">${d.entries.length ? d.entries.map((e) => e.case
-      ? `<div class="item case" data-case="${esc(e.path)}" title="Open this case"><span class="chip ${statusClass(e.status)}">${esc((e.status || '').split(' ')[0])}</span><span class="name">${esc(e.name)}</span><span class="meta">${e.cells ? e.cells.toLocaleString() + ' cells' : ''}${e.solved ? ' · solved' : ''}</span></div>`
+      ? `<div class="item case" data-case="${esc(e.path)}" title="Open this case">${statusChip(e.status)}<span class="name">${esc(e.name)}</span><span class="meta">${e.cells ? e.cells.toLocaleString() + ' cells' : ''}${e.solved ? ' · solved' : ''}</span></div>`
       : `<div class="item dir" data-go="${esc(e.path)}"><span class="fold">&#9656;</span><span class="name">${esc(e.name)}</span><span class="meta">${e.hasCases ? 'has cases' : ''}</span></div>`).join('')
       : '<p class="muted small" style="padding:6px">No subfolders.</p>'}</div>
     <p class="small muted" id="browseMsg">${cases ? 'Click a case to open it; click a folder to look inside.' : 'Click a folder to look inside.'}${d.kept ? '' : ' Folders added now are forgotten when the GUI server stops (its case folders were given on the command line).'}</p>`;
@@ -465,6 +642,7 @@ function renderBrowser() {
     try { await post('roots', { remove: el.dataset.drop }); } catch (e) { toast('Error: ' + e.message, 6000); return; }
     await refreshCases(); await browseTo(d.path);
   });
+  if ($('#browseTutorial')) $('#browseTutorial').onclick = (e) => { e.preventDefault(); if (MODES.solve && MODES.solve.tutorial) MODES.solve.tutorial(); };
   if ($('#browseOpenHere')) $('#browseOpenHere').onclick = () => openBrowsed(d.path);
   if ($('#browseAdd')) $('#browseAdd').onclick = async () => {
     try { await post('roots', { add: d.path }); } catch (e) { toast('Error: ' + e.message, 6000); return; }
@@ -487,8 +665,11 @@ async function openCase(path) {
   if (!path) return;
   const pending = Object.keys(S.edits).length;
   const sameCase = S.case && (path === S.case || rel(path) === rel(S.case));
-  if (pending && !sameCase && !confirm(`${pending} setting change${pending > 1 ? 's are' : ' is'} not saved. Open another case and drop ${pending > 1 ? 'them' : 'it'}?`)) return;
+  if (pending && !sameCase && !(await ask(`${pending} setting change${pending > 1 ? 's are' : ' is'} not saved. Open another case and drop ${pending > 1 ? 'them' : 'it'}?`, 'Open it'))) return;
   $('#casePanel').hidden = true;
+  // Prevent a click from targeting the previous case, or a half-loaded one.
+  S.opening = (S.opening || 0) + 1;
+  renderRunButton();
   caseMessage('opening ' + rel(path) + '…');
   await guarded(async () => {
     let info;
@@ -509,23 +690,26 @@ async function openCase(path) {
     S.meshDict = await api('meshdict', { case: S.case });
     renderStatus(); renderQuality(); renderSettings();
     if (info.hasMesh) await loadPatches();
-    else { $('#patchList').innerHTML = '<p class="muted small">This case has no mesh yet. Set it up under Setup, then press Run mesher at the top.</p>'; await loadGeometry(); if (!sameCase) activateTab('settings'); }
-    if (info.running) { startPolling(); openLog(); } else if (!$('#logdock').hidden) { resetLog(); pollLog(); }
+    else { $('#patchList').innerHTML = '<p class="muted small">This case has no mesh yet. Set it up under Setup, then press Run mesher at the top.</p>'; if (S.meshDict) await loadGeometry(); if (!sameCase) activateTab('settings'); }
+    if (info.running) { startPolling(); openLog('mesher'); } else if (!$('#logdock').hidden) { resetLog(); pollLog(); }
     $('#stopMesh').hidden = !info.running; if (!info.running) $('#runMemory').hidden = true;
   }, 'Opening case…');
+  --S.opening;
+  renderRunButton();
   for (const m of Object.values(MODES)) if (m.caseChanged) m.caseChanged();
 }
 function clearScene() {
-  wallViews.reset();
+  wallViews.reset(); setMarker([]); setPivot(null); PICKED.clear();
   S.layerPlan = null;
   // the mesher's own content; the other modes look after theirs
   for (const [k, g] of Object.entries(groups)) if (modeOfGroup(k) === 'mesher') g.clear();
   S.patches.clear(); S.geom.clear(); S.slice = null; S.problems.clear(); S.markers = []; S.tess = new Map(); S.sizes = null; S.activeShape = null;
+  S.bounds = null;     // the next case's own (a case without a mesh took the last case's otherwise)
   $('#legend').hidden = true; $('#geomList').innerHTML = ''; $('#sliceInfo').textContent = '';
 }
 async function loadPatches() {
   const d = await api('patches', { case: S.case });
-  groups.mesh.clear(); S.patches.clear();
+  groups.mesh.clear(); S.patches.clear(); PICKED.clear();
   const hasWalls = d.patches.some((p) => p.type === 'wall');
   d.patches.forEach((p, i) => {
     const colour = patchColour(i); const s = buildSurface(p, colour);
@@ -539,7 +723,11 @@ async function loadPatches() {
   S.bounds = d.bounds;
   renderPatchList(); wallViews.patchOptions(); updateSliceRange(); applyTheme(); fitView();
 }
+// a case made by mesh steps or from other cases has no input surface: nothing is asked of the server that needs one
+const NO_SURFACE = 'This case has no input surface: its mesh does not come from the mesher (see Mesh steps on the Mesh tab).';
+const noSurface = () => !!S.caseInfo && S.caseInfo.hasSurface === false;
 async function loadGeometry() {
+  if (noSurface()) { groups.geom.clear(); S.geom.clear(); S.sizes = null; renderGeomList(); $('#geomFile').textContent = NO_SURFACE; return; }
   await guarded(async () => {
     const d = await api('geometry', { case: S.case });
     groups.geom.clear(); S.geom.clear();
@@ -566,6 +754,7 @@ function pendingSizes() {
   return o;
 }
 async function refreshSizes() {
+  if (noSurface()) { S.sizes = null; return; }
   try { S.sizes = await api('patchsizes', { case: S.case, pending: JSON.stringify(pendingSizes()) }); } catch (e) { S.sizes = null; }
 }
 const mm = (v) => v == null ? '–' : String(Number((v * 1000).toPrecision(3))) + ' mm';
@@ -620,18 +809,23 @@ function clearTess(name) {
 }
 
 // ------------------------------------------------------------- side lists --
+const PICKED = new Set();      // the selected parts of the mesh or the input surface (Fit selected)
 function itemRow(obj, kind) {
   const div = document.createElement('div'); div.className = 'item';
   const cov = kind === 'patch' ? coverageOf(obj.name) : null;
   div.innerHTML = `<input type="checkbox" ${obj.visible ? 'checked' : ''} title="Show">
     <span class="swatch" style="background:#${obj.colour.getHexString()}"></span>
     <span class="name clickable" title="${esc(obj.name)}">${esc(obj.name)}</span>
-    <span class="meta">${kind === 'geom' && S.sizes && S.sizes[obj.name] ? `<span title="wall cell size the mesher will use${S.sizes[obj.name].source === 'pending edit' ? ' (pending edit)' : ''}" class="${S.sizes[obj.name].source === 'pending edit' ? 'warnc' : ''}">${mm(S.sizes[obj.name].size)}</span> · ` : ''}${obj.nFaces.toLocaleString()}${cov !== null ? ' · ' + cov.toFixed(1) + '% layers' : ''}</span>
+    <span class="meta" title="${cov !== null ? 'faces, and the share of the wall with layers' : 'faces'}">${kind === 'geom' && S.sizes && S.sizes[obj.name] ? `<span title="wall cell size the mesher will use${S.sizes[obj.name].source === 'pending edit' ? ' (pending edit)' : ''}" class="${S.sizes[obj.name].source === 'pending edit' ? 'warnc' : ''}">${mm(S.sizes[obj.name].size)}</span> · ` : ''}${obj.nFaces.toLocaleString()}${cov !== null ? ' · ' + cov.toFixed(1) + ' %' : ''}</span>
     <input type="range" min="0" max="100" value="${Math.round(obj.opacity * 100)}" title="Opacity">`;
   const [cb, , name, , op] = div.children;
   cb.onchange = () => { obj.visible = cb.checked; obj.mesh.visible = obj.visible; obj.edges.visible = obj.visible && S.edgesOn && !(kind === 'geom' && S.tess.has(obj.name)); syncTess(); };
   op.oninput = () => setOpacity(obj, op.value / 100);
-  name.onclick = () => isolate(kind === 'patch' ? S.patches : S.geom, obj.name);
+  // a click selects the part (Ctrl or Shift: more than one), a double click shows it alone
+  name.title = obj.name + ' (click: select, Ctrl+click: select more, double click: show only this one)';
+  name.onclick = (ev) => pickPart(obj, ev.ctrlKey || ev.shiftKey || ev.metaKey);
+  name.ondblclick = () => isolate(kind === 'patch' ? S.patches : S.geom, obj.name);
+  div.shownPart = obj; div.classList.toggle('sel', PICKED.has(obj));
   return div;
 }
 function renderPatchList() {
@@ -648,35 +842,77 @@ function isolate(map, name) {
   map === S.patches ? renderPatchList() : renderGeomList(); syncTess();
 }
 function showAll(map) { for (const p of map.values()) { p.visible = true; p.mesh.visible = true; p.edges.visible = S.edgesOn && !(map === S.geom && S.tess.has(p.name)); } map === S.patches ? renderPatchList() : renderGeomList(); syncTess(); }
+// The share of a patch that has layers, in per cent; null where none were asked for. As measured on the finished mesh.
+// Without that (the run is not over, or an old one) the mesher's own count by points: it has every patch, also those
+// without layers, and patches that are meshed as one wall are in it under one of their names (the others have 0 points).
 function coverageOf(name) {
-  const s = S.caseInfo && S.caseInfo.summary; if (!s || !s.passes) return null;
+  const s = S.caseInfo && S.caseInfo.summary; if (!s) return null;
+  if (s.layerReport) {
+    const v = s.layerReport[name];
+    return v && v.areaWithLayersPct != null ? v.areaWithLayersPct : null;
+  }
+  if (!s.passes) return null;
   const kept = s.passes.find((p) => p.kept) || s.passes[s.passes.length - 1];
   const c = kept && kept.layerCoverage && kept.layerCoverage[name];
-  return c ? c.pct : null;
+  return c && c.total ? c.pct : null;
+}
+
+// Walls that did not get the layers asked for, in a sentence each ('' if there are none). A note, not a verdict: the mesh
+// is valid without them.
+function layersShort(s) {
+  const lines = Object.entries(s.layerReport || {}).map(([name, v]) => {
+    const asked = v.requested && v.requested.nLayers;
+    if (v.notMade) return `<b>${esc(name)}</b>: none of the ${asked} layers. ${esc(v.notMade)}.`;
+    if (!(v.areaWithLayersPct >= 0.5)) return `<b>${esc(name)}</b>: none of the ${asked} layers.`;
+    if (v.layersMedian < asked) return `<b>${esc(name)}</b>: ${v.layersMedian} of ${asked} layers on most of the wall, as measured${v.jumpToNextCell > 5 ? '; the cell above them is ' + fmt(v.jumpToNextCell, 2) + ' times as thick as the last one' : ''}.`;
+    return v.areaWithLayersPct < 90 ? `<b>${esc(name)}</b>: layers on ${fmt(v.areaWithLayersPct, 3)} % of the wall.` : '';
+  }).filter((x) => x);
+  return lines.length ? '<div id="layersShort" class="small"><p class="warnc">Fewer wall layers than asked for</p><ul>' + lines.map((x) => '<li>' + x + '</li>').join('') + '</ul></div>' : '';
 }
 
 // ---------------------------------------------------------------- slices --
-function updateSliceRange() {
-  if (!S.bounds) return;
-  const i = 'xyz'.indexOf(S.sliceAxis);
-  const lo = S.bounds[0][i], hi = S.bounds[1][i];
-  $('#slicePos').dataset.lo = lo; $('#slicePos').dataset.hi = hi;
-  $('#slicePosVal').textContent = fmt(slicePosition(), 4);
+// The plane: its normal (X, Y, Z, or any typed direction: "n") and its position along the normal (the slider, or a
+// number typed in the box next to it: the distance of the plane from the origin along the normal).
+function sliceNormal() {
+  if (S.sliceAxis !== 'n') { const n = [0, 0, 0]; n['xyz'.indexOf(S.sliceAxis)] = 1; return n; }
+  const v = ($('#sliceNormal').value || '').split(/[\s,;]+/).filter((x) => x).map(Number);
+  const l = Math.hypot(...v);
+  if (v.length !== 3 || !(l > 0)) throw new Error('the normal is three numbers, e.g. 1, 0, 0');
+  return v.map((x) => x / l);
 }
-function slicePosition() {
+function updateSliceRange() {
+  $('#sliceNormalRow').hidden = S.sliceAxis !== 'n';
+  if (!S.bounds) return;
+  let n; try { n = sliceNormal(); } catch (e) { return; }
+  let lo = Infinity, hi = -Infinity;
+  for (const x of [S.bounds[0][0], S.bounds[1][0]]) for (const y of [S.bounds[0][1], S.bounds[1][1]]) for (const z of [S.bounds[0][2], S.bounds[1][2]]) {
+    const d = n[0] * x + n[1] * y + n[2] * z; lo = Math.min(lo, d); hi = Math.max(hi, d);
+  }
+  $('#slicePos').dataset.lo = lo; $('#slicePos').dataset.hi = hi;
+  // the arrows of the number box: a ten-thousandth of the model, rounded to 1, 2 or 5 (a metre each otherwise)
+  if (hi > lo) { const x = (hi - lo) / 1e4, e = 10 ** Math.floor(Math.log10(x)); $('#slicePosNum').step = +((x / e >= 5 ? 5 : x / e >= 2 ? 2 : 1) * e).toPrecision(1); }
+  $('#slicePosNum').value = +sliderPosition().toPrecision(6);
+}
+function sliderPosition() {
   const s = $('#slicePos'); const lo = +s.dataset.lo || 0, hi = +s.dataset.hi || 1;
   return lo + (hi - lo) * (+s.value / 1000);
 }
+function slicePosition() {
+  const t = parseFloat($('#slicePosNum').value);
+  return Number.isFinite(t) ? t : sliderPosition();
+}
 async function showSlice() {
   if (!S.case || !S.caseInfo.hasMesh) return toast('This case has no mesh.');
-  const n = [0, 0, 0]; n['xyz'.indexOf(S.sliceAxis)] = 1;
-  const o = [0, 0, 0]; o['xyz'.indexOf(S.sliceAxis)] = slicePosition();
+  let n; try { n = sliceNormal(); } catch (e) { return toast(e.message, 6000); }
+  const o = n.map((x) => x * slicePosition());
   await guarded(async () => {
     const d = await api('slice', { case: S.case, origin: o.join(','), normal: n.join(','), mode: S.sliceMode });
     groups.slice.clear();
     const pos = decode(d.positions, Float32Array), idx = decode(d.triangles, Uint32Array);
     const g = new THREE.BufferGeometry();
-    const colourBy = $('#sliceColour').value;
+    // in the picture style the cells are one neutral grey with thin dark edges, unless a quantity is chosen
+    // (the cell-type colours are the default of the panel, not a choice)
+    const colourBy = $('#sliceColour').value === 'faces' && PICTURE && PICTURE.state.on ? 'plain' : $('#sliceColour').value;
     if (colourBy !== 'plain' && d.triScalars && d.triScalars[colourBy]) {
       // one colour per triangle: unindexed geometry
       const sc = decode(d.triScalars[colourBy], Float32Array);
@@ -729,8 +965,13 @@ function showLegend(title, lo, hi) {
 }
 
 // --------------------------------------------------------------- quality --
-// only a plain PASS is good: PASS-NO-LAYERS and PASS-LAYERS-UNSPLIT pass checkMesh without usable layers
+// Only a verified PASS enables simulation for a Tessera run.
 function statusClass(st) { if (!st) return 'muted'; return st.split(' ')[0] === 'PASS' ? 'ok' : 'fail'; }
+// the status of a case in a list: a case that has not been meshed yet is neither running nor wrong
+function statusChip(st) {
+  const cls = !st || st === 'not run' ? 'muted' : st === 'running' ? 'run' : statusClass(st);
+  return `<span class="chip ${cls}">${esc(st === 'not run' ? st : (st || '').split(' ')[0])}</span>`;
+}
 const STATUS_HELP = [
   ['LAYERS-UNSPLIT', 'the boundary layers were not subdivided: the wall carries one thick layer cell'],
   ['NO-LAYERS', 'the mesh has no boundary layers'],
@@ -741,29 +982,39 @@ const STATUS_HELP = [
   ['MEMORY:', 'the run was stopped because the machine ran out of memory: the cell sizes asked for give too many cells'],
   ['CRASH', 'the mesher was killed by a signal'],
   ['ERROR', 'the mesher stopped with an error'],
-  ['PASS', 'regular checkMesh passes'],
+  ['REVIEW', 'worth a look before you run it'],
+  ['PASS', 'the configured mesh checks passed'],
 ];
 function statusHelp(st) {
   if (!st) return '';
   const word = st.split(' ')[0];
+  if (word === 'FAIL(skewness)') return 'Maximum skewness reached the acceptance limit. ' + st;
   if (word === 'FAIL(boundary-acceptance)') return 'The mesh failed the requested boundary checks. ' + st;
+  if (word === 'FAIL(invalid-cells)') return 'The mesher still predicts invalid cells. Review the repair history.';
+  if (word === 'FAIL(wall-missing)') return 'A thin part of the geometry is missing from the mesh. ' + st;
+  if (word === 'FAIL(wall-holes)') return 'The mesh has holes through a thin part of the geometry. ' + st;
+  if (word === 'FAIL(wall-damage)') return 'Part of the wall is off the input surface. ' + st;
+  if (word === 'REVIEW(sealed-gaps)') return 'The mesher closed gaps that flow would go through. ' + st;
+  if (word === 'REVIEW(shape)') return 'The mesh does not follow the geometry everywhere: a gap is closed, a thin part has lost its edge or a part is left out. ' + st;
   const notes = STATUS_HELP.filter((x) => word.includes(x[0])).map((x) => x[1]);
   return (notes.length ? notes.join('; ') + '. ' : '') + st;
 }
 function renderRunButton() {
   const b = $('#runMesh'); const info = S.caseInfo;
-  // the next stage: offered in the Mesher for a case with a mesh that did not fail its checks
-  // (a mesh brought in from elsewhere has no status)
+  // the next stage: offered in the Mesher for every case with a mesh (one that did not pass its checks: the Run dialog says so)
   const next = $('#nextStep');
-  next.hidden = !(info && info.hasMesh && !info.running && S.mode === 'mesher' && statusClass(info.status) !== 'fail');
+  next.hidden = !(info && info.hasMesh && !S.opening && !info.running && S.mode === 'mesher');
   // the mesher the case is meshed with (3D, or the experimental 2D one): taken from the case when it is opened
   const ms = $('#runMesher');
   if (ms && info && S.mesherOf !== S.case) { ms.value = info.mesher || 'cartesianMesh'; S.mesherOf = S.case; }
+  renderMeshPath();
   const ex = $('#exportMesh');
   ex.disabled = !info?.hasMesh || !!info.running;
   ex.title = info?.running ? 'Wait for the mesh run to finish' : info?.hasMesh ? 'Export the finished mesh' : 'Mesh the case first';
   $('#meshSliceControls').hidden = !info?.hasMesh;
+  if (S.opening) { b.disabled = true; b.textContent = 'Opening…'; b.title = 'Waiting for the selected case'; return; }
   if (!info) { b.disabled = true; b.textContent = 'Run mesher'; b.title = 'Open a case first'; return; }
+  if (!S.meshDict) { b.disabled = true; b.textContent = 'Run mesher'; b.title = 'This case was not made with the mesher: it has no system/meshDict'; return; }
   if (info.running) { b.disabled = true; b.textContent = 'Running…'; b.title = 'The mesher is running (see the log under the viewer)'; return; }
   b.disabled = false; b.textContent = info.hasMesh ? 'Re-run mesher' : 'Run mesher';
   b.title = info.hasMesh ? 'Mesh this case again (overwrites its mesh, after you confirm)' : 'Mesh this case';
@@ -774,6 +1025,49 @@ function renderStatus() {
   if (S.caseInfo && S.caseInfo.running) { c.className = 'chip run'; c.textContent = 'running…'; return; }
   c.className = 'chip ' + statusClass(st); c.textContent = st ? st.split(' ')[0] : (S.caseInfo ? (S.caseInfo.hasMesh ? 'meshed' : 'not run') : 'no case');
   c.title = statusHelp(st);
+}
+// Gaps the mesher filled before it made the grid. The list has those with flow first, then the largest.
+const SEALED_ROWS = 12;
+function sealedGapsHtml(s, count) {
+  const list = Array.isArray(s.sealedGapList) ? s.sealedGapList : [];
+  const flow = s.sealedPassages > 0;
+  const range = (a, b) => mm(a) === mm(b) ? mm(a) : mm(a).replace(' mm', '') + '–' + mm(b);
+  const rows = list.map((g, i) => {
+    const at = Array.isArray(g.at) && g.at.length === 3 && g.at.every(Number.isFinite) ? g.at.join(',') : '';
+    return '<tr' + (i < SEALED_ROWS ? '' : ' hidden') + (at ? ' class="clickable" tabindex="0" title="Show in the 3D view" data-fly="' + esc(at) + '"' : '') + '><td>'
+      + (g.from === g.to ? 'within ' + esc(g.from) : esc(g.from) + ' and ' + esc(g.to)) + '</td><td>' + range(g.narrowest, g.widest)
+      + '</td><td>' + (g.through > 0 ? mm(g.through) : '–') + '</td><td' + (g.passage ? ' class="warnc"' : '') + '>' + (g.passage ? 'yes' : 'no') + '</td></tr>';
+  }).join('');
+  return '<details id="sealedGaps"' + (flow ? ' open' : '') + '><summary>Sealed gaps · ' + count(s.sealedGaps)
+    + (s.sealedGaps === 1 ? ' place' : ' places') + (flow ? ', ' + count(s.sealedPassages) + ' with flow' : '') + '</summary>'
+    + '<p class="small">These gaps were too narrow for the cells there, or narrower than narrowGaps/sealBelow. The mesher filled them in its own copy of the surface; your geometry file is unchanged. Wall area closed off: '
+    + fmt(s.sealedGapArea) + ' m².</p>'
+    + (list.length ? '<table><tr><th>Between</th><th>Width</th><th>Way through</th><th>Flow</th></tr>' + rows + '</table>'
+      + (list.length > SEALED_ROWS ? '<button class="btn ghost small" id="sealedAll">Show all ' + count(list.length) + '</button>' : '')
+      + '<p class="small muted">Click a row to see the place. Flow: the gap is short and open at both ends, so flow would go through it. A dash: it does not come out on another side.'
+      + (s.sealedGaps > list.length ? ' The list has ' + count(list.length) + ' of the ' + count(s.sealedGaps) + ' places.' : '') + '</p>' : '')
+    + '</details>';
+}
+// Places where a wall of the mesh stands about a cell off the geometry, or wall of the geometry is missing (wallShape), the worst first.
+function wallShapeHtml(shape, count) {
+  if (!shape.measured) return '<p id="wallShape" class="small">The mesh was not held against the shape of the geometry: ' + esc(shape.why || 'not measured') + '.</p>';
+  if (!shape.places) return '<p id="wallShape" class="small">Shape: no wall of the mesh stands more than ' + fmt(shape.limitExtra ?? shape.limit, 3) + ' cells'
+    + ' off the geometry, and no wall is missing.</p>';
+  const list = Array.isArray(shape.list) ? shape.list : [];
+  const rows = list.map((p) => {
+    const at = Array.isArray(p.at) && p.at.length === 3 && p.at.every(Number.isFinite) ? p.at.join(',') : '';
+    // (where wall is missing the mesh is that far away: seen from far enough to have some of it around the mark)
+    const least = 4 * p.metres * Math.max(1, 3 / p.cells);
+    return '<tr' + (at ? ' class="clickable" tabindex="0" title="Show in the 3D view" data-fly="' + esc(at) + '"' + (least > 0 && Number.isFinite(least) ? ' data-least="' + least + '"' : '') : '') + '><td>'
+      + esc((p.patches || []).join(', ')) + '</td><td>' + (p.kind === 'missing' ? 'wall missing' : 'wall where there is none')
+      + '</td><td>' + Number(p.cells).toFixed(1) + '</td><td>' + mm(p.metres) + '</td></tr>';
+  }).join('');
+  return '<details id="wallShape" open><summary class="warnc">Not the shape of the geometry · ' + count(shape.places) + (shape.places === 1 ? ' place' : ' places') + '</summary>'
+    + '<p class="small">A gap is closed there, a thin part has lost its edge, or a part is left out. Most often the cells are too large: use finer cells on these patches and run again. '
+    + 'A gap needs 4 to 5 cells across it, a thin part cells no larger than its thickness. '
+    + 'Where the flow through that place does not matter, the mesh can be run as it is.</p>'
+    + '<table><tr><th>Patches</th><th>What</th><th>Cells off</th><th>Distance</th></tr>' + rows + '</table>'
+    + '<p class="small muted">Click a row to see the place.' + (shape.places > list.length ? ' The list has the worst ' + count(list.length) + ' of the ' + count(shape.places) + ' places.' : '') + '</p></details>';
 }
 function renderQuality() {
   const b = $('#qualityBody'); const info = S.caseInfo; if (!info) return;
@@ -796,21 +1090,522 @@ function renderQuality() {
   const duration = s.clockTime_s == null ? '–' : Math.floor(seconds / 60) + ' min ' + (seconds % 60) + ' s';
   h += `<table><tr><th>Status</th><td class="${statusClass(info.status) === 'ok' ? 'good' : statusClass(info.status) === 'fail' ? 'bad' : ''}" title="${esc(statusHelp(info.status))}">${esc(stWord)}</td></tr>
     <tr><th>Cells</th><td>${count(reg.cells ?? kept?.cells)}</td></tr>
-    <tr><th>Time</th><td>${duration} ${s.threads ? '(' + s.threads + ' threads)' : ''}</td></tr></table>`;
+    <tr><th>Time</th><td>${duration} ${s.threads ? '(' + s.threads + (s.threads === 1 ? ' thread)' : ' threads)') : ''}</td></tr></table>`;
+  const final = info.running || stWord === 'REVIEW(stale)' ? null : s.acceptance;
+  const progress = info.running || stWord === 'REVIEW(stale)' ? null : s.repairProgress;
+  if (progress?.rounds?.length) {
+    const seconds = (n) => n == null ? '—' : n.toFixed(2) + ' s';
+    h += '<details id="repairHistory"><summary>Repair history · ' + count(progress.repairRounds) + ' retries</summary>'
+      + '<p class="small">Rebuild time ' + seconds(progress.repairTime_s) + ' · octree reused ' + count(progress.octreeReuses)
+      + ' times. Time without a lower damage count was ' + seconds(progress.stalledTime_s) + '.</p>'
+      + '<table><tr><th>Round</th><th>Time</th><th>Wall faces</th><th>Predicted invalid</th></tr>'
+      + progress.rounds.map((r) => '<tr><td>' + r.round + ' ' + esc(r.kind) + (r.repeated ? ' ↻' : '')
+        + '</td><td>' + seconds(r.seconds) + '</td><td>' + (r.wallFaces == null ? '—' : count(r.wallFaces))
+        + '</td><td>' + count(r.predictedInvalid) + '</td></tr>').join('')
+      + '</table><p class="muted small">↻ A site repeated. A dash means no measurement. Window rounds cover part of the mesh.</p></details>';
+  }
+  if (!info.running && stWord !== 'REVIEW(stale)' && s.gapFill && Object.keys(s.gapFill).length) {
+    const gaps = Object.entries(s.gapFill);
+    let caution = false;
+    const rows = gaps.map(([name, g]) => {
+      if (!g || g.error != null || !g.histogram || !Number.isFinite(g.target)) {
+        caution = true;
+        return '<tr><th>' + esc(name) + '</th><td colspan="4">Measurement unavailable</td></tr>';
+      }
+      const below = Object.entries(g.histogram).reduce((sum, [n, faces]) =>
+        +n < g.target ? sum + faces : sum, 0);
+      if (!g.reached || g.reached !== g.faces || below) caution = true;
+      const range = g.reached && g.cells
+        ? count(g.cells.min) + (g.cells.max > g.cells.min ? '–' + count(g.cells.max) : '') : '—';
+      const miss = Array.isArray(g.firstMiss) && g.firstMiss.length === 3 && g.firstMiss.every(Number.isFinite)
+        ? '<br><button class="btn ghost small" data-fly="' + esc(g.firstMiss.join(',')) + '">View first miss</button>' : '';
+      return '<tr><th>' + esc(name) + miss + '</th><td>' + count(g.target) + '</td><td>'
+        + count(g.reached) + ' / ' + count(g.faces) + '</td><td>' + range + '</td><td>'
+        + (g.reached ? count(below) : '—') + '</td></tr>';
+    }).join('');
+    h += '<details id="gapQuality"' + (caution ? ' open' : '') + '><summary>Gap resolution · '
+      + (caution ? 'Review coverage' : 'Measured') + '</summary>'
+      + '<table><tr><th>Gap</th><th>Target</th><th>Reached</th><th>Cells</th><th>Below target</th></tr>'
+      + rows + '</table><p class="small muted">Reached counts walks from the first patch to the second. Cell counts include layers and cover only successful walks. Check missing paths and the source clearance separately.</p></details>';
+  }
+  if (!info.running && stWord !== 'REVIEW(stale)' && s.sealedGaps > 0) h += sealedGapsHtml(s, count);
+  if (s.wallShape && !info.running && stWord !== 'REVIEW(stale)') h += wallShapeHtml(s.wallShape, count);
+  if (!info.running && stWord !== 'REVIEW(stale)' && s.snappedMeasuredFaces === 0) {
+    h += '<details id="snappedFidelity" class="warn" open><summary>Snapped surface · comparison needed</summary>'
+      + '<p>The final snapped surface needs a new comparison with the source. Earlier patch measurements do not describe the written mesh.</p></details>';
+  } else if (!info.running && stWord !== 'REVIEW(stale)' && s.snappedMeasuredFaces != null) {
+    const pct = s.snappedSourceArea > 0 ? (100*s.snappedMeshArea/s.snappedSourceArea).toFixed(2) + '%' : '—';
+    const flags = s.snappedPatchReviews || s.snappedWallDamagedFaces || s.snappedWallUnmeasured || s.snappedMissingPlaces;
+    h += '<details id="snappedFidelity"' + (flags ? ' open' : '') + '><summary>Snapped surface · '
+      + count(s.snappedMeasuredFaces) + ' faces</summary>'
+      + '<table><tr><th>Largest relative area change</th><td>' + esc(s.snappedPatchWorst || '—') + '</td></tr>'
+      + '<tr><th>Area relative to source</th><td>' + pct + '</td></tr>'
+      + '<tr><th>Inward extent loss</th><td>' + mm(s.snappedExtentLoss || 0) + '</td></tr>'
+      + '<tr><th>Largest surface distance</th><td>' + mm(s.snappedMaxDistance || 0) + '</td></tr>'
+      + '<tr><th>Patch areas needing review</th><td>' + count(s.snappedPatchReviews) + '</td></tr>'
+      + '<tr><th>Displaced wall faces</th><td>' + count(s.snappedWallDamagedFaces) + '</td></tr>'
+      + (s.snappedWallDamagedFaces ? '<tr><th>Largest wall offset</th><td>'
+        + esc(s.snappedWallWorstPatch || '—') + ' · ' + Number(s.snappedWallWorstCells).toFixed(2)
+        + ' cells' + (s.snappedWallWorstDistance != null ? ' · ' + mm(s.snappedWallWorstDistance) : '') + '</td></tr>' : '')
+      + '<tr><th>Unmeasured wall points</th><td>' + count(s.snappedWallUnmeasured) + '</td></tr>'
+      + (s.snappedMissingPlaces != null ? '<tr><th>Places with wall left out</th><td>' + count(s.snappedMissingPlaces) + '</td></tr>' : '')
+      + '</table>'
+      + '<p class="small muted">Area uses the magnitude of each face area vector. The boundary audit sums triangle areas, which can differ on warped faces. Extent compares the patch bounding boxes. Inspect tips and gaps separately.</p></details>';
+  }
+  if (s.wallOffsetWarnings && (final || progress)) {
+    h += '<h3 class="warn">Wall offsets to review</h3>' + (final?.wallOffsets || progress?.allowances || []).map((a) =>
+      '<p>' + esc(a.patch) + ' · ' + (1000 * a.metres).toPrecision(3) + ' mm · ' + a.cells.toFixed(3)
+      + ' cells <button class="btn ghost small" data-fly="' + esc(a.at.join(',')) + '">View at '
+      + esc(a.at.join(', ')) + '</button></p>').join('');
+  }
+  if (final && final.faceTets != null) {
+    h += '<h3>Written mesh</h3><p>Face-tet failures ' + count(final.faceTets) + ' · affected cells ' + count(final.affectedCells) + '</p>';
+    const groups = s.failureGroups;
+    if (groups && groups.failed === final.faceTets && final.faceTets) {
+      h += '<details id="failureGroups"><summary>Failed faces by shared cell · '
+        + count(groups.groups) + ' groups</summary><p>' + count(groups.singletons)
+        + ' single-face groups · largest group ' + count(groups.largest) + ' faces</p>'
+        + '<table><tr><th>Group contains</th><th>Failed faces</th></tr>'
+        + '<tr><th>Internal faces only</th><td>' + count(groups.internalOnly) + '</td></tr>'
+        + '<tr><th>Boundary faces only</th><td>' + count(groups.boundaryOnly) + '</td></tr>'
+        + '<tr><th>Both kinds</th><td>' + count(groups.mixed) + '</td></tr></table>'
+        + '<p class="small muted">Failures sharing a cell belong to one group. An internal face can still be next to a wall.</p></details>';
+    }
+    const before = kept?.quality?.faceTets;
+    if (before != null && before !== final.faceTets) {
+      const reason = s.validityGate === 'repaired' ? ' A final validity repair changed the mesh.'
+        : s.validityGate === 'repairedSkewness' ? ' A final skewness repair changed the mesh.' : '';
+      h += '<p id="writtenFaceChange" class="warn">The retained pass reported ' + count(before)
+        + (before === 1 ? ' failed face.' : ' failed faces.') + reason
+        + ' The written mesh has ' + count(final.faceTets) + '.</p>';
+    }
+    const edges = final.boundaryEdges;
+    if (edges) {
+      h += '<p id="boundaryEdges">Boundary edges with defects ' + count(edges.defects) + ' of ' + count(edges.total) + '</p>';
+      if (edges.defects) {
+        h += '<p class="bad">Open ' + count(edges.open) + ' · more than two faces ' + count(edges.shared)
+          + ' · inconsistent orientation ' + count(edges.misoriented)
+          + '. See boundaryEdgeFailures.csv for edge locations. '
+          + '<button class="btn ghost small" data-fly="' + esc(edges.first.join(',')) + '">View first edge</button></p>';
+      }
+    }
+    const points = final.boundaryPoints;
+    if (points) {
+      h += '<p id="boundaryPoints">Pinched boundary points ' + count(points.defects) + ' of '
+        + count(points.total - points.atBadEdges) + ' checked</p>';
+      if (points.atBadEdges)
+        h += '<p class="small">The edge check covers ' + count(points.atBadEdges) + ' more points on defective edges.</p>';
+      if (points.defects)
+        h += '<p class="bad">Separate boundary loops meet at a single point. See boundaryPointFailures.csv for the locations. '
+          + '<button class="btn ghost small" id="firstPinch" data-fly="' + esc(points.first.join(',')) + '">View first point</button></p>';
+    }
+    const flat = final.squashedFaces;
+    if (flat) {
+      h += '<p id="squashedFaces">Faces squashed to a line ' + count(flat.faces) + ' of ' + count(flat.total) + '</p>';
+      if (flat.faces)
+        h += '<p class="warn">' + count(flat.boundary) + ' on the boundary. Such a face has no area, and its direction is rounding error. '
+          + 'See squashedFaces.csv for the locations. '
+          + '<button class="btn ghost small" id="firstSquashed" data-fly="' + esc(flat.first.join(',')) + '">View first face</button></p>';
+    }
+    if (final.faceTets) {
+      h += '<p>Reversed or flat centre triangles ' + count(final.centreFailures) + ' · no usable triangulation ' + count(final.baseFailures) + '. A face can have both.</p>';
+      h += '<table><tr><th>Patch</th><th>Faces</th><th>Area (m²)</th><th>First centre (m)</th></tr>';
+      for (const [name, row] of Object.entries(final.patches || {}))
+        h += '<tr><td>' + esc(name) + '</td><td>' + count(row.faces) + '</td><td>' + fmt(row.area, 4) + '</td><td>' + row.first.map(x => fmt(x, 5)).join(', ') + '</td></tr>';
+      h += '</table>';
+    }
+  }
+  const rebuilt = kept?.quality?.reconstruction;
+  if (final && s.isolatedRefinementRadius > 0)
+    h += '<p id="isolatedRefinement">The first retry refined around one failed face within '
+      + count(s.isolatedRefinementRadius) + ' local cell widths. The written mesh determines the result.</p>';
+  if (final && rebuilt?.separatedEdges)
+    h += '<p id="seamRepairs">Separated ' + count(rebuilt.separatedEdges)
+      + ' boundary edges shared by disconnected fluid regions. The edge count above is from the written mesh.</p>';
+  if (final && rebuilt?.junctionSites)
+    h += '<p id="junctionTaper" class="warn">Layers end locally near a patch junction. '
+      + (rebuilt.junctionSites === 1 ? 'One site needed a taper.' : count(rebuilt.junctionSites) + ' sites needed a taper.')
+      + ' Check the layer coverage below.</p>';
+  if (final && s.validityGateInteriorFits)
+    h += '<p id="gateRefit">After validity repair, the mesher made '
+      + count(s.validityGateInteriorFits) + (s.validityGateInteriorFits === 1 ? ' interior adjustment' : ' interior adjustments')
+      + ' with all boundary points fixed.</p>';
+  if (final && rebuilt?.refillTrials) {
+    const { refills, refillCells, refillFaces, refillTrials } = rebuilt;
+    h += '<p id="cavityRefill">Local remeshing · Tried ' + count(refillTrials)
+      + (refillTrials === 1 ? ' partition. ' : ' partitions. ');
+    if (refills)
+      h += 'Rebuilt ' + count(refills) + (refills === 1 ? ' cavity' : ' cavities')
+        + ' with ' + count(refillCells) + ' replacement cells and resolved '
+        + count(refillFaces) + (refillFaces === 1 ? ' face failure' : ' face failures') + ' locally.';
+    else
+      h += 'No partition met all the repair checks.';
+    h += ' The final check uses the written mesh.</p>';
+  }
+  if (final && rebuilt?.multiTrials) {
+    const { multiTrials, multiRefills, multiParents, multiCells, multiFaces } = rebuilt;
+    h += '<p id="expandedCavities">Of the trials above, ' + count(multiTrials)
+      + ' involved at least three neighbouring cells. ';
+    if (multiRefills)
+      h += 'Replaced ' + count(multiParents) + ' original cells with ' + count(multiCells)
+        + ' cells and resolved ' + count(multiFaces) + (multiFaces === 1 ? ' face failure.' : ' face failures.');
+    else
+      h += 'No larger cavity passed all the checks.';
+    h += '</p>';
+  }
+  if (final && rebuilt?.clearanceSites) {
+    const { clearanceSites, clearanceTargets, wallTargetsMissed, coupledFits, coupledPoints, wallSplits } = rebuilt;
+    h += '<p id="constrainedRepair">Layer and surface repair · Checked ' + count(clearanceSites)
+      + (clearanceSites === 1 ? ' remaining face. ' : ' remaining faces. ')
+      + 'Found centre targets for ' + count(clearanceTargets) + '. '
+      + 'Accepted ' + count(coupledFits) + (coupledFits === 1 ? ' interior fit' : ' interior fits')
+      + ' (' + count(coupledPoints) + (coupledPoints === 1 ? ' point move' : ' point moves') + '). '
+      + 'Subdivided ' + count(wallSplits) + (wallSplits === 1 ? ' wall face.' : ' wall faces.');
+    if (wallTargetsMissed)
+      h += ' The wall-only search found no target for ' + count(wallTargetsMissed)
+        + (wallTargetsMissed === 1 ? ' face.' : ' faces.');
+    h += ' The solver decision uses the written mesh.</p>';
+  }
+  if (final && rebuilt?.deepWallOffsets) {
+    const n = rebuilt.deepWallOffsets;
+    h += '<p id="deepWallOffsets" class="warn">Wall position · On ' + count(n)
+      + (n === 1 ? ' unresolved face' : ' unresolved faces')
+      + ', the nearest source surface projects inward by more than the local cell volume divided by face area.'
+      + ' Inspect the surface and the first few layers. This estimate does not count crossed layers.</p>';
+  }
+  if (final && s.conformedSurfaceEdges)
+    h += '<p id="surfaceEdges">Surface reconstruction · Split ' + count(s.conformedSurfaceEdges)
+      + (s.conformedSurfaceEdges === 1 ? ' input edge' : ' input edges')
+      + ' at existing vertices before meshing. No input points moved.</p>';
+  if (final && s.seamPointsBetweenPatches)
+    h += '<p id="patchSeams">Seams between patches · ' + count(s.seamPointsBetweenPatches)
+      + (s.seamPointsBetweenPatches === 1 ? ' point of one patch lies' : ' points of one patch lie')
+      + ' on an edge of its neighbour. The edges were joined there before meshing. No input points moved.</p>';
+  if (final && rebuilt?.surfaceSites) {
+    const { surfaceSites, surfaceTrials, surfaceRepairs } = rebuilt;
+    h += '<p id="curvedWalls">Curved walls · Checked ' + count(surfaceSites)
+      + (surfaceSites === 1 ? ' footprint. ' : ' footprints. ')
+      + 'Accepted ' + count(surfaceRepairs) + ' of ' + count(surfaceTrials)
+      + ' projected layouts tested with the surrounding cells.</p>';
+  }
+  if (final && rebuilt?.rowTrials) {
+    const { rowTrials, regrownRows, rowPoints } = rebuilt;
+    h += '<p id="firstRows">First layer · Accepted ' + count(regrownRows)
+      + ' of ' + count(rowTrials) + ' trials. Interior point moves · ' + count(rowPoints)
+      + '. The wall vertices stayed fixed.</p>';
+  }
+  if (final && rebuilt?.foldedCandidates) {
+    h += '<p id="foldedCaps">Folded end caps · Repaired ' + count(rebuilt.foldedCaps)
+      + ' of ' + count(rebuilt.foldedCandidates) + ' candidates at coincident vertices.</p>';
+  }
+  if (final && rebuilt?.regionalTrials) {
+    const { regionalTrials, regionalRepairs, regionalBands, regionalFaces, unequalBands } = rebuilt;
+    h += '<p id="regionalRepair">Neighbouring layer columns · Accepted ' + count(regionalRepairs)
+      + ' of ' + count(regionalTrials) + ' trials. Rebuilt layer cells · ' + count(regionalBands)
+      + (unequalBands ? '. Pairs with different layer counts · ' + count(unequalBands) : '')
+      + '. Failed faces cleared locally · ' + count(regionalFaces) + '.</p>';
+  }
+  const hasEdgeTrials = rebuilt?.sharedTrials > 0 || rebuilt?.chainTrials > 0 || rebuilt?.frontTrials > 0;
+  const hasVolumeRepair = rebuilt?.volumeSites || hasEdgeTrials;
+  if (final && hasVolumeRepair) {
+    h += '<p id="volumeRepair">Layer volume · Accepted ' + count(rebuilt.volumeRepairs)
+      + ' of ' + count(rebuilt.volumeTrials) + ' trials'
+      + (hasEdgeTrials ? ' including shared edges. Single-column sites · ' + count(rebuilt.volumeSites)
+        : ' across ' + count(rebuilt.volumeSites) + ' wall sites')
+      + '. Rebuilt cells · ' + count(rebuilt.volumeCells)
+      + (rebuilt.sharedStrips && rebuilt.sharedTrials == null ? '. Shared strips · ' + count(rebuilt.sharedStrips) : '')
+      + '. Locally cleared faces · ' + count(rebuilt.volumeFaces) + '.</p>';
+  }
+  if (final && (rebuilt?.sharedCandidates || rebuilt?.sharedTrials)) {
+    const { sharedCandidates, sharedTrials, sharedStrips, sharedRepairedFaces, sharedFanTrials,
+      sharedFanRepairs, sharedRejectSurface, sharedRejectCells, sharedWorkers,
+      sharedStaggeredCandidates, sharedStaggered } = rebuilt;
+    h += '<p id="sharedEdgeRepair">Shared-edge repair · ' + count(sharedCandidates)
+      + (sharedCandidates === 1 ? ' eligible pair. ' : ' eligible pairs. ');
+    if (sharedTrials) {
+      h += 'Accepted ' + count(sharedStrips) + ' of ' + count(sharedTrials)
+        + (sharedTrials === 1 ? ' trial.' : ' trials.')
+        + ' Locally cleared faces · ' + count(sharedRepairedFaces) + '.'
+        + ' <span id="sharedEdgeDetails">Trials with split caps · ' + count(sharedFanTrials)
+        + ' (' + count(sharedFanRepairs) + ' accepted). Rejected on surface or layout · '
+        + count(sharedRejectSurface) + '. Other rejections · ' + count(sharedRejectCells)
+        + '. Peak threads · ' + count(sharedWorkers) + '.';
+      if (sharedStaggeredCandidates > 0)
+        h += ' Pairs with staggered rows · ' + count(sharedStaggered)
+          + ' of ' + count(sharedStaggeredCandidates) + ' accepted.';
+      h += '</span>';
+    } else {
+      h += 'No trials ran.';
+    }
+    h += '</p>';
+  }
+  if (final && rebuilt?.chainCandidates > 0) {
+    const { chainCandidates, chainTrials, chainRepairs, chainRepairedFaces, chainStaggered,
+      chainRejectSurface, chainRejectCells, chainWorkers } = rebuilt;
+    h += '<p id="connectedEdgeRepair">Connected-edge repair · ' + count(chainCandidates)
+      + (chainCandidates === 1 ? ' candidate chain. ' : ' candidate chains. ');
+    if (chainTrials)
+      h += 'Accepted ' + count(chainRepairs) + ' of ' + count(chainTrials)
+        + (chainTrials === 1 ? ' trial.' : ' trials.')
+        + ' Locally cleared faces · ' + count(chainRepairedFaces) + '. ';
+    else
+      h += 'No trials ran. ';
+    h += '<span id="connectedEdgeDetails">Each chain spans three wall columns and two shared edges.';
+    if (chainTrials)
+      h += ' Accepted chains with staggered rows · ' + count(chainStaggered)
+        + '. Rejected on surface or layout · ' + count(chainRejectSurface)
+        + '. Other rejections · ' + count(chainRejectCells) + '. Peak threads · ' + count(chainWorkers) + '.';
+    h += '</span></p>';
+  }
+  if (final && rebuilt?.frontCandidates > 0) {
+    const { frontCandidates, frontMaxColumns, frontSurfaceFits, frontTrials, frontRepairs,
+      frontColumns, frontRepairedFaces, frontDoubleTrials, frontDoubleRepairs,
+      frontRejectSurface, frontRejectCells, frontWorkers } = rebuilt;
+    h += '<p id="variableFrontRepair">Variable-length repair · ' + count(frontCandidates)
+      + (frontCandidates === 1 ? ' group. ' : ' groups. ')
+      + 'Longest group · ' + count(frontMaxColumns) + ' columns. '
+      + 'Groups with a surface fit · ' + count(frontSurfaceFits) + '. '
+      + 'Accepted ' + count(frontRepairs) + ' of ' + count(frontTrials)
+      + (frontTrials === 1 ? ' trial. ' : ' trials. ')
+      + 'Rebuilt columns · ' + count(frontColumns)
+      + '. Locally cleared faces · ' + count(frontRepairedFaces) + '. '
+      + '<span id="variableFrontDetails">Trials with two points on one edge · '
+      + count(frontDoubleTrials) + ' (' + count(frontDoubleRepairs) + ' accepted). '
+      + 'Rejected on surface or layout · ' + count(frontRejectSurface)
+      + '. Other rejections · ' + count(frontRejectCells)
+      + '. Peak threads · ' + count(frontWorkers) + '.</span></p>';
+  }
+  if (final && (rebuilt?.sourceSites || rebuilt?.volumeRejectedSurface != null && hasVolumeRepair)) {
+    const groups = [];
+    if (rebuilt.sourceSites) {
+      groups.push('<p id="sourceRecuts">Source surface · Checked ' + count(rebuilt.sourceSites)
+        + ' sites. No shallow cut · ' + count(rebuilt.sourceNoCut)
+        + '. Layouts · ' + count(rebuilt.sourceLayouts) + '. Rejected on shape · ' + count(rebuilt.sourceShape)
+        + ', distance · ' + count(rebuilt.sourceDistance) + ', clearance · ' + count(rebuilt.sourceClearance)
+        + '. Fits tried · ' + count(rebuilt.sourceFits) + '. Accepted edge cuts · ' + count(rebuilt.sourceCreases)
+        + ', facet centres · ' + count(rebuilt.sourceHubs) + '.</p>');
+    }
+    if (hasVolumeRepair) {
+      const gates = {Surface: 'surface or layout', ShellError: 'cell closure', VolumeError: 'volume balance',
+        Invalid: 'invalid faces', FaceTet: 'face decomposition', Weight: 'interpolation weight',
+        Angle: 'non-orthogonality', Skew: 'skewness', Depth: 'layer spacing'};
+      const failed = Object.entries(gates).map(([key, name]) => [name, rebuilt['volumeRejected' + key]])
+        .filter(([, n]) => n > 0).sort((a,b) => b[1] - a[1]);
+      if (failed.length) groups.push('<p id="volumeReasons">First failed check per volume trial · '
+        + failed.map(([name,n]) => name + ' ' + count(n)).join(' · ') + '.</p>');
+      if (rebuilt.volumeCrossings) groups.push('<p>The estimated offset exceeded the first row height at '
+        + count(rebuilt.volumeCrossings) + ' volume repair sites.</p>');
+    }
+    if (groups.length) h += '<details id="repairBreakdown"><summary>Surface and volume trial details</summary>'
+      + groups.join('') + '</details>';
+  }
+  if (final && rebuilt?.coreSites) {
+    h += '<p id="coreRepair">Interior cavities · Accepted ' + count(rebuilt.coreRepairs)
+      + ' of ' + count(rebuilt.coreTrials) + ' trials on ' + count(rebuilt.coreSites)
+      + ' regions. Replacement cells · ' + count(rebuilt.coreCells)
+      + '. Locally cleared faces · ' + count(rebuilt.coreFaces) + '.</p>';
+  }
+  if (final && rebuilt?.hybridTrials) {
+    const { hybridTrials, hybridRepairs, hybridPyramids, hybridTets, hybridFaces } = rebuilt;
+    h += '<p id="hybridRepair">Hybrid transitions · Accepted ' + count(hybridRepairs)
+      + ' of ' + count(hybridTrials) + ' trials. Pyramids · ' + count(hybridPyramids)
+      + '. Tetrahedra · ' + count(hybridTets) + '. Failed faces cleared locally · ' + count(hybridFaces)
+      + '. The written mesh determines the verdict.</p>';
+  }
+  if (final && rebuilt?.jointTrials) {
+    const { jointTrials, jointRepairs, jointWalls, jointInterfaces, jointPoints, jointMovedRepairs, jointMovedWalls } = rebuilt;
+    h += '<p id="jointRepair">Joint wall and volume repair · Accepted ' + count(jointRepairs)
+      + ' of ' + count(jointTrials) + ' trials. ';
+    if (jointRepairs) {
+      h += 'Subdivided ' + count(jointWalls) + (jointWalls === 1 ? ' wall face' : ' wall faces')
+        + ' and ' + count(jointInterfaces) + (jointInterfaces === 1 ? ' internal face. ' : ' internal faces. ')
+        + count(jointMovedRepairs) + (jointMovedRepairs === 1 ? ' repair also moved' : ' repairs also moved')
+        + ' interior points (' + count(jointPoints) + (jointPoints === 1 ? ' point move).' : ' point moves).');
+      if (jointWalls) h += ' Wall splits with interior movement · ' + count(jointMovedWalls) + '.';
+    } else {
+      h += 'No trial met all the local checks. The original geometry was kept for these trials.';
+    }
+    h += '</p>';
+  }
+  if (final && rebuilt?.adaptiveColumns)
+    h += '<p id="adaptiveColumns">Kept the first layer and combined outer rows in '
+      + count(rebuilt.adaptiveColumns) + (rebuilt.adaptiveColumns === 1 ? ' restored column.' : ' restored columns.') + '</p>';
+  if (final && (rebuilt?.irregularStarts || rebuilt?.straightPoints || rebuilt?.planePoints || rebuilt?.weldedEdges || rebuilt?.flatTriangles)) {
+    h += '<section id="irregularRepairs"><h3>Irregular regions</h3><p>'
+      + count(rebuilt.irregularStarts) + ' failing faces entered the final repair. '
+      + 'The verdict above uses the written mesh.</p>'
+      + '<p>Rebuilt ' + count(rebuilt.irregularPanels) + ' panels in '
+      + count(rebuilt.irregularRegions) + ' groups, including '
+      + count(rebuilt.irregularWalls) + ' wall panels. Cell joins · '
+      + count(rebuilt.irregularJoins) + '</p>';
+    if (rebuilt.balancedPanels)
+      h += '<p>Adjusted ' + count(rebuilt.balancedPanels)
+        + ' internal panels to limit sideways movement of neighbouring cell centres.</p>';
+    if (rebuilt.irregularFits)
+      h += '<p>Adjusted vertices around ' + count(rebuilt.irregularFits)
+        + ' failed faces. Wall points moved · ' + count(rebuilt.adjustedWallPoints) + '</p>';
+    if (rebuilt.cavityGroups || rebuilt.panelFlips || rebuilt.slideFits)
+      h += '<p>Wider repairs · ' + count(rebuilt.cavityGroups) + ' connected groups, '
+        + count(rebuilt.panelFlips) + ' changed diagonals and '
+        + count(rebuilt.slideFits) + ' additional vertex adjustments.</p>';
+    if (rebuilt.straightPoints)
+      h += '<p id="straightEdges">Removed '
+        + (rebuilt.straightPoints === 1 ? 'one redundant point' : count(rebuilt.straightPoints) + ' redundant points')
+        + ' on straight edges. All faces meeting each edge were updated together.</p>';
+    if (rebuilt.planePoints)
+      h += '<p id="symmetryRepair">Straightened folded rows by moving '
+        + (rebuilt.planePoints === 1 ? 'one interior point' : count(rebuilt.planePoints) + ' interior points')
+        + ' along the symmetry plane.</p>';
+    if (rebuilt.weldedEdges || rebuilt.flatTriangles)
+      h += '<p id="seamCleanup">Removed ' + count(rebuilt.weldedEdges)
+        + ' zero-length edges and ' + count(rebuilt.flatTriangles)
+        + ' flat triangular faces. The surrounding faces share the remaining vertices.</p>';
+    if (rebuilt.thickenedFaces)
+      h += '<p class="warn">Local layer resolution decreased on '
+        + count(rebuilt.thickenedFaces) + ' boundary faces. The largest first-cell distance reached '
+        + fmt(rebuilt.maxSpacingRatio, 2) + ' times its earlier value. Check layer coverage before solving.</p>';
+    h += '<p class="muted small">Local repair took ' + fmt(rebuilt.irregularSeconds, 3)
+      + ' s.</p></section>';
+  }
+  if (final && rebuilt?.collapsedColumns) {
+    h += '<section id="restoredLayers"><h3>Collapsed layers</h3><p>Restored '
+      + count(rebuilt.restoredColumns) + ' of ' + count(rebuilt.collapsedColumns)
+      + ' columns with complete side panels.</p>';
+    if (rebuilt.restoredColumns)
+      h += '<p>Recovered ' + count(rebuilt.restoredLayers) + ' layer cells along existing edges. '
+        + 'The outer faces stayed fixed. Failing faces repaired · ' + count(rebuilt.restoredFaces) + '</p>';
+    h += '<p class="muted small">Search and local checks took ' + fmt(rebuilt.restoreSeconds, 3)
+      + ' s. The final checks include all restored layers.</p></section>';
+  }
+  if (final && (rebuilt?.tested || rebuilt?.stackStarts)) {
+    const afterLocal = rebuilt.stackStarts || kept.quality.faceTets;
+    h += '<h3>Local reconstruction</h3><p>' + count(rebuilt.dividedFaces) + ' faces divided · '
+      + count(rebuilt.cellJoins) + ' cell joins · ' + count(rebuilt.collapsedEdges) + ' edges collapsed</p>';
+    if (rebuilt.connectedGroups)
+      h += '<p>Groups of three or four cells joined in one step · ' + count(rebuilt.connectedGroups) + '</p>';
+    h += '<p class="muted small">Checked ' + count(rebuilt.tested) + ' sites in ' + fmt(rebuilt.seconds, 3)
+      + ' s on the retained pass. Failing faces in memory went from ' + count(rebuilt.before) + ' to '
+      + count(afterLocal) + '.</p>';
+    if (rebuilt.stackStarts) {
+      h += '<h3>Layer stack repair</h3>';
+      if (rebuilt.stackTrials) {
+        h += '<p>Rebuilt ' + count(rebuilt.stacks) + ' of ' + count(rebuilt.stackTrials) + ' candidate stacks.';
+        if (rebuilt.stacks) h += ' ' + count(rebuilt.stackCells) + ' layer cells became ' + count(rebuilt.sectors)
+          + ' cells. Stacks with subdivided sides or caps · ' + count(rebuilt.panelStacks) + '.';
+        else h += ' No replacement met the local checks.';
+        h += '</p>';
+      } else h += '<p>No matching layer stack found at the remaining sites.</p>';
+      if (s.stackRejections) {
+        const names = { shell: 'Closed cell', volume: 'Volume', validity: 'Pyramids or geometry',
+          decomposition: 'Face decomposition', weight: 'Interpolation weight', angle: 'Non-orthogonality',
+          skew: 'Skewness', thickness: 'Layer spacing', surface: 'Wall fit' };
+        const counts = Object.entries(s.stackRejections).filter(([k, n]) => Object.hasOwn(names, k) && n > 0)
+          .sort((a, b) => b[1] - a[1]);
+        if (counts.length) {
+          h += '<details id="stackRejections"><summary>Why some stacks were kept unchanged</summary>'
+            + '<p class="small muted">First failed check on the full stack when no alternative passed. Each stack counts once.</p>'
+            + '<table><tr><th>Check</th><th>Stacks</th></tr>'
+            + counts.map(([k, n]) => '<tr><td>' + names[k] + '</td><td>' + count(n) + '</td></tr>').join('')
+            + '</table></details>';
+        }
+      }
+      h += '<p class="muted small">Stack search and checks took ' + fmt(rebuilt.stackSeconds, 3)
+        + ' s. Failing faces in memory went from ' + count(rebuilt.stackStarts) + ' to '
+        + count(rebuilt.neighbourStarts || kept.quality.faceTets) + '.</p>';
+    }
+    if (rebuilt.neighbourStarts) {
+      h += '<section id="columnRepair"><h3>Neighbouring columns</h3>'
+        + '<p>Rebuilt ' + count(rebuilt.columnRepairs) + ' groups together across '
+        + count(rebuilt.columnCells) + ' cells. Total cell joins including single pairs · ' + count(rebuilt.pairedJoins) + '</p>'
+        + '<p>Interior adjustments · ' + count(rebuilt.optimizedFaces)
+        + ' &nbsp; Faces divided · ' + count(rebuilt.retiledFaces) + '</p>'
+        + '<p class="muted small">Search and local checks took ' + fmt(rebuilt.neighbourSeconds, 3)
+        + ' s. Failing faces in memory went from ' + count(rebuilt.neighbourStarts)
+        + ' to ' + count(kept.quality.faceTets) + ' after the final repairs.</p></section>';
+    }
+    h += '<p class="muted small">The written mesh determines the verdict.</p>';
+  }
   // the outcome in a sentence, and what to do next
   {
     const cls = statusClass(info.status);
-    const nl = s.layerReport ? Object.values(s.layerReport) : [];
-    const lay = nl.length ? ' Boundary layers: on ' + fmt(Math.min(...nl.map((v) => v.areaWithLayersPct)), 3) + ' % or more of each layered patch.' : '';
+    const nl = Object.values(s.layerReport || {}).filter((v) => !v.notMade);
+    const lay = nl.length ? ' Boundary layers: on ' + fmt(Math.min(...nl.map((v) => v.areaWithLayersPct)), 3) + ' % or more of each ' + (nl.length < Object.keys(s.layerReport).length ? 'other ' : '') + 'layered patch.' : '';
     let say = '';
     if (info.running) say = 'The mesher is running; the result appears here when it ends.';
-    else if (stWord === 'PASS') say = 'Regular checkMesh passed.' + (ext?.failedChecks ? ' Extended checkMesh reported ' + ext.failedChecks + ' failed checks. See the details below.' : '') + lay;
+    else if (stWord === 'PASS') say = 'Regular checkMesh passed.' + (s.acceptance?.faceTets ? ' ' + count(s.acceptance.faceTets) + (s.acceptance.faceTets === 1 ? ' face fails' : ' faces fail') + ' the OpenFOAM tetrahedron check. The flow solvers do not use it; particle tracking and sampled values near these faces do. Select tesseraFaceTets below to see them.' : '') + (ext?.failedChecks ? ' Extended checkMesh reported ' + ext.failedChecks + ' failed checks. See the details below.' : '') + lay;
+    else if (stWord === 'REVIEW(face-tets)') say = 'Regular checkMesh passed. The written mesh has ' + count(s.acceptance?.faceTets) + ' faces that fail the OpenFOAM tetrahedron checks. Select tesseraFaceTets below to see them. This verdict is from an earlier version: rerun the mesher, which now passes such a mesh with a note.';
+    else if (stWord === 'REVIEW(boundary-points)') say = 'Separate boundary loops meet at a point. Inspect the affected wall and local cell size before simulation.';
+    else if (stWord === 'REVIEW(boundary-edges)') say = 'Boundary faces do not meet in opposite pairs along every edge. Inspect the patch seams and any intended baffles before simulation.';
+    else if (stWord === 'REVIEW(stale)') say = 'These checks belong to an older mesh or predate the final check. Rerun the mesher to verify the current geometry.';
+    else if (stWord === 'REVIEW(snapped-patches)') say = 'A snapped patch has less than half or more than twice the source area. Inspect Snapped surface and adjust Patch sizes.';
+    else if (stWord === 'REVIEW(snapped-wall)') say = s.snappedMissingPlaces && !s.snappedWallDamagedFaces && !s.snappedWallUnmeasured
+      ? 'The mesh leaves out part of the wall in ' + count(s.snappedMissingPlaces) + (s.snappedMissingPlaces === 1 ? ' place' : ' places') + ': a gap or a thin part that the cells there are too large for. Use finer cells there and run again, or use cut cells.'
+      : 'Snapped wall points are displaced or could not be measured. Inspect Snapped surface before remeshing.';
+    else if (stWord === 'REVIEW(sealed-gaps)') say = 'The mesher closed ' + count(s.sealedPassages) + (s.sealedPassages === 1 ? ' gap' : ' gaps') + ' that flow would go through, because the cells there are too large for '
+      + (s.sealedPassages === 1 ? 'it' : 'them') + ': use finer cells on those walls, or set Seal narrow gaps (narrowGaps/seal) to true under Setup, Refinement, if '
+      + (s.sealedPassages === 1 ? 'it' : 'they') + ' may stay closed, and run again.';
+    else if (stWord === 'REVIEW(shape)') say = 'The mesh does not follow the geometry in ' + count(s.wallShape?.places) + (s.wallShape?.places === 1 ? ' place' : ' places')
+      + ': a gap is closed, a thin part has lost its edge or a part is left out. The list below shows where. Use finer cells on those patches and run again, or run the mesh as it is where the flow there does not matter.';
+    else if (stWord === 'REVIEW(wall-distance)') say = count(s.wallUnmeasuredPoints) + ' wall points could not be measured against the source. Check the surface patches and their resolution.';
+    else if (stWord === 'REVIEW(layers)') say = 'The mesh has missing or incomplete layers. Review the layer report before retrying.';
+    else if (stWord.startsWith('REVIEW')) say = 'The final checks are incomplete or inconsistent. Check the logs and rerun before simulation.';
+    else if (stWord === 'FAIL(skewness)') say = 'Maximum skewness reached the limit of ' + (s.acceptance?.skewLimit ?? s.maxAcceptableSkewness ?? 4) + '. Refine at the worst faces.';
     else if (stWord === 'FAIL(boundary-acceptance)') say = 'Regular checkMesh passed. The requested boundary checks failed.';
+    else if (stWord === 'FAIL(invalid-cells)') say = 'The mesher predicts ' + count(s.wallPredictedInvalid) + ' invalid faces or cells. Review the repair history before retrying.';
+    else if (stWord === 'FAIL(wall-missing)') {
+      say = fmt(100*(s.wallMissingShare ?? 1), 3) + ' % of ' + (s.wallMissingPatch || 'a wall') + ' is not in the mesh: it is thinner than the cells there. Do not run a flow on it. Use cells of half its thickness or less there, and run again.';
+    }
+    else if (stWord === 'FAIL(wall-holes)') {
+      say = 'The mesh has holes through a part that is thinner than its cells (' + count(s.wallHoles) + ' points of the surface lie in them): the flow would pass through it. Do not run a flow on it. Use cells of half its thickness or less there, and run again.';
+    }
+    else if (stWord === 'FAIL(wall-damage)') {
+      const cellsOff = fmt(s.wallDamageCells ?? 0, 3), dist = fmt(s.wallDamageDistance ?? 0, 3);
+      say = count(s.wallDamagedFaces) + ' wall faces' + (s.wallDamagePatch ? ' (the worst on ' + s.wallDamagePatch + ')' : '')
+        + ' stand up to ' + cellsOff + ' grid cells (' + dist + ' m) off the geometry. Do not run a flow on it. ' + (s.wallDamageAtHole ? 'The geometry has a hole there: close it' : 'Refine the cells there, or ask for thinner or fewer layers on that patch,') + ' and run again.';
+    }
     else if (/^FAIL/.test(stWord)) say = 'The mesh was made but failed ' + (reg.failedChecks || 'some') + ' of checkMesh\'s checks. The Problems tab finds the cells; or change the Setup and run again.';
     else if (/^(CRASH|ERROR|STOPPED|TIMEOUT|STALL|MEMORY)/.test(stWord)) say = 'The run did not finish (' + stWord.replace(/:$/, '') + '): there is no usable mesh from it. The log (Log, above the view) has the mesher\'s last words.';
     else if (cls === 'ok') say = 'The mesh passed.';
     else if (info.hasMesh && reg.ok === undefined) say = 'There is a mesh, but it has not been checked (it was not made by Run mesher here). Re-run the mesher to get its checks.';
-    if (say) h += `<p id="verdict" class="small ${stWord === 'PASS' ? (ext?.failedChecks ? 'warnc' : 'good') : cls === 'fail' ? 'bad' : ''}">${esc(say)}</p>`;
+    if (say && s.wallStepFaces > 0 && !info.running && /^(PASS|REVIEW\((sealed-gaps|face-tets|layers)\))/.test(stWord)) {
+      say += ' ' + count(s.wallStepFaces) + (s.wallStepFaces === 1 ? ' wall face stands' : ' wall faces stand') + ' a little off the geometry, up to ' + fmt(s.wallStepDistance ?? 0, 3) + ' m'
+        + (s.wallStepPatch ? ' on ' + s.wallStepPatch : '') + ', where the layers had to give way (less than half a grid cell).';
+    }
+    if (say && s.layersOffsetFromPass > 0 && s.keptPass >= s.layersOffsetFromPass && !info.running && /^(PASS|REVIEW)/.test(stWord)) {
+      say += ' The layer method asked for left cells that are not valid, so the layers were cut with the mesh, as Offset layers does: with the same number of layers on every wall that has them.';
+    } else if (say && s.layersPlannedFromPass > 0 && !info.running && /^(PASS|REVIEW)/.test(stWord)) {
+      say += ' Legacy enhanced left cells that are not valid, so the layers were planned to the room there is, as Constraint planner does.';
+    }
+    if (say) h += `<p id="verdict" class="small ${stWord === 'PASS' ? (ext?.failedChecks || s.acceptance?.faceTets ? 'warnc' : 'good') : cls === 'fail' ? 'bad' : ''}">${esc(say)}</p>`;
+    if (!info.running && stWord !== 'REVIEW(stale)') h += layersShort(s);
+  }
+  if (!info.running && info.repairComparison) {
+    const { source, result, radius } = info.repairComparison;
+    const row = (area, key) => `<tr><th>${area}</th><td>${count(source[key])}</td>
+      <td class="${result[key] > source[key] ? 'bad' : ''}">${count(result[key])}</td></tr>`;
+    h += `<section id="repairComparison"><h3>Local refinement results</h3>
+      <p class="small">Failed face centres within the selected radius (${fmt(radius, 5)} m), within twice that radius and across both current meshes.</p>
+      <table><tr><th>Region</th><th>Source</th><th>This case</th></tr>
+      ${row('Inside sphere', 'inside')}${row('Twice the radius', 'nearby')}${row('Whole mesh', 'total')}</table>`;
+    if (result.total > source.total || result.nearby > source.nearby || result.inside > source.inside) {
+      h += '<p class="bad">Failures increased in at least one region. Check the source case and inspect both walls before using this change.</p>';
+    }
+    h += '</section>';
+  }
+  if (!info.running && info.repairSites?.length) {
+    const options = info.repairSites.map((r) => `<option value="${r.face}">${esc(r.patch)} · face ${r.face} · ${r.faces} failures</option>`).join('');
+    h += `<h3>Local refinement</h3>
+      <label for="repairSite">Connected groups touching a boundary (${info.repairSites.length})</label>
+      <select id="repairSite" style="max-width:100%">${options}</select>
+      <label class="small" for="repairPoint">Find group near a point (x y z in m)</label>
+      <div class="row"><input id="repairPoint" class="wide" type="text" placeholder="(x y z)" autocomplete="off">
+      <button class="btn" id="findRepairSite">Find nearest</button></div>
+      <div id="repairDistance" class="small" role="status"></div>
+      <p class="small" id="repairDetails"></p>
+      <label class="small" id="repairFinerRow" hidden><input type="checkbox" id="repairFiner"> <span></span></label>
+      <div class="row"><button class="btn" id="showRepairSite">Locate</button>
+      <button class="btn" id="reviewRepair">Review local refinement</button></div>
+      <p class="small muted">Estimated from face area. A smaller cell can introduce failures elsewhere. Test in a new case and compare the whole mesh and wall coverage.</p>`;
   }
   const repair = s.boundaryLayerRefinement?.localRepair;
   if (repair) {
@@ -837,6 +1632,28 @@ function renderQuality() {
     <tr><th class="muted">face tets</th><td>${count(ext.faceTets)}</td></tr><tr><th class="muted">small determinant</th><td>${count(ext.smallDeterminant)}</td></tr>
     <tr><th class="muted">concave cells</th><td>${count(ext.concave)}</td></tr><tr><th class="muted">low weight / vol ratio</th><td>${count(ext.lowWeight)} / ${count(ext.lowVolRatio)}</td></tr>`;
   h += `</table>`;
+  if (s.sheetRecoveryComparison && !info.running) {
+    const source = s.sheetRecoveryStandardPass;
+    const standard = source == null ? 'the standard pass' : 'standard pass ' + count(source);
+    const outcome = {
+      'retained': 'Kept the recovery candidate after comparing it with ' + standard + '.',
+      'rejected': 'Kept ' + standard + '. The recovery candidate did not meet all improvement and wall checks.',
+      'candidate incomplete': 'The candidate did not finish. The mesher had saved ' + standard + '.',
+      'no eligible failure': 'No eligible sheet failure required a comparison.',
+      'wall damage': 'Skipped because the standard mesh still has damaged walls.',
+      'wall check unavailable': 'Kept the standard mesh. Cut-cell comparison requires wall measurements. Check the wall check setting and source geometry.',
+      'unmeasured wall points': 'Skipped because some wall points could not be measured.',
+      'missing wall': 'Skipped because the mesh lost part of a required wall.',
+      'active repair window': 'Skipped while repairing local windows of the mesh.',
+      'unavailable wall profile': 'Skipped because the layer coverage or wall spacing could not be compared reliably.',
+      'eligible': 'The standard mesh qualified for a comparison. No candidate result has been reported.',
+      'ineligible workflow': 'Skipped for this workflow. Comparison needs a complete quality run without closed-wall recovery.',
+      'size limit': 'Skipped because the standard mesh reached 200,000 cells.',
+      'pass limit': 'Skipped because no quality pass remained.',
+    };
+    const message = Object.prototype.hasOwnProperty.call(outcome, s.sheetRecoveryComparison) ? outcome[s.sheetRecoveryComparison] : esc(s.sheetRecoveryComparison);
+    h += '<p id="sheetRecoveryResult" class="small"><b>Sheet recovery</b> · ' + message + '</p>';
+  }
   if (s.passes && s.passes.some((p) => p.quality)) {
     h += `<details class="group"><summary>The mesher's repair rounds</summary><div class="body"><p class="muted small">Each round is the mesh after one pass of the quality repair; the ticked one was kept.</p><table><tr><th>Pass</th><th class="num">Errors</th><th class="num">Face tets</th><th class="num">&gt; target</th><th class="num">Max skew</th><th></th></tr>`;
     for (const p of s.passes) if (p.quality) {
@@ -847,24 +1664,34 @@ function renderQuality() {
     h += `</table></div></details>`;
   }
   if (s && s.layerReport && Object.keys(s.layerReport).length) {
-    h += `<h3>Boundary layers made (measured)</h3><p class="muted small">First height and stack are medians from sampled wall columns, estimated from cell volumes and face areas. All heights are in metres.</p>
-      <table><tr><th>Patch</th><th>Asked</th><th class="num">Wall with layers</th><th class="num">Layers</th><th class="num">First layer</th><th class="num">Ratio</th><th class="num">Stack</th><th class="num">Cell above</th></tr>`;
+    h += `<h3>Boundary layers made (measured)</h3>
+      <p class="muted small">Estimated wall area with at least one layer and with the full requested count. The median includes only columns with detected layers. A divided or joined cell can interrupt the estimate.</p>
+      <table id="layerCoverage"><tr><th>Patch</th><th class="num">Any layers</th><th class="num">Full count</th><th class="num">Median / asked</th></tr>`;
+    let heights = '';
     for (const [n, v] of Object.entries(s.layerReport)) {
       const r = v.requested || {};
+      const full = v.areaWithAllLayersPct;
+      const measured = v.sampled == null || v.faces == null ? '' : v.sampled === v.faces
+        ? `All ${count(v.sampled)} faces measured`
+        : `${count(v.sampled)} of ${count(v.faces)} faces sampled`;
+      const excluded = v.nonPositiveVolumeColumns ? `<div class="bad small">Excluded ${count(v.nonPositiveVolumeColumns)} of ${count(v.sampled)} columns due to non-positive layer volume.</div>` : '';
+      h += `<tr><td>${esc(n)}<div class="muted small">${measured}</div>${excluded}</td>
+        <td class="num ${v.areaWithLayersPct < 90 ? 'warnc' : ''}">${fmt(v.areaWithLayersPct, 3)} %</td>
+        <td class="num ${full != null && full < 90 ? 'warnc' : ''}">${full == null ? '–' : fmt(full, 3) + ' %'}</td>
+        <td class="num ${v.layersMedian < r.nLayers ? 'warnc' : ''}">${count(v.layersMedian)} / ${count(r.nLayers)}</td></tr>`;
       const asked = r.targetLayerThickness > 0
-        ? `${r.nLayers} layers, normal target ${fmt(r.targetLayerThickness, 4)} m`
-        : `${r.nLayers} × ${fmt(r.thicknessRatio, 3)}`;
-      const excluded = v.nonPositiveVolumeColumns ? `<div class="bad small">Excluded ${count(v.nonPositiveVolumeColumns)} of ${count(v.sampled)} sampled columns due to non-positive layer volume.</div>` : '';
-      h += `<tr><td>${esc(n)}${excluded}</td><td>${asked}${r.maxFirstLayerThickness ? ', first ≤ ' + fmt(r.maxFirstLayerThickness, 3) : ''}</td>
-        <td class="num ${v.areaWithLayersPct < 90 ? 'warnc' : ''}">${fmt(v.areaWithLayersPct, 3)} %</td><td class="num ${v.layersMedian < r.nLayers ? 'warnc' : ''}">${v.layersMedian}</td>
-        <td class="num">${fmt(v.firstLayer, 3)}</td><td class="num">${v.ratio ? fmt(v.ratio, 3) : '–'}</td><td class="num">${fmt(v.stack, 3)}</td>
-        <td class="num ${v.jumpToNextCell > 5 ? 'warnc' : ''}">${v.jumpToNextCell ? fmt(v.jumpToNextCell, 2) + '×' : '–'}</td></tr>`;
+        ? `${count(r.nLayers)} layers, normal target ${fmt(r.targetLayerThickness, 4)} m`
+        : `${count(r.nLayers)} × ${fmt(r.thicknessRatio, 3)}`;
+      heights += `<p><b>${esc(n)}</b> · asked for ${asked}${r.maxFirstLayerThickness ? ', first ≤ ' + fmt(r.maxFirstLayerThickness, 3) + ' m' : ''}<br>
+        First ${fmt(v.firstLayer, 3)} m · ratio ${v.ratio ? fmt(v.ratio, 3) : '–'} · stack ${fmt(v.stack, 3)} m<br>
+        Cell above <span class="${v.jumpToNextCell > 5 ? 'warnc' : ''}">${v.jumpToNextCell ? fmt(v.jumpToNextCell, 2) + '×' : '–'}</span></p>`;
     }
-    h += `</table>`;
+    h += `</table><details class="group"><summary>Layer heights and growth</summary>
+      <div class="body small"><p class="muted">Heights are medians estimated from cell volumes and face areas.</p>${heights}</div></details>`;
   }
   if (kept && kept.layerCoverage && Object.keys(kept.layerCoverage).length) {
     h += `<details class="group"><summary>Layer coverage counted by points</summary><div class="body"><p class="muted small">The mesher's own count, by wall points. The measured table above (by wall area) is the one to go by.</p><table><tr><th>Patch</th><th class="num">With layers</th><th class="num">%</th></tr>`;
-    for (const [n, c] of Object.entries(kept.layerCoverage)) h += `<tr><td>${esc(n)}</td><td class="num">${c.withLayers.toLocaleString()} / ${c.total.toLocaleString()}</td><td class="num ${c.pct < 90 ? 'warnc' : ''}">${c.pct.toFixed(1)}</td></tr>`;
+    for (const [n, c] of Object.entries(kept.layerCoverage)) if (c.total) h += `<tr><td>${esc(n)}</td><td class="num">${c.withLayers.toLocaleString()} / ${c.total.toLocaleString()}</td><td class="num ${c.pct < 90 ? 'warnc' : ''}">${c.pct.toFixed(1)}</td></tr>`;
     h += `</table></div></details>`;
   }
   if (info.hasMesh) {
@@ -890,6 +1717,64 @@ function renderQuality() {
 }
 function bindQuality() {
   const b = $('#qualityBody');
+  const pick = $('#repairSite', b);
+  if (pick) {
+    const selected = () => S.caseInfo.repairSites.find((r) => r.face === Number(pick.value));
+    const finer = $('#repairFiner', b);
+    const size = (r) => finer.checked && r.finerCellSize ? r.finerCellSize : r.cellSize;
+    const field = $('#repairPoint', b);
+    const note = $('#repairDistance', b);
+    function describe() {
+      const r = selected();
+      $('#repairDetails', b).textContent = `Sphere at (${r.centre.map(x => fmt(x, 7)).join(', ')}) m, radius ${fmt(r.radius, 4)} m. Target cell size ${fmt(size(r), 4)} m. Layer settings stay unchanged.`;
+    }
+    pick.onchange = () => {
+      const r = selected();
+      if (S.markers[0]?.repair != null && S.markers[0].repair !== r.face) setMarker([]);
+      note.textContent = '';
+      finer.checked = false;
+      $('#repairFinerRow', b).hidden = !r.finerCellSize;
+      if (r.finerCellSize) $('#repairFinerRow span', b).textContent =
+        `Try one level finer (${fmt(r.finerCellSize, 4)} m). This can require more memory.`;
+      describe();
+    };
+    pick.onchange();
+    finer.onchange = describe;
+    field.oninput = () => { note.textContent = ''; };
+    function nearest() {
+      const raw = field.value.trim().replace(/^\((.*)\)$/, '$1').trim();
+      const tokens = raw.split(/\s*,\s*|\s+/);
+      const xyz = tokens.map(Number);
+      if (tokens.length !== 3 || tokens.some(t => !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(t))
+          || !xyz.every(Number.isFinite)) {
+        note.textContent = 'Enter three coordinates in metres, separated by spaces or commas.';
+        return;
+      }
+      let best, distance = Infinity;
+      for (const site of S.caseInfo.repairSites) {
+        const d = Math.hypot(...site.centre.map((x, i) => x - xyz[i]));
+        if (d < distance) { best = site; distance = d; }
+      }
+      if (!best) { note.textContent = 'Coordinates are out of range.'; return; }
+      pick.value = String(best.face);
+      pick.onchange();
+      note.textContent = `Nearest listed wall face is ${fmt(distance, 5)} m away. `
+        + (distance > best.radius ? 'The point is outside the proposed sphere.' : 'The point is inside the proposed sphere.');
+    }
+    $('#findRepairSite', b).onclick = nearest;
+    field.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); nearest(); } };
+    $('#showRepairSite', b).onclick = () => showRepairSphere(selected());
+    $('#reviewRepair', b).onclick = async () => {
+      const r = selected();
+      if (!r || S.caseInfo.running) return;
+      if (Object.keys(S.edits).length) { toast('Review or discard your other changes in Setup first.'); return; }
+      if (shapeNames('objectRefinements').includes(r.name)) { toast('That refinement already exists.'); return; }
+      const sphere = { type: 'sphere', centre: r.centre, radius: r.radius, cellSize: size(r) };
+      for (const [key, value] of Object.entries(sphere)) setShape('objectRefinements', r.name, key, value);
+      renderSettings();
+      await reviewEdits();
+    };
+  }
   const mode = $('#boundaryMode', b);
   if (mode) mode.onchange = async () => {
     const selectedCase = S.case;
@@ -905,7 +1790,10 @@ function bindQuality() {
       if (S.case === selectedCase) mode.disabled = !!S.caseInfo.running;
     }
   };
-  $$('[data-fly]', b).forEach((el) => el.onclick = () => { const p = el.dataset.fly.split(',').map(Number); setMarker([{ at: p }]); flyTo(p); });
+  $$('[data-fly]', b).forEach((el) => el.onclick = () => { const p = el.dataset.fly.split(',').map(Number); setMarker([{ at: p }]); flyTo(p, 0.012, Number(el.dataset.least) || 0); });
+  $$('#sealedGaps tr[data-fly], #wallShape tr[data-fly]', b).forEach((el) => el.onkeydown = (ev) => { if (ev.key === 'Enter') el.click(); });
+  const all = $('#sealedAll', b);
+  if (all) all.onclick = () => { $$('#sealedGaps tr[hidden]', b).forEach((tr) => { tr.hidden = false; }); all.remove(); };
   $$('[data-open]', b).forEach((el) => el.onclick = () => openCase(el.dataset.open));
   $$('[data-problem]', b).forEach((el) => el.onchange = () => toggleProblem(el.dataset.problem, el.checked));
   const ml = $('#measureLayers', b); if (ml) ml.onclick = measureLayers;
@@ -959,11 +1847,20 @@ async function toggleProblem(name, on) {
   }, 'Loading ' + name + '…');
 }
 async function runMesher() {
-  if (!S.case) return;
+  if (!S.case || S.opening) return;
+  const requestedCase = S.case;
+  const threads = $('#runThreads').valueAsNumber;
+  if (!Number.isInteger(threads) || threads < 1 || threads > S.info.cores) {
+    toast('Choose between 1 and ' + S.info.cores + ' mesher threads.');
+    return;
+  }
   const pending = Object.keys(S.edits).length;
   if (pending) {
+    const savedCut = cutPath(getAt(S.meshDict, LAYER_METHOD), getAt(S.meshDict, CUT_ENABLED));
+    const pathNote = selectedMesher() === 'cartesianMesh' && savedCut !== usesCutCells()
+      ? '<p>Running without changes uses <b>' + (savedCut ? 'Cut cell' : 'Snapped') + '</b>.</p>' : '';
     const choice = await new Promise((resolve) => modal(
-      `<h3>Unsaved setting changes</h3><p>${pending} change${pending > 1 ? 's are' : ' is'} not saved yet. The mesher reads the saved meshDict, so ${pending > 1 ? 'they' : 'it'} would not be used.</p>`,
+      `<h3>Unsaved setting changes</h3><p>${pending} change${pending > 1 ? 's are' : ' is'} not saved yet. The mesher reads the saved meshDict, so ${pending > 1 ? 'they' : 'it'} would not be used.</p>${pathNote}`,
       [['Save to this case, then run', () => resolve('save')], ['Run without them', () => resolve('run')], ['Cancel', () => resolve(null)]]));
     if (!choice) return;
     if (choice === 'save') {
@@ -981,42 +1878,51 @@ async function runMesher() {
     const millions = (v) => (v >= 1e6 ? fmt(v / 1e6, 3) + ' million' : Math.round(v).toLocaleString());
     if (total > 2e7) {
       const lines = rows.slice(0, 4).map((r) => r[0] + ': about ' + millions(r[1].wallCells) + ' wall cells of size ' + fmt(r[1].size, 3) + ' (set by ' + r[1].governedBy + ')').join('\n');
-      if (!confirm('These sizes ask for about ' + millions(total) + ' cells on the surface alone; the whole mesh is several times that and will probably not fit in this machine\'s memory.\n\n' + lines
-        + '\n\nboundaryCellSize applies to every boundary, a far field included. To refine only the body, remove it and give the body\'s patches a cell size under Setup, Refinement.\n\nRun anyway?')) return;
+      if (!(await ask('These sizes ask for about ' + millions(total) + ' cells on the surface alone; the whole mesh is several times that and will probably not fit in this machine\'s memory.\n\n' + lines
+        + '\n\nboundaryCellSize applies to every boundary, a far field included. To refine only the body, remove it and give the body\'s patches a cell size under Setup, Refinement.\n\nRun anyway?', 'Run anyway'))) return;
     }
   } catch (e) { /* no estimate: run as asked */ }
   // settings that will not give what they seem to ask for: said before the run, not after
   try {
-    const plan = await api('layerplan', { case: S.case, pending: '{}', mesher: selectedMesher() });
+    const plan = await api('layerplan', { case: requestedCase, pending: '{}', mesher: selectedMesher(), preflight: 1 });
     const warn = planWarnings(plan);
-    if (warn.length) {
+    if (S.case !== requestedCase) return;
+    if (warn.length || (selectedMesher() === 'cartesianMesh' && plan.preflight?.status !== 'clear')) {
       const go = await new Promise((resolve) => modal(
-        `<h3>Before you run</h3><p>These settings will probably not give the mesh you expect:</p><ul>${warn.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>
+        `<h3>Before you run</h3>${geometryHtml(plan)}<ul>${warn.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>
          <p class="muted small">Setup, Boundary layers shows what each patch will get.</p>`,
         [['Cancel', () => resolve(false)], ['Run anyway', () => resolve(true)]]));
       if (!go) return;
     }
   } catch (e) { /* no plan: run as asked */ }
+  if (S.opening || S.case !== requestedCase) { toast('The selected case changed. Run again when it has loaded.'); return; }
   const overwrite = S.caseInfo.hasMesh;
-  if (overwrite && !confirm('This case already has a mesh. Re-running overwrites it in this folder. Continue?')) return;
+  if (overwrite && !(await ask('This case already has a mesh. Re-running overwrites it in this folder. A solver setup stays as it is; results saved with the old mesh cannot be continued on the new one. '
+    + 'To keep them, cancel, change a setting and choose “Create new case” in Review changes: the copy takes the setup along. Continue?'))) return;
   await guarded(async () => {
     const sel = $('#runBuild'); const build = sel && !sel.hidden && sel.value ? sel.value : undefined;
     const mesher = $('#runMesher') ? $('#runMesher').value : undefined;
-    await post('tool/run_mesh', { case: S.case, threads: +$('#runThreads').value || S.info.cores || 1, extended: true, overwrite, build, mesher });
-    wallViews.close(); toast('Mesher started'); S.caseInfo.running = true; S.shownWhileChecking = false; renderStatus(); startPolling(); openLog();
+    if (S.opening || S.case !== requestedCase) return;
+    await post('tool/run_mesh', { case: requestedCase, threads, extended: $('#extendedCheck').checked, overwrite, build, mesher });
+    wallViews.close(); toast('Mesher started'); S.caseInfo.running = true; S.shownWhileChecking = false; renderStatus(); startPolling(); openLog('mesher');
     $('#stopMesh').hidden = false;
   });
 }
 // ------------------------------------------------------------- log dock --
 // The mesher log at the bottom of the viewer: new lines every 1.5 s while a
-// run is going. "key steps" keeps the lines that say what the mesher is doing.
-const LOG = { offset: -1, file: 'log.cartesianMesh', timer: null, lines: [], case: null };
+// run is going. "key steps" keeps the lines that say what the mesher is doing. The Simulation and Results pages
+// show the solver output in the same dock. Every place remembers whether its dock is open; the height is one for all.
+const LOG = { offset: -1, file: 'log.cartesianMesh', timer: null, lines: [], case: null, kind: 'mesher', files: { mesher: 'log.cartesianMesh', solver: 'log.foamRun' },
+  place: 'mesher', open: { mesher: false, 'solve.monitor': true } };
+try { Object.assign(LOG.open, JSON.parse(localStorage.getItem('tessera.logOpen') || '{}'), { mesher: false }); } catch (e) { /* no storage */ }
+try { const h = parseInt(localStorage.getItem('tessera.logHeight'), 10); if (h >= 80) $('#viewport').style.setProperty('--logh', 'min(' + h + 'px, 80%)'); } catch (e) { /* no storage */ }
 const LOG_MAX = 6000;
 function logClass(l) {
   if (/FOAM FATAL|\bERROR\b|Failed \d+ mesh|CRASH|TIMEOUT|STALL/i.test(l)) return 'err';
   if (/warning|rejected|got worse/i.test(l)) return 'warn';
+  if (LOG.kind === 'solver') return /^Time = /.test(l) ? 'step' : '';
   if (/Mesh OK|PASS\b|kept pass/i.test(l)) return 'ok';
-  if (/^(Quality (pass|loop)|Creating|Generating|Starting|Finished (refining|generating|creating)|gapFill|Root box)/.test(l)) return 'step';
+  if (/^(Quality (pass|loop)|Creating|Generating|Starting|Finished (refining|generating|creating)|gapFill|Narrow gaps|Sealed gaps|Touching parts|Root box)/.test(l)) return 'step';
   return '';
 }
 function logLineHtml(l) { const c = l.startsWith('… ') ? 'skip' : logClass(l); return c ? `<span class="${c}">${esc(l)}</span>` : esc(l); }
@@ -1035,17 +1941,34 @@ function appendLog(lines) {
   if ($('#logFollow').checked) { const b = $('#logBody'); b.scrollTop = b.scrollHeight; }
 }
 function resetLog() { LOG.offset = -1; LOG.lines = []; LOG.case = S.case; $('#logBody').innerHTML = ''; }
-function openLog() { $('#logdock').hidden = false; $('#viewport').classList.add('logopen'); $('#toggleLog').classList.add('on'); resetLog(); pollLog(); }
-function closeLog() { $('#logdock').hidden = true; $('#viewport').classList.remove('logopen'); $('#toggleLog').classList.remove('on'); clearTimeout(LOG.timer); }
+function showDock(open) {
+  $('#logdock').hidden = !open; $('#viewport').classList.toggle('logopen', open);
+  for (const b of $$('.logtoggle, #toggleLog')) b.classList.toggle('on', open);
+  if (open) { resetLog(); pollLog(); } else clearTimeout(LOG.timer);
+}
+function rememberLog(open, place) { LOG.open[place] = open; try { localStorage.setItem('tessera.logOpen', JSON.stringify(LOG.open)); } catch (e) { /* no storage */ } }
+// place: opened for another page than the one shown (a mesher run found while the solver page is open) it waits there
+function openLog(place = LOG.place) { rememberLog(true, place); if (place === LOG.place) showDock(true); }
+function closeLog() { rememberLog(false, LOG.place); showDock(false); }
+function toggleLog() { if ($('#logdock').hidden) openLog(); else closeLog(); }
+// the page shown: 'mesher', 'prep', 'solve.boundaries', 'solve.monitor', 'results'
+function logPlace(place) {
+  if (LOG.place === place) return;
+  LOG.place = place; LOG.kind = place === 'mesher' || place === 'prep' ? 'mesher' : 'solver';
+  LOG.file = LOG.files[LOG.kind]; $('#logFile').innerHTML = '';
+  $('#logTitle').textContent = $('#toggleLog').textContent = LOG.kind === 'solver' ? 'Solver output' : 'Log';
+  $('#logKeyLabel').hidden = LOG.kind === 'solver';
+  showDock(!!LOG.open[place]);
+}
 async function pollLog() {
   clearTimeout(LOG.timer);
   if ($('#logdock').hidden || !S.case) return;
   if (LOG.case !== S.case) resetLog();
-  const asked = S.case;
+  const asked = S.case, file = LOG.file;
   let next = 6000;
   try {
-    const d = await api('log', { case: S.case, name: LOG.file, offset: LOG.offset, key: $('#logKey').checked ? 1 : 0 });
-    if (asked !== S.case) return;
+    const d = await api('log', { case: S.case, name: LOG.file, offset: LOG.offset, key: $('#logKey').checked ? 1 : 0, kind: LOG.kind });
+    if (asked !== S.case || file !== LOG.file) return;
     const sel = $('#logFile'); const want = d.available.length ? d.available : [LOG.file];
     if (sel.options.length !== want.length || [...sel.options].some((o, i) => o.value !== want[i])) sel.innerHTML = want.map((n) => `<option value="${esc(n)}" ${n === LOG.file ? 'selected' : ''}>${esc(n)}</option>`).join('');
     if (d.offset < LOG.offset) { LOG.lines = []; $('#logBody').innerHTML = ''; }     // a new run rewrote the log
@@ -1062,10 +1985,10 @@ async function pollLog() {
 }
 $('#runMesh').onclick = () => runMesher();
 $('#runMesher').onchange = () => { if (S.case) { renderSettings(); scheduleLayerPlan(0); } };
-$('#toggleLog').onclick = () => ($('#logdock').hidden ? openLog() : closeLog());
+$('#toggleLog').onclick = toggleLog;
 $('#logClose').onclick = closeLog;
 $('#logKey').onchange = () => { resetLog(); pollLog(); };
-$('#logFile').onchange = (e) => { LOG.file = e.target.value; resetLog(); pollLog(); };
+$('#logFile').onchange = (e) => { LOG.file = LOG.files[LOG.kind] = e.target.value; resetLog(); pollLog(); };
 $('#logFilter').oninput = () => { renderLog(true); const b = $('#logBody'); if ($('#logFollow').checked) b.scrollTop = b.scrollHeight; };
 $('#logFollow').onchange = (e) => { if (e.target.checked) { const b = $('#logBody'); b.scrollTop = b.scrollHeight; } };
 // scrolling up pauses "follow"; scrolling back to the end resumes it
@@ -1073,7 +1996,7 @@ $('#logBody').addEventListener('wheel', () => { setTimeout(() => { const b = $('
 $('#loggrip').addEventListener('pointerdown', (ev) => {
   const vp = $('#viewport'); const r = vp.getBoundingClientRect(); ev.preventDefault();
   const move = (e) => { const h = Math.min(r.height - 60, Math.max(80, r.bottom - e.clientY)); vp.style.setProperty('--logh', h + 'px'); };
-  const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+  const up = () => { try { localStorage.setItem('tessera.logHeight', $('#logdock').offsetHeight); } catch (e) { /* no storage */ } window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
   window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
 });
 
@@ -1086,7 +2009,7 @@ async function onRunStatus(st) {
     c.className = 'chip run';
     if (st.checking) {
       c.textContent = 'mesh written · checking it…';
-      c.title = 'The mesher has finished and the mesh is shown. checkMesh and the layer report are still running: the result (pass or fail, quality numbers) follows.';
+      c.title = 'The mesher has finished and the mesh is shown. The mesh checks are in progress. Quality will show the verdict when they finish.';
       if (!S.shownWhileChecking) {
         S.shownWhileChecking = true;
         toast('The mesh is written; it is shown while the checks run');
@@ -1116,7 +2039,7 @@ async function onRunStatus(st) {
     const finishedCase = S.case;
     try {
       await openCase(finishedCase); await refreshCases();
-      if (S.case === finishedCase && S.mode === 'mesher' && S.caseInfo?.hasMesh && /^(PASS|FAIL)/.test(word)) wallViews.afterRun();
+      if (S.case === finishedCase && S.mode === 'mesher' && S.caseInfo?.hasMesh && /^(PASS|REVIEW|FAIL)/.test(word)) wallViews.afterRun();
     } catch (e) { console.error(e); }
   }
 }
@@ -1146,7 +2069,7 @@ function showRunLoad(st) {
   if (ls && st.silentSec !== undefined && st.silentSec >= 30) ls.textContent = 'running · no new output for ' + (st.silentSec >= 120 ? Math.round(st.silentSec / 60) + ' min' : st.silentSec + ' s') + ' · ' + fmt(st.memoryGB, 3) + ' GB in use';
 }
 $('#stopMesh').onclick = async () => {
-  if (!S.case || !confirm('Stop the mesher now? The mesh of this run will not be usable.')) return;
+  if (!S.case || !(await ask('Stop the mesher now? The mesh of this run will not be usable.', 'Stop the mesher'))) return;
   try { await post('tool/stop_mesh', { case: S.case }); toast('Stopping the mesher…'); }
   catch (e) { toast('Error: ' + e.message, 6000); }
 };
@@ -1160,7 +2083,7 @@ function pathParts(schemaPath, names = []) {
 }
 function editKey(parts) { return parts.join('/'); }
 function currentValue(parts) { const k = editKey(parts); return (k in S.edits) ? S.edits[k] : getAt(S.meshDict, parts); }
-function switchOn(v) { return [true, 1, 'true', 'on', 'yes', 'y', 't', 'any'].includes(v); }
+function switchOn(v) { return ['1', 'true', 'on', 'yes', 'y', 't', 'any'].includes(String(v).toLowerCase()); }
 function valueToText(v) { if (v === undefined || v === null) return ''; if (Array.isArray(v)) return v.map(valueToText).join(' '); if (typeof v === 'object') return JSON.stringify(v); return String(v); }
 function textToValue(e, text) {
   const t = text.trim(); if (t === '') return null;
@@ -1169,16 +2092,114 @@ function textToValue(e, text) {
   if (e.type === 'wordList') return t.replace(/[()]/g, ' ').trim().split(/\s+/).filter(Boolean);
   return t;
 }
+// These repairs run in separate builders. Keep the dictionary intact across
+// method changes, but only offer a repair where the chosen builder reads it.
+const offsetRepairs = new Set([
+  'gradualRetraction', 'preserveFirstLayer', 'openFailedColumns', 'joinFailedColumns',
+  'rimOneCellBelow', 'retreatOneCellBelow', 'retreatFromFailedColumns', 'retreatRefinement',
+  'retreatClear', 'repairBudget', 'rimClearCells', 'taperToBareWall', 'footSmoothingMaxTurn',
+  'footSmoothingSweeps', 'minColumnAreaFraction', 'maxLayerSkewAngle',
+  'outerEdgeFacesByPoints', 'junctionCells', 'cornerCells', 'followConcaveEdges',
+  'concaveSeamReach', 'concaveEdgeAngle', 'minOuterCellFraction', 'tallLayerColumn',
+]);
+const sheetRepairs = new Set([
+  'preRefBLAutoRepair', 'heightFirstQualityRepair', 'heightFirstRing1Scale', 'heightFirstRing2Scale',
+  'heightFirstSeedScale', 'localLayerRepair', 'repairLayerRows', 'cfmitchV52aFrontCensus', 'compareSheetRecovery',
+  'cfmitchV52bApplyFrontCaps', 'cfmitchV57QuadFanEscape', 'cappedFirstLayerGrowth',
+  'useHardBLBLCapCells', 'useHardBLBLReducedCells', 'useHardBLBLCapVertexInsertion',
+]);
+function repairSettingApplies(e) {
+  // (both act on the input surface before a snapped mesh is made on it, whatever the layers)
+  if (e.path === '/' && ['protectNarrowPatches', 'joinRaggedPatches'].includes(e.key))
+    return selectedMesher() === 'cartesianMesh' && !usesCutCells();
+  if (e.path === '/cutCell' && e.key === 'allowIsolatedWallOffsets') {
+    const check = currentValue(['cutCell', 'wallCheck']);
+    return selectedMesher() === 'cartesianMesh' && usesCutCells() && (check == null || switchOn(check));
+  }
+  if (e.path === '/boundaryLayers' && sheetRepairs.has(e.key)) return usesSheetLayers();
+  if (e.path.startsWith('/boundaryLayers/constraintPlanner') ||
+      (e.path === '/boundaryLayers' && e.key === 'cfmitchV10KCrossPatchLayerSync'))
+    return selectedMesher() === 'cartesianMesh' && (layerMethodNow() === 'constraintPlanner' || snappedOffsetLayers());
+  if (e.path === '/cutCell' && e.key === 'optimiseVolume') return usesSheetLayers() && usesCutCells();
+  if (e.path === '/boundaryLayers' && e.key === 'layerFallback')
+    return selectedMesher() === 'cartesianMesh' && usesCutCells();
+  if (e.path === '/boundaryLayers' && e.key === 'maxGapFraction') return supportsLayerTarget();
+  if ((e.path === '/boundaryLayers' && (offsetRepairs.has(e.key) || e.key.startsWith('knifeEdge'))) ||
+      (e.path === '/cutCell' && ['absorbLayerColumns', 'wallCheckRetreat'].includes(e.key)))
+    return selectedMesher() === 'cartesianMesh' && layerMethodNow() === 'offsetLayers' && usesCutCells();
+  return true;
+}
+const layerFlag = (key) => switchOn(currentValue(['boundaryLayers', key]));
+const inspectFront = () => layerFlag('cfmitchV52aFrontCensus') || layerFlag('cfmitchV52bApplyFrontCaps');
+function sheetPrerequisite(key) {
+  if (key === 'compareSheetRecovery' && !layerFlag('preRefBLAutoRepair'))
+    return 'Select Automatic retry or Height first in Setup.';
+  if (key === 'cfmitchV52aFrontCensus' && layerFlag('cfmitchV52bApplyFrontCaps'))
+    return 'Front inspection is required while column caps are enabled.';
+  if (['useHardBLBLReducedCells', 'useHardBLBLCapVertexInsertion'].includes(key) && !layerFlag('useHardBLBLCapCells'))
+    return 'Enable junction cap cells first.';
+  if (key === 'useHardBLBLCapVertexInsertion' && !layerFlag('useHardBLBLReducedCells'))
+    return 'Enable reduced junction cells first.';
+  if (['heightFirstSeedScale', 'heightFirstRing1Scale', 'heightFirstRing2Scale'].includes(key) &&
+      !(layerFlag('preRefBLAutoRepair') && layerFlag('heightFirstQualityRepair')))
+    return 'Choose Height first in Setup to use this scale.';
+  return '';
+}
+function volumeSmoothingDefault() {
+  // Match cartesianMeshGenerator::layeredPatches() as closely as the input
+  // allows before meshing. A patch override can cancel a positive global count.
+  const global = setupGlobalLayers(), names = setupPatchNames();
+  if (!names.length) return global > 0 || layerEntryKeys().some(layerBlockOn);
+  return names.some((n) => +(layerResolved(n, 'nLayers')?.value ?? global) > 0);
+}
+function setSheetFlag(key, on) {
+  const parts = ['boundaryLayers', key], orig = getAt(S.meshDict, parts);
+  // Leave missing false switches absent, and preserve original Switch spelling on undo.
+  setVal(parts, on === switchOn(orig) ? orig : on);
+}
+function setSheetRecovery(mode) {
+  const saved = (key) => switchOn(getAt(S.meshDict, ['boundaryLayers', key]));
+  const original = saved('preRefBLAutoRepair') ? (saved('heightFirstQualityRepair') ? 'height' : 'auto') : 'off';
+  setSheetFlag('preRefBLAutoRepair', mode !== 'off');
+  setSheetFlag('heightFirstQualityRepair', mode === 'height');
+  // A new selection compares with the ordinary split. Returning to the saved
+  // selection also restores any original direct-recovery behaviour.
+  setSheetFlag('compareSheetRecovery', mode === original ? saved('compareSheetRecovery') : mode !== 'off');
+}
+function sheetRecoveryHint() {
+  const enabled = layerFlag('preRefBLAutoRepair');
+  if (!enabled && layerFlag('heightFirstQualityRepair'))
+    return 'The saved height switch is inactive. Select Height first to enable the required retry.';
+  if (enabled && !layerFlag('compareSheetRecovery'))
+    return 'Direct recovery skips early child checks. To protect the standard result, enable Compare sheet recovery in Boundary layers.';
+  const walls = currentValue(['cutCell', 'wallCheck']);
+  if (usesCutCells() && walls != null && !switchOn(walls))
+    return 'Enable wall checks to compare cut-cell sheets. Without wall measurements the standard mesh is kept.';
+  const quality = currentValue(['meshQuality', 'enabled']);
+  const passes = currentValue(['meshQuality', 'maxRefinementPasses']);
+  if ((quality != null && !switchOn(quality)) || (passes != null && +passes <= 0))
+    return 'Comparison is unavailable. Enable mesh quality and allow at least one refinement pass.';
+  if (currentValue(['workflowControls', 'stopAfter']) || switchOn(currentValue(['workflowControls', 'restartFromLatestStep'])) ||
+      currentValue(['cutCell', 'recoverClosedWall']))
+    return 'Comparison requires a complete run without a workflow stop, restart or closed-wall recovery.';
+  return 'For a failing sheet under 200,000 cells, try one recovery if a quality pass remains. Height first tries reducing local thickness. Keep the standard mesh unless quality improves and wall checks hold.';
+}
+// An old dictionary may inherit row repair from a census or cap switch.
+// Preserve that behaviour while editing either switch, including across undo.
+const inheritedRowPins = new WeakSet();
 function settingRow(e, parts) {
+  const rowKey = 'boundaryLayers/repairLayerRows', k = editKey(parts);
+  const census = k === 'boundaryLayers/cfmitchV52aFrontCensus';
+  const caps = k === 'boundaryLayers/cfmitchV52bApplyFrontCaps';
+  if (k === rowKey) e = { ...e, default: inspectFront() };
+  if (k === 'cutCell/optimiseVolume') e = { ...e, default: volumeSmoothingDefault() };
   if (e.path === '/cutCell' && e.key === 'recoverSharpEdges' && layerMethodNow() === 'offsetLayers')
     e = { ...e, default: false };
-  const v = currentValue(parts); const set = v !== undefined; const changed = editKey(parts) in S.edits;
+  if (k === 'joinRaggedPatches' && layerMethodNow() === 'legacy') e = { ...e, default: false };
+  const v = currentValue(parts); const set = v != null; const changed = k in S.edits;
   const div = document.createElement('div'); div.className = 'setting' + (changed ? ' changed' : '') + (set ? '' : ' unset');
   let input;
-  const cutRequired = e.path === '/cutCell' && e.key === 'enabled' && layerMethodNow() === 'offsetLayers';
-  if (cutRequired) {
-    input = '<select disabled aria-label="Use cut cells (required by Offset layers)"><option>On</option></select>';
-  } else if (e.type === 'bool') {
+  if (e.type === 'bool') {
     input = `<select><option value="">${set ? '' : 'default' + (e.default !== undefined ? ' (' + e.default + ')' : '')}</option><option value="true">true</option><option value="false">false</option></select>`;
   } else if (e.type === 'enum' && e.values) {
     input = `<select><option value="">${set ? '' : 'default' + (e.default !== undefined ? ' (' + e.default + ')' : '')}</option>${Object.entries(e.values).map(([k, x]) => `<option value="${esc(k)}">${esc(x.label || k)}</option>`).join('')}</select>`;
@@ -1188,14 +2209,45 @@ function settingRow(e, parts) {
   // settings inside a sub-dictionary show it as context (e.g. constraintPlanner · maxLayerStep)
   const segs = e.path.split('/').filter((x) => x && x !== '<name>');
   const ctx = segs.length > 1 ? `<span class="units">${esc(segs[segs.length - 1])} ·</span> ` : '';
-  div.innerHTML = `<span class="lbl" title="${esc(parts.join(' / '))}">${ctx}${esc(e.label || e.key)}${e.units ? `<span class="units">${esc(e.units)}</span>` : ''}${cutRequired ? ' <span class="units">· required by Offset layers</span>' : ''}</span>${input}<span class="q">?</span>`;
+  div.innerHTML = `<span class="lbl" title="${esc(parts.join(' / '))}">${ctx}${esc(e.label || e.key)}${e.units ? `<span class="units">${esc(e.units)}</span>` : ''}</span>${input}<span class="q">?</span>`;
   const el = div.children[1];
-  if (!cutRequired && el.tagName === 'SELECT' && set) el.value = e.type === 'bool' ? String(switchOn(v)) : String(v);
+  if (el.tagName === 'SELECT' && set) el.value = e.type === 'bool' ? String(switchOn(v)) : String(v);
+  const prerequisite = e.path === '/boundaryLayers' ? sheetPrerequisite(e.key) : '';
+  if (prerequisite) {
+    // Do not silently turn on additional topology changes, or overwrite a
+    // saved option just because its prerequisite is temporarily switched off.
+    if (census) el.value = 'true';
+    el.disabled = true;
+    el.title = prerequisite;
+    const hint = document.createElement('div');
+    hint.className = 'muted small'; hint.textContent = prerequisite;
+    div.children[0].appendChild(hint);
+  }
   el.onchange = () => {
-    const raw = el.value; const k = editKey(parts);
+    const raw = el.value, priorFront = inspectFront();
     const val = el.tagName === 'SELECT' ? (raw === '' ? null : (e.type === 'bool' ? raw === 'true' : raw)) : textToValue(e, raw);
-    const orig = getAt(S.meshDict, parts);
-    if (JSON.stringify(val) === JSON.stringify(orig === undefined ? null : orig)) delete S.edits[k]; else S.edits[k] = val;
+    setVal(parts, val);
+    if (census || caps) {
+      const row = ['boundaryLayers', 'repairLayerRows'];
+      if (currentValue(row) == null || inheritedRowPins.has(S.edits)) {
+        const active = inheritedRowPins.has(S.edits) ? layerFlag('repairLayerRows') : priorFront;
+        setVal(row, active === inspectFront() ? null : active);
+        if (active === inspectFront()) inheritedRowPins.delete(S.edits);
+        else inheritedRowPins.add(S.edits);
+      }
+    }
+    if (k === rowKey) inheritedRowPins.delete(S.edits);
+    if (k === 'boundaryLayers/heightFirstQualityRepair' && val) setSheetFlag('preRefBLAutoRepair', true);
+    if (k === 'boundaryLayers/preRefBLAutoRepair' && !val) {
+      setSheetFlag('heightFirstQualityRepair', false);
+      setSheetFlag('compareSheetRecovery', false);
+    }
+    if (census || caps || k === rowKey || (e.path === '/boundaryLayers' &&
+        ['preRefBLAutoRepair', 'heightFirstQualityRepair', 'compareSheetRecovery', 'useHardBLBLCapCells', 'useHardBLBLReducedCells'].includes(e.key))) {
+      renderSettings(); scheduleLayerPlan(); return;
+    }
+    const hint = $('#sheetRecoveryHint');
+    if (hint) hint.textContent = sheetRecoveryHint();
     div.classList.toggle('changed', k in S.edits); updateEditBar(); scheduleLayerPlan();
   };
   const q = div.children[2];
@@ -1221,11 +2273,55 @@ function showTip(ev, e) {
 }
 function hideTip() { $('#tooltip').hidden = true; }
 
-function renderSettings() { renderSettingsInto($('#settingsBody'), false); renderSettingsInto($('#experimentalBody'), true); updateEditBar(); }
+function renderSettings() {
+  // the field being worked in survives the redraw: focus, caret, and what was typed but not yet sent (Tab moves on
+  // while the change before is still being applied; the redraw comes after)
+  const el = document.activeElement, host = $('#settingsBody');
+  let keep = null;
+  if (el && host && host.contains(el) && (el.dataset.setting || el.dataset.patch)) {
+    keep = { setting: el.dataset.setting || '', patch: el.dataset.patch || '', typed: el.type === 'text' && el.value !== el.defaultValue ? el.value : undefined };
+    try { keep.start = el.selectionStart; keep.end = el.selectionEnd; } catch (e) { /* not a text field */ }
+  }
+  renderMeshPath();
+  renderSettingsInto($('#settingsBody'), false); renderSettingsInto($('#experimentalBody'), true); updateEditBar();
+  if (keep) {
+    const again = $$('input, select', host).find((x) => (x.dataset.setting || '') === keep.setting && (x.dataset.patch || '') === keep.patch);
+    if (again) {
+      // a value the script puts back raises no change event in the browser: sent when the field is left (below)
+      if (keep.typed !== undefined) { again.value = keep.typed; if (keep.typed !== again.defaultValue) again.dataset.unsent = '1'; }
+      again.focus({ preventScroll: true });
+      if (keep.start !== undefined && keep.start !== null) { try { again.setSelectionRange(keep.start, keep.end); } catch (e) { /* not a text field */ } }
+    }
+  }
+}
+// a field whose typed text a redraw put back is sent when it is left, unless its own change event did it
+document.addEventListener('change', (ev) => { if (ev.target && ev.target.dataset) delete ev.target.dataset.unsent; }, true);
+document.addEventListener('focusout', (ev) => {
+  const t = ev.target;
+  if (!t || !t.dataset || !t.dataset.unsent || !$('#settingsBody') || !($('#settingsBody').contains(t) || ($('#experimentalBody') && $('#experimentalBody').contains(t)))) return;
+  delete t.dataset.unsent;
+  if (t.value !== t.defaultValue) t.dispatchEvent(new Event('change', { bubbles: true }));
+}, true);
+// a redraw after a change waits while a button or box in the settings is pressed, so the click is not swallowed
+const settingsPress = { down: false, pending: null };
+document.addEventListener('pointerdown', (ev) => { const h = $('#settingsBody'); settingsPress.down = !!(h && h.contains(ev.target)); }, true);
+const settingsRelease = () => {
+  if (!settingsPress.down) return;
+  settingsPress.down = false;
+  const f = settingsPress.pending; settingsPress.pending = null;
+  if (f) setTimeout(f, 0);
+};
+document.addEventListener('pointerup', settingsRelease, true);
+document.addEventListener('pointercancel', settingsRelease, true);
+function renderSettingsWhenFree() {
+  if (settingsPress.down) { settingsPress.pending = renderSettings; return; }
+  renderSettings();
+}
 function renderSettingsInto(root, experimental) {
   root.innerHTML = '';
-  if (!S.meshDict) { root.innerHTML = '<p class="muted small">Open a case to edit its settings.</p>'; return; }
-  const entries = S.schema.filter((e) => (e.tier === 'experimental') === experimental && e.tier !== 'deprecated' && e.type !== 'dict');
+  if (!S.meshDict) { root.innerHTML = '<p class="muted small">' + (S.case ? 'This case was not made with the mesher: it has no system/meshDict. See its files and run it under Solver.' : 'Open a case to edit its settings.') + '</p>'; return; }
+  const entries = S.schema.filter((e) => (e.tier === 'experimental') === experimental && e.tier !== 'deprecated' && e.type !== 'dict'
+    && !(e.path === '/cutCell' && e.key === 'enabled') && repairSettingApplies(e));
   const byTab = new Map();
   for (const e of entries) { const tab = experimental ? (e.path.split('/')[1] || 'top level') : (e.tab || 'Other'); if (!byTab.has(tab)) byTab.set(tab, []); byTab.get(tab).push(e); }
   const tabs = [...byTab.keys()].sort((a, b) => (TAB_ORDER.indexOf(a) + 99 * (TAB_ORDER.indexOf(a) < 0)) - (TAB_ORDER.indexOf(b) + 99 * (TAB_ORDER.indexOf(b) < 0)) || a.localeCompare(b));
@@ -1240,8 +2336,9 @@ function renderSettingsInto(root, experimental) {
   }
   for (const tab of tabs) {
     const det = document.createElement('details'); det.className = 'group'; det.dataset.tab = tab;
-    det.open = experimental ? false : (S.groupOpen && tab in S.groupOpen ? S.groupOpen[tab] : tab === 'Quality');
-    if (!experimental) det.addEventListener('toggle', () => { (S.groupOpen = S.groupOpen || {})[tab] = det.open; });
+    const group = experimental ? 'experimentalOpen' : 'groupOpen';
+    det.open = S[group]?.[tab] ?? (!experimental && tab === 'Quality');
+    det.addEventListener('toggle', () => { (S[group] = S[group] || {})[tab] = det.open; });
     det.innerHTML = `<summary>${esc(tab)}</summary><div class="body"></div>`;
     const body = det.lastElementChild;
     // plain paths first, then templates per existing name
@@ -1287,7 +2384,7 @@ function renderSettingsInto(root, experimental) {
       sub.innerHTML = `<div class="subhead">${c === '/boundaryLayers/patchBoundaryLayers' ? 'Different values on a patch <span class="muted">(only where a patch needs its own; Offset layers takes one set for all)</span>' : esc(c.split('/').filter(Boolean).join(' / ')) + ' — per name'}</div>`;
       for (const n of names) {
         const box = document.createElement('div'); box.style.marginLeft = '8px';
-        box.innerHTML = `<div class="small" style="margin-top:6px"><b>${esc(n)}</b></div>`;
+        box.innerHTML = `<div class="ownName">${esc(n)}</div>`;
         for (const e of templ.filter((x) => x.path === c + '/<name>')) {
           if (e.key === 'targetLayerThickness' && !supportsLayerTarget()) continue;
           box.appendChild(settingRow(e, cparts.concat([n, e.key])));
@@ -1411,6 +2508,64 @@ const setupGlobalLayers = () => { const g = currentValue(['boundaryLayers', 'nLa
 // would put layers on far fields and symmetry planes too); the growth ratio and the first layer are written once,
 // for all layered patches. A patch that needs its own gets them under "Different values on a patch".
 const LAYER_METHOD = ['boundaryLayers', 'boundaryLayerArchitecture'];
+const CUT_ENABLED = ['cutCell', 'enabled'];
+// The path a layer method and the switch give together. Offset layers are on cut cells unless the switch says no in
+// so many words (cutCellMesher::snappedCore). Merely opening such a case must leave its dictionary alone.
+function cutPath(method, enabled) {
+  return method === 'offsetLayers' && enabled == null ? true : switchOn(enabled);
+}
+function usesCutCells() {
+  return cutPath(currentValue(LAYER_METHOD), currentValue(CUT_ENABLED));
+}
+// Offset layers on a snapped mesh are made by the Constraint planner. The choice is not offered (availableMethod):
+// this is for a dictionary that has it written, so that Setup shows what the mesher will do with it.
+function snappedOffsetLayers() {
+  return selectedMesher() === 'cartesianMesh' && layerMethodNow() === 'offsetLayers' && !usesCutCells();
+}
+function pathChanged() {
+  return editKey(CUT_ENABLED) in S.edits || editKey(LAYER_METHOD) in S.edits;
+}
+function renderMeshPath() {
+  const box = $('#meshPath');
+  box.hidden = selectedMesher() !== 'cartesianMesh';
+  box.disabled = !S.meshDict || !S.caseInfo || !!S.opening || !!S.caseInfo.running;
+  const value = !S.meshDict ? '' : usesCutCells() ? 'cut' : 'snapped';
+  for (const el of $$('input', box)) el.checked = el.value === value;
+  box.classList.toggle('changed', !!S.meshDict && pathChanged());
+}
+// Original Legacy needs a snapped surface. Offset layers are offered with Cut cell only: on a snapped mesh they are the
+// Constraint planner with a total thickness, the same mesh under a second name.
+function availableMethod(method, cut) {
+  return cut ? method !== 'legacy' : method !== 'offsetLayers';
+}
+function setPathSwitch(cut) {
+  // The saved switch stays as it is where it gives this path with the layer method chosen now, absent or not.
+  // Otherwise it is written: a missing one means cut cells with offset layers and snapped with the others.
+  if (cutPath(currentValue(LAYER_METHOD), getAt(S.meshDict, CUT_ENABLED)) === cut)
+    delete S.edits[editKey(CUT_ENABLED)];
+  else setVal(CUT_ENABLED, cut);
+}
+// Remember only automatic fallbacks. Save, discard and opening a different
+// case all replace the edit object. Explicit method choices always win.
+const displacedMethod = new WeakMap();
+$('#meshPath').onchange = (ev) => {
+  const cut = ev.target.value === 'cut';
+  const method = layerMethodNow();
+  const previous = displacedMethod.get(S.edits);
+  if (!availableMethod(method, cut)) {
+    displacedMethod.set(S.edits, method);
+    setVal(LAYER_METHOD, cut ? 'legacyEnhanced' : 'constraintPlanner');
+    toast(cut ? 'Changed the layer method to Legacy enhanced to match Cut cell. Both changes can be reviewed in Setup.'
+      : 'Changed the layer method to Constraint planner to match Snapped. To keep the layers as thick as they were, fill in Target total thickness.', 6500);
+  } else if (previous && availableMethod(previous, cut)) {
+    displacedMethod.delete(S.edits);
+    setVal(LAYER_METHOD, previous);
+  }
+  setPathSwitch(cut);
+  activateTab('settings'); renderSettings(); scheduleLayerPlan(0);
+  $('#sidebar').scrollTop = 0;
+};
+
 function setupLayerNumbers() {
   const on = setupPatchNames().filter(layerBlockOn);
   const some = (v) => v !== undefined && v !== null;
@@ -1465,7 +2620,7 @@ function setupLayersPerPatch(except) {
 }
 function setupSection() {
   const wrap = document.createElement('div'); wrap.className = 'setup';
-  const after = async () => { await refreshSizes(); renderSettings(); scheduleLayerPlan(); };
+  const after = async () => { await refreshSizes(); renderSettingsWhenFree(); scheduleLayerPlan(); };
   // the patches and their sizes come from the server: asked for once when they are missing, then drawn
   if (!S.sizes && S.case && !setupSection.asking) {
     setupSection.asking = true;
@@ -1492,23 +2647,36 @@ function setupSection() {
   };
   const head = (n, title, text) => { const h = document.createElement('div'); h.className = 'shead'; h.innerHTML = `<span class="num">${n}</span><b>${esc(title)}</b>${text ? `<div class="muted small">${text}</div>` : ''}`; return h; };
 
+  // First choose how the wall is made, then the compatible layer method.
+  if (selectedMesher() === 'cartesianMesh') {
+    const info = document.createElement('div'); info.className = 'pathNote small';
+    const offset = layerMethodNow() === 'offsetLayers';
+    info.innerHTML = usesCutCells()
+      ? '<b>Cut cell</b> · Clip cells at ' + (offset ? 'the outer edge of the layers, and at walls without layers.' : 'the wall.')
+      : '<b>Snapped</b> · Move boundary points onto the wall.' + (offset ? ' The cell there is stretched to the thickness of the layers and split.' : '');
+    if (pathChanged()) info.insertAdjacentHTML('beforeend', ' <span class="warnc">Unsaved</span>');
+    wrap.appendChild(info);
+  }
+  const mslot = document.createElement('div'); mslot.className = 'smethod'; wrap.appendChild(mslot);
+
   // 1 cell sizes
   wrap.appendChild(head(1, 'Cell sizes', 'In metres. Cells are halved from the largest size down to what each patch or region asks for.'));
   // what the largest size alone asks for: the domain's box filled with cells of that size
   let far = 'Far from everything.';
   const mc = Number(currentValue(['maxCellSize']));
-  if (S.bounds && mc > 0) {
-    const ext = [0, 1, 2].map((i) => S.bounds[1][i] - S.bounds[0][i]);
+  // the domain: the extent of all the case's patches (an outer box with an inner body: the outer box)
+  const dom = caseExtent().domain;
+  if (dom && mc > 0) {
+    const ext = [0, 1, 2].map((i) => dom[1][i] - dom[0][i]);
     const n = ext.reduce((a, x) => a * Math.max(1, x / mc), 1);
     const big = (v) => (v >= 1e6 ? fmt(v / 1e6, 3) + ' million' : Math.round(v).toLocaleString());
     far = 'Far from everything. The domain is ' + ext.map((x) => fmt(x, 3)).join(' × ') + ' m: about ' + big(n) + ' cells of this size before any refinement.'
       + (n > 2e7 ? ' <span class="bad">That is more than this machine is likely to hold: use a larger size here and refine near the body.</span>'
         : n > 4e6 ? ' <span class="warnc">A large mesh already: a larger size here, with refinement near the body, is usually better.</span>' : '');
   }
-  if (S.bounds && mc > 0) {
-    const thin = Math.min(...[0, 1, 2].map((i) => S.bounds[1][i] - S.bounds[0][i]));
-    const cut = layerMethodNow() === 'offsetLayers' || switchOn(currentValue(['cutCell', 'enabled']));
-    if (thin > 0 && mc > thin && !cut) far += ' <span class="bad">The domain is only ' + fmt(thin, 3) + ' m thick, thinner than these cells: the snapped mesher cannot keep its flat sides (the mesh check fails on them). Use cut cells (Other settings, Cut cells) or Offset layers, or cells no larger than the thickness.</span>';
+  if (dom && mc > 0) {
+    const thin = Math.min(...[0, 1, 2].map((i) => dom[1][i] - dom[0][i]));
+    if (thin > 0 && mc > thin && selectedMesher() === 'cartesianMesh' && !usesCutCells()) far += ' <span class="bad">The domain is only ' + fmt(thin, 3) + ' m thick, thinner than these cells: the snapped mesher cannot keep its flat sides (the mesh check fails on them, or part of the domain is left out). Choose Cut cell at the top or use cells no larger than the thickness.</span>';
   }
   wrap.appendChild(row('Largest cell', numInput(['maxCellSize']), far));
   wrap.appendChild(row('On every boundary', numInput(['boundaryCellSize'], { placeholder: 'not set' }), 'Optional. It applies to all boundaries, a far field included: to refine the body only, leave it empty and give the body\'s patches a size below.'));
@@ -1521,10 +2689,9 @@ function setupSection() {
   wrap.appendChild(patchSizeSection());
   more('patches');
 
-  // 3 boundary layers: the method first, then the numbers
+  // 3 boundary layers: patch selection and numbers
   const num = setupLayerNumbers();
   wrap.appendChild(head(3, 'Boundary layers', 'The method, the patches the layers grow on, and their numbers.'));
-  const mslot = document.createElement('div'); mslot.className = 'smethod'; wrap.appendChild(mslot);
   {
     // which patches the layers grow on: walls, as a rule
     const pick = document.createElement('div'); pick.className = 'laypick';
@@ -1594,7 +2761,7 @@ function setupSection() {
     if (counts.size > 1) {
       const others = [...counts].filter(([v]) => v !== +num.nLayers).map(([v, names]) => names.join(', ') + ': ' + v).join('; ');
       const note = document.createElement('div'); note.className = 'snote'; note.id = 'layerCountsDiffer';
-      note.innerHTML = `<span class="${layerMethodNow() === 'offsetLayers' ? 'warnc' : 'muted'} small">Other numbers of layers: ${esc(others)}.</span> <button class="btn small">${esc(num.nLayers)} on all</button>`;
+      note.innerHTML = `<span class="${layerMethodNow() === 'offsetLayers' && usesCutCells() ? 'warnc' : 'muted'} small">Other numbers of layers: ${esc(others)}.</span> <button class="btn small">${esc(num.nLayers)} on all</button>`;
       note.lastElementChild.onclick = () => {
         for (const n of setupLayerNumbers().on) { const r = layerResolved(n, 'nLayers'); setVal(LAYER_BLOCK.concat([r ? r.key : n, 'nLayers']), +num.nLayers); }
         after();
@@ -1604,18 +2771,19 @@ function setupSection() {
   }
   const usesSheet = usesSheetLayers();
   const offsetNow = selectedMesher() === 'cartesianMesh' && layerMethodNow() === 'offsetLayers';
+  const oneRatio = offsetNow && usesCutCells();
   const offsetTarget = offsetNow && num.targetLayerThickness > 0;
-  const firstHint = usesSheet
+  const firstHint = usesSheet && !offsetNow
     ? 'First-cell height limit used by the splitter, in metres. The finished height can vary near a repair. Leave empty to use the growth ratio.'
     : (layerMethodNow() === 'offsetLayers'
       ? (offsetTarget ? 'First-cell height in metres. With a total thickness it is the upper limit: the growth ratio is worked out from it. Leave empty to use the growth ratio instead.' : 'Nominal first-cell height in metres.')
       : 'Maximum first-cell height in metres. Leave empty to use the growth ratio.');
   wrap.appendChild(row('First layer thickness', layerInput('maxFirstLayerThickness', { optional: true, placeholder: offsetTarget ? 'from the total and the growth ratio' : 'from the wall cell' }), firstHint));
-  if (usesSheet) {
+  if (usesSheet && !offsetNow) {
     wrap.appendChild(row('Target total thickness', layerInput('targetLayerThickness', { optional: true, zero: true, placeholder: 'from the wall mesh' }),
       'Normal distance in metres for stacks of two or more layers. Empty or zero uses the mesh-based depth. A patch can set its own target below.'));
   } else if (offsetNow) {
-    // Offset layers builds the stack to this thickness: the same number means the same in every layer method
+    // Offset layers makes the stack this thick: the same number means the same in every layer method
     wrap.appendChild(row('Target total thickness', layerInput('targetLayerThickness', { optional: true, zero: true, placeholder: 'first layer × growth ratio' }),
       'Thickness of the whole stack in metres. With a first layer thickness the growth ratio is worked out from it; without one the growth ratio gives the first layer. Empty or zero: the stack is what the first layer, the ratio and the number of layers add up to. A patch can set its own target below.'));
   }
@@ -1624,11 +2792,11 @@ function setupSection() {
     const output = document.createElement('output');
     output.id = 'layerTargetRatio';
     output.textContent = 'No wall currently uses a derived ratio.';
-    wrap.appendChild(row(offsetNow ? 'Growth ratio used' : 'Nominal growth ratio', output, offsetNow
+    wrap.appendChild(row(offsetNow ? 'Growth ratio used' : 'Nominal growth ratio', output, oneRatio
       ? 'Calculated from the total thickness, the first layer thickness and the number of layers. Offset layers uses one ratio on all layered walls: the largest any of them needs.'
       : 'Calculated from the target depth, first-cell cap and number of layers on each wall.'));
   }
-  const growthInput = row('Growth ratio', layerInput('thicknessRatio'), usesSheet ? 'Applies on walls without a total target and on targeted walls without a first-cell cap.' : 'Nominal thickness of each layer relative to the one below.');
+  const growthInput = row('Growth ratio', layerInput('thicknessRatio'), usesSheet && !offsetNow ? 'Applies on walls without a total target and on targeted walls without a first-cell cap.' : 'Nominal thickness of each layer relative to the one below.');
   growthInput.id = 'layerGrowthRow';
   growthInput.hidden = physicalTarget && num.maxFirstLayerThickness > 0;
   wrap.appendChild(growthInput);
@@ -1640,11 +2808,38 @@ function setupSection() {
     wrap.appendChild(p);
   }
   {
-    // the two methods that split one sheet of cells: how many rows of cells the stack may take
+    // the methods that split one sheet of cells: how many rows of cells the stack may take
     if (usesSheet) {
       wrap.appendChild(row('Cell rows for the stack', numInput(['boundaryLayers', 'layerCellRows'], { integer: true, placeholder: 'auto / 1' }),
         'Leave empty to choose the backing depth locally on walls with a physical target. Other walls use one row. Enter a row count to set the backing depth explicitly.'));
     }
+  }
+  if (usesSheet) {
+    const recovery = document.createElement('select');
+    recovery.id = 'sheetRecovery';
+    recovery.setAttribute('aria-label', 'Sheet recovery');
+    recovery.innerHTML = '<option value="off">Standard</option><option value="auto">Automatic retry</option><option value="height">Height first</option>';
+    const enabled = layerFlag('preRefBLAutoRepair'), height = layerFlag('heightFirstQualityRepair');
+    recovery.value = enabled ? (height ? 'height' : 'auto') : 'off';
+    recovery.onchange = () => { setSheetRecovery(recovery.value); renderSettings(); scheduleLayerPlan(); };
+    const field = row('Sheet recovery', recovery, sheetRecoveryHint());
+    field.querySelector('.hint').id = 'sheetRecoveryHint';
+    wrap.appendChild(field);
+  }
+  if (selectedMesher() === 'cartesianMesh') {
+    const check = document.createElement('button');
+    check.id = 'checkGeometry'; check.className = 'btn ghost'; check.textContent = 'Check geometry and layer fit';
+    check.onclick = async () => {
+      const requestedCase = S.case;
+      check.disabled = true;
+      check.textContent = 'Checking geometry…';
+      try {
+        const plan = await api('layerplan', { case: S.case, pending: JSON.stringify(S.edits), mesher: selectedMesher(), preflight: 1 });
+        if (requestedCase === S.case) modal('<h3>Geometry and layer fit</h3>' + geometryHtml(plan), [['Close']]);
+      } catch (e) { toast(e.message, 7000); }
+      finally { check.disabled = false; check.textContent = 'Check geometry and layer fit'; }
+    };
+    wrap.appendChild(check);
   }
   wrap.appendChild(wallViews.setupControls());
   const warn = document.createElement('div'); warn.id = 'setupWarnings'; wrap.appendChild(warn);
@@ -1705,23 +2900,58 @@ function setShape(c, n, key, val) {
   else if (val === null && orig === undefined) delete S.edits[k];
   else S.edits[k] = val;
 }
+// The case's extent from its surface patches (each patch's box and type come with the patch sizes):
+// domain, every patch; body, the walls (with no types known, the patches that touch at most two sides of
+// the domain: not the faces of an outer box), or null when that is the whole domain (a pipe's wall).
+function caseExtent() {
+  const info = S.sizes ? Object.entries(S.sizes).filter(([, v]) => v && Array.isArray(v.bounds)) : [];
+  if (!info.length) return { domain: S.bounds || null, body: null };
+  const union = (list) => (list.length ? [[0, 1, 2].map((i) => Math.min(...list.map((b) => b[0][i]))),
+    [0, 1, 2].map((i) => Math.max(...list.map((b) => b[1][i])))] : null);
+  const domain = union(info.map(([, v]) => v.bounds));
+  const L = Math.max(...[0, 1, 2].map((i) => domain[1][i] - domain[0][i])) || 1; const tol = 1e-6 * L;
+  const touches = (b) => [0, 1, 2].reduce((k, i) => k + (Math.abs(b[0][i] - domain[0][i]) <= tol ? 1 : 0) + (Math.abs(b[1][i] - domain[1][i]) <= tol ? 1 : 0), 0);
+  const typeOf = (n, v) => v.type || (S.patches.get(n) || {}).type;
+  let body = union(info.filter(([n, v]) => typeOf(n, v) === 'wall').map(([, v]) => v.bounds));
+  if (!body) body = union(info.filter(([, v]) => touches(v.bounds) <= 2).map(([, v]) => v.bounds));
+  if (body && touches(body) === 6) body = null;
+  return { domain, body };
+}
+// a step to round shown numbers to: four significant figures of the size L
+function roundStep(L) { return Math.pow(10, Math.floor(Math.log10(L > 0 ? L : 1)) - 3); }
+function roundTo(x, step, how = Math.round) { return Number((how(Number(x) / step) * step).toPrecision(12)); }
+// a refinement box round the body: the body with a tenth of its largest size of room on every side
+function refinementBoxAround(body) {
+  if (!body) return null;
+  const ext = [0, 1, 2].map((i) => body[1][i] - body[0][i]); const L = Math.max(...ext);
+  if (!(L > 0)) return null;
+  const step = roundStep(L); const margin = 0.1 * L;
+  return { step, centre: [0, 1, 2].map((i) => roundTo((body[0][i] + body[1][i]) / 2, step)),
+    lengths: ext.map((e) => roundTo(e + 2 * margin, step, (x) => Math.ceil(x - 1e-6))) };
+}
 function sceneScale() {
-  const b = S.bounds || [[-1, -1, -1], [1, 1, 1]];
+  const b = caseExtent().domain || [[-1, -1, -1], [1, 1, 1]];
   const c = [0, 1, 2].map((i) => (b[0][i] + b[1][i]) / 2); const ext = [0, 1, 2].map((i) => b[1][i] - b[0][i]);
   return { c, ext, D: Math.hypot(...ext) || 1, axis: ext.indexOf(Math.max(...ext)) };
 }
 // fill the fields a kind needs (keeping what is set), drop the ones it does not use
 function applyKind(c, n, kind) {
   const { c: ctr, ext, D, axis } = sceneScale();
+  // round the body (the walls): a box encloses it with room on every side, a thin slab included
+  const around = refinementBoxAround(caseExtent().body);
+  const step = around ? around.step : roundStep(D);
+  const r = (v) => roundTo(v, step);       // no float noise such as 1.0431e-7 in a centre on the axis
   const get = (k) => sv(c, n, k);
-  const vecOr = (k, d) => (Array.isArray(get(k)) ? get(k) : d.map(rnd));
+  const vecOr = (k, d) => (Array.isArray(get(k)) ? get(k) : d.map(r));
   const mid = Array.isArray(get('centre')) ? get('centre') : Array.isArray(get('origin')) ? get('origin')
-    : (Array.isArray(get('p0')) && Array.isArray(get('p1'))) ? get('p0').map((x, i) => (Number(x) + Number(get('p1')[i])) / 2) : ctr;
+    : (Array.isArray(get('p0')) && Array.isArray(get('p1'))) ? get('p0').map((x, i) => (Number(x) + Number(get('p1')[i])) / 2)
+      : around ? around.centre : ctr;
   const half = 0.2 * D; const a = [0, 0, 0]; a[axis] = 1;
   const ends = [mid.map((x, i) => x - a[i] * half), mid.map((x, i) => x + a[i] * half)];
+  const len = (i) => (around ? around.lengths[i] : rnd(0.25 * (ext[i] || D)));
   const defaults = {
-    centre: mid.map(rnd), origin: mid.map(rnd), p0: ends[0].map(rnd), p1: ends[1].map(rnd),
-    lengthX: rnd(0.25 * (ext[0] || D)), lengthY: rnd(0.25 * (ext[1] || D)), lengthZ: rnd(0.25 * (ext[2] || D)),
+    centre: mid.map(r), origin: mid.map(r), p0: ends[0].map(r), p1: ends[1].map(r),
+    lengthX: len(0), lengthY: len(1), lengthZ: len(2),
     radius: rnd(0.15 * D), radius0: rnd(0.08 * D), radius1: rnd(kind === 'cone' ? 0.04 * D : 0.08 * D),
     radius0_Outer: rnd(0.1 * D), radius1_Outer: rnd(0.1 * D), radius0_Inner: rnd(0.05 * D), radius1_Inner: rnd(0.05 * D),
     scaleX: 1, scaleY: 1, scaleZ: 0.5, normal: [0, 0, 1], scalingDistance: rnd(0.1 * D), scalingFactor: 0.5,
@@ -1979,15 +3209,46 @@ function methodCards() {
   const e = S.schemaIndex.get('/boundaryLayers boundaryLayerArchitecture');
   const wrap = document.createElement('div');
   if (!e) return wrap;
-  const parts = ['boundaryLayers', 'boundaryLayerArchitecture'];
   const cur = layerMethodNow();
-  wrap.innerHTML = `<div class="cards">${Object.entries(e.values).map(([k, x]) => `<div class="card ${k === cur ? 'active' : ''}" data-k="${esc(k)}"><b>${esc(x.label)}</b><span>${esc(x.help || '')}</span></div>`).join('')}</div>`;
-  $$('.card', wrap).forEach((c) => c.onclick = () => {
-    // the method chosen is always written into the case (a case that names none would get the mesher's own default)
-    const k = c.dataset.k; const orig = getAt(S.meshDict, parts);
-    if (k === orig) delete S.edits[editKey(parts)]; else S.edits[editKey(parts)] = k;
-    renderSettings();
-  });
+  const is3D = selectedMesher() === 'cartesianMesh', cut = usesCutCells();
+  const methods = Object.entries(e.values).filter(([k]) => !is3D || availableMethod(k, cut));
+  const brief = {
+    legacy: 'Original cfMesh layers on snapped cells.',
+    legacyEnhanced: 'Smooth a sheet at the wall and split it into layers.',
+    constraintPlanner: 'Plan the sheet using wall, gap and junction constraints.',
+    offsetLayers: 'Cut at the outer layer and build columns back to the wall.',
+  };
+  const cards = document.createElement('div'); cards.className = 'cards'; wrap.appendChild(cards);
+  if (is3D && !availableMethod(cur, cut))
+    cards.innerHTML = cur === 'offsetLayers'
+      ? '<span class="warnc">This case is saved with Offset layers on a snapped mesh. The mesher makes them with the Constraint planner. Choose a method below or switch to Cut cell.</span>'
+      : '<span class="bad">The saved layer method is incompatible. Choose a method below or switch the mesh path.</span>';
+  for (const [k, x] of methods) {
+    const card = document.createElement('button'); card.type = 'button'; card.dataset.k = k;
+    card.className = 'card' + (k === cur ? ' active' : '');
+    card.setAttribute('aria-pressed', String(k === cur));
+    card.innerHTML = `<b>${esc(x.label)}</b><span>${esc(brief[k] || x.help || '')}</span>`;
+    card.onclick = () => {
+      displacedMethod.delete(S.edits);
+      setVal(LAYER_METHOD, k);
+      if (is3D) setPathSwitch(cut);
+      renderSettings(); scheduleLayerPlan(0);
+      $(`.smethod [data-k="${k}"]`)?.focus({ preventScroll: true });
+    };
+    cards.appendChild(card);
+  }
+  if (is3D) {
+    const why = document.createElement('p');
+    why.className = 'small muted layerCompatibility';
+    why.textContent = cut
+      ? 'Original Legacy requires a snapped surface. Offset layers are available with Cut cell only.'
+      : 'Offset layers require Cut cell. For layers of a set thickness here, give the Constraint planner or Legacy enhanced a target total thickness.';
+    wrap.appendChild(why);
+  }
+  const help = document.createElement('details'); help.className = 'methodHelp';
+  help.innerHTML = '<summary>Compare layer methods</summary>' + methods.map(([,x]) =>
+    `<p><b>${esc(x.label)}</b> · ${esc(x.help || '')}</p>`).join('');
+  wrap.appendChild(help);
   return wrap;
 }
 // What the layer settings will give, per patch, before the mesher runs (server:
@@ -2003,12 +3264,25 @@ function scheduleLayerPlan(ms = 500) {
   clearTimeout(scheduleLayerPlan.timer);
   scheduleLayerPlan.timer = setTimeout(refreshLayerPlan, ms);
 }
+function geometryHtml(plan) {
+  const scan = plan.preflight;
+  if (!scan) return '<p class="warnc">' + esc(plan.error_text || 'Source scan unavailable.') + '</p>';
+  const title = { clear: 'No warnings in the sample', review: 'Review the geometry', unknown: 'Incomplete source scan' };
+  const lines = scan.findings.map((f) => {
+    const patches = f.patches?.length ? [...new Set(f.patches)].join(' / ') + ' · ' : '';
+    const where = f.location ? ' at (' + f.location.map((x) => x.toPrecision(4)).join(', ') + ') m' : '';
+    return '<li class="' + (f.severity === 'info' ? 'muted' : 'warnc') + '">' + esc(patches + f.message.replace(/\.$/, '') + where + '.') + '</li>';
+  });
+  return '<div id="geometryFindings"><p><b>' + title[scan.status] + '</b> · ' + scan.summary.sampledTriangles.toLocaleString()
+    + ' of ' + scan.summary.triangles.toLocaleString() + ' triangles sampled</p><ul>' + lines.join('') + '</ul>'
+    + '<p class="small muted">Sampling can miss local features. ' + esc(scan.caveats.join(' ')) + '</p></div>';
+}
 function planWarnings(plan) {
   return (plan.warnings || []).map((w) => (w.patch ? w.patch + ': ' : '') + w.message);
 }
-// the two methods that split one sheet of cells (cell rows, a normal target the sheet is moved to)
+// the methods that split one sheet of cells (cell rows, a normal target the sheet is moved to)
 function usesSheetLayers() {
-  return selectedMesher() === 'cartesianMesh' && ['legacyEnhanced', 'constraintPlanner'].includes(layerMethodNow());
+  return selectedMesher() === 'cartesianMesh' && (['legacyEnhanced', 'constraintPlanner'].includes(layerMethodNow()) || snappedOffsetLayers());
 }
 // a total thickness can be asked for: the sheet methods, and Offset layers (which builds the stack to it)
 function supportsLayerTarget() {
@@ -2060,7 +3334,7 @@ async function refreshLayerPlan() {
       h += `<div class="planrow" data-patch="${esc(n)}">${head}
         <div>first layer <b class="p-first">${ap}${fmt(q.first, 3)}</b> · ratio <b class="p-ratio ${q.capped ? 'warnc' : ''}">${fmt(q.ratio, 3)}</b> · stack <b class="p-stack">${ap}${fmt(q.stack, 3)}</b></div>
         <div class="muted">wall cell ${fmt(q.wallCell, 3)} · ${above}</div>
-        ${m ? `<div class="p-meas">last run (sampled): ${m.layersMedian} layers on ${fmt(m.areaWithLayersPct, 3)} % of the wall, median first ${fmt(m.firstLayer, 3)}, ratio ${m.ratio ? fmt(m.ratio, 3) : '–'}, stack ${fmt(m.stack, 3)}</div>` : ''}</div>`;
+        ${m ? `<div class="p-meas">Last run · ${fmt(m.areaWithLayersPct, 3)} % with layers${m.areaWithAllLayersPct == null ? '' : ', ' + fmt(m.areaWithAllLayersPct, 3) + ' % with the full count'}. Median ${esc(m.layersMedian)} layers, first ${fmt(m.firstLayer, 3)}, ratio ${m.ratio ? fmt(m.ratio, 3) : '–'}, stack ${fmt(m.stack, 3)}</div>` : ''}</div>`;
     }
     h += '</div>';
   }
@@ -2104,6 +3378,19 @@ async function saveProposal(proposal) {
   S.edits = {}; toast(`Saved ${r.saved} change${r.saved > 1 ? 's' : ''} to this case (backup: ${r.backup})`, 5000);
   await openCase(S.case);
 }
+// The mouse wheel over a focused number field scrolls the page instead of changing the value (G29: a far-field radius
+// of 500 became 499 while the panel was scrolled): the field is left first.
+document.addEventListener('wheel', (ev) => {
+  const t = ev.target;
+  if (t && t.tagName === 'INPUT' && t.type === 'number' && document.activeElement === t) t.blur();
+}, { passive: true, capture: true });
+// A yes/no question in the page's own dialog instead of the browser's confirm(), which an embedded browser (and an
+// assistant driving it) cannot answer: it cancelled every Abort and Delete. -> Promise of true (yes) or false.
+function ask(text, yes = 'Continue') {
+  // (shown after the dialog whose button led here has closed: two questions in a row)
+  return new Promise((resolve) => setTimeout(() => modal('<p>' + esc(text).replace(/\n/g, '<br>') + '</p>',
+    [[yes, () => resolve(true)], ['Cancel', () => resolve(false)]]), 0));
+}
 function modal(html, buttons) {
   $('#modalBody').innerHTML = html; const bb = $('#modalButtons'); bb.innerHTML = '';
   buttons.forEach(([label, fn], i) => { const b = document.createElement('button'); b.className = 'btn' + (i === 0 && fn ? ' primary' : ''); b.textContent = label;
@@ -2114,15 +3401,20 @@ function modal(html, buttons) {
         try { await fn(); } catch (e) { b.disabled = false; toast('Error: ' + e.message, 6000); return; }
       }
       $('#modal').hidden = true;
-    }; bb.appendChild(b); });
+    }; if (!fn) b.dataset.plain = '1'; bb.appendChild(b); });
   $('#modal').hidden = false;
 }
+// Escape leaves a dialog the way its Cancel or Close button does (a dialog without such a button stays)
+window.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape' || ev.defaultPrevented || $('#modal').hidden) return;
+  const b = $('#modalButtons [data-plain]'); if (b && !b.disabled) b.click();
+});
 
 // ------------------------------------------------------------------ runs --
 function renderRunList() {
   const f = ($('#runFilter').value || '').toLowerCase();
   $('#runList').innerHTML = S.cases.filter((c) => rel(c.case).toLowerCase().includes(f)).slice(0, 300).map((c) =>
-    `<div class="item clickable" data-open="${esc(c.case)}"><span class="chip ${statusClass(c.status)}">${esc((c.status || '').split(' ')[0])}</span><span class="name">${esc(rel(c.case))}</span><span class="meta">${c.cells ? (c.cells / 1e6).toFixed(2) + 'M' : ''}${c.maxSkew ? ' · ' + (+c.maxSkew).toFixed(2) : ''}</span></div>`).join('');
+    `<div class="item clickable" data-open="${esc(c.case)}">${statusChip(c.status)}<span class="name">${esc(rel(c.case))}</span><span class="meta">${c.cells ? (c.cells / 1e6).toFixed(2) + 'M' : ''}${c.maxSkew ? ' · ' + (+c.maxSkew).toFixed(2) : ''}</span></div>`).join('');
   $$('#runList [data-open]').forEach((el) => el.onclick = () => openCase(el.dataset.open));
 }
 async function compareRuns() {
@@ -2154,8 +3446,8 @@ function renderCatalog() {
   const c = S.debug.catalog; const el = $('#catalog');
   if (!c) { el.innerHTML = ''; return; }
   if (!c.entries.some((e) => e.count)) { el.innerHTML = '<p class="good">No failed checks recorded.</p>'; return; }
-  const hasSets = c.entries.some((e) => !['faceTetFailures'].includes(e.name) && !e.name.startsWith('skewness'));
-  el.innerHTML = (hasSets ? '' : '<p class="muted small">No checkMesh sets for this case (run with the extended check to get them); showing face tets and skewness only.</p>') +
+  const hasSets = c.entries.some((e) => !['faceTetFailures', 'squashedFaces'].includes(e.name) && !e.name.startsWith('skewness'));
+  el.innerHTML = (hasSets ? '' : '<p class="muted small">No checkMesh sets for this case (run with the extended check to get them); showing face tets, faces squashed to a line and skewness only.</p>') +
     c.entries.filter((e) => e.count).map((e, i) => `<details class="group" data-e="${i}"><summary>${esc(e.name)} <span class="chip ${e.count ? 'fail' : 'ok'}">${e.count.toLocaleString()}</span> <span class="muted small">${e.kind}s</span></summary>
       <div class="body list">${e.items.slice(0, 150).map((it) => `<div class="item clickable" data-kind="${e.kind}" data-id="${it.id}" data-check="${esc(e.name)}" data-at="${it.at.join(',')}">
         <span class="name">#${it.id}${it.patch && it.patch !== 'internal' ? ' · ' + esc(it.patch) : ''}</span><span class="meta">${e.measure} ${fmt(it.value, 4)}</span></div>`).join('')}
@@ -2289,35 +3581,136 @@ $('#exitIsolate').onclick = exitIsolate;
 
 // ------------------------------------------------------------- assistant --
 function addChat(kind, text) { const d = document.createElement('div'); d.className = 'msg ' + kind; d.textContent = text; $('#chat').appendChild(d); $('#chat').scrollTop = 1e9; }
+// The conversation is kept by the server (gui/conversation.py), which works on a question on its own, for hours if it must.
+// The page sends the question, then asks for the news every second and shows each step; after a reload it finds the rest.
 async function sendChat(text) {
   if (!text.trim()) return;
-  addChat('user', text); S.chat.push({ role: 'user', content: text });
-  $('#chatActions').textContent = 'thinking…';
+  try { await post('chat', { text, case: S.case, camera: PICTURE ? PICTURE.cameraNow() : null }); await pollChat(); }
+  catch (e) { addChat('sys', 'Error: ' + e.message); }
+}
+let chatBusy = false;
+async function pollChat(first) {
+  clearTimeout(S.chatTimer);
+  if (chatBusy) { S.chatTimer = setTimeout(pollChat, 300); return; }
+  chatBusy = true;
+  let again = 0;
   try {
-    const r = await post('chat', { messages: S.chat, case: S.case, session: S.chatSession || null });
-    S.chat = r.messages; S.chatSession = r.session || S.chatSession; addChat('ai', r.reply || '(no reply)');
-    const acts = r.actions || []; $('#chatActions').textContent = acts.length ? 'used: ' + acts.map((a) => a.tool + (a.error ? ' (error)' : '')).join(', ') : '';
-    // the tools say what they changed (action "refresh"): new cases, a case's solver setup or run
-    const changed = (r.viewer || []).filter((v) => v.action === 'refresh');
-    const newCases = [...new Set(changed.filter((v) => v.what === 'cases').map((v) => v.case))];
-    const solveCases = [...new Set(changed.filter((v) => v.what === 'solve').map((v) => v.case))];
-    if (acts.some((a) => ['apply_change', 'run_mesh'].includes(a.tool)) || newCases.length) await refreshCases();
-    for (const c of newCases) addChat('sys', 'New case: ' + rel(c));
-    for (const c of solveCases) {
-      const here = c === S.case;
-      addChat('sys', 'Solver setup of ' + rel(c) + ' changed by the assistant' + (here && S.mode === 'solve' ? ': the Solve tab shows it now' : ''));
+    let r = await api('chat/news', { since: S.chatN });
+    if (r.id !== S.chatId) {                         // a new conversation (or the GUI was started again): from its beginning
+      if (S.chatId !== null) $('#chat').innerHTML = '';
+      if (S.chatN) { S.chatN = 0; r = await api('chat/news', { since: 0 }); }
+      S.chatId = r.id;
+    }
+    S.chatN = r.n;
+    // what the 3D view was asked to show before this page was loaded is over
+    for (const e of r.events) if (!(first && e.kind === 'viewer')) await chatEvent(e);
+    $('#chatStop').hidden = !r.running;
+    const used = r.tokens.read || r.tokens.written ? ` · ${short(r.tokens.read)} tokens read, ${short(r.tokens.written)} written` : '';
+    const doing = (r.approvals || []).length ? 'waiting for your answer' : S.chatDoing ? 'at work: ' + S.chatDoing : 'thinking…';
+    $('#chatActions').textContent = r.running ? doing + used : used.slice(3);
+    showApprovals(r.approvals || []);
+    if (r.running || (r.approvals || []).length) again = 1000;
+  } catch (e) {
+    // the server may be busy with a large case, or was closed: keep asking, less often
+    $('#chatActions').textContent = 'no answer from the GUI…'; again = first ? 0 : 5000;
+  }
+  chatBusy = false;
+  if (again) S.chatTimer = setTimeout(pollChat, again);
+}
+const short = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + ' M' : n >= 1e4 ? Math.round(n / 1e3) + ' k' : String(n || 0));
+const lasted = (s) => (s < 1.5 ? '' : s < 90 ? ` ${Math.round(s)} s` : s < 5400 ? ` ${Math.round(s / 60)} min` : ` ${(s / 3600).toFixed(1)} h`);
+async function chatEvent(e) {
+  if (e.kind === 'user') addChat('user', e.text);
+  else if (e.kind === 'reply') { addChat('ai', e.text); S.chatDoing = null; }
+  else if (e.kind === 'note') addChat('ai note', e.text);
+  else if (e.kind === 'sys' || e.kind === 'error') { addChat('sys', e.text); if (!e.goesOn) S.chatDoing = null; }
+  else if (e.kind === 'tool') { S.chatDoing = e.done ? null : (e.tool || '').replace(/_/g, ' '); addChat('tool' + (e.done ? ' done' : ''), (e.tool || '').replace(/_/g, ' ') + (e.what ? ': ' + e.what : '')); $('#chat').lastChild.dataset.n = e.n; }
+  else if (e.kind === 'tool_end') {
+    const d = $(`#chat .msg.tool[data-n="${e.of}"]`);
+    if (d) { d.classList.add(e.error ? 'bad' : 'done'); d.textContent += lasted(e.seconds) && ' ·' + lasted(e.seconds); if (e.error) d.title = e.error; }
+    S.chatDoing = null;
+  } else if (e.kind === 'viewer') {
+    const v = e.action;
+    if (v.action !== 'refresh') { await applyViewerAction(v); return; }
+    // the tools say what they changed: new cases, a case's solver setup or run
+    if (v.what === 'cases') { await refreshCases(); addChat('sys', 'New case: ' + rel(v.case)); }
+    else if (v.what === 'solve') {
+      const here = v.case === S.case;
+      addChat('sys', 'Solver setup of ' + rel(v.case) + ' changed by the assistant' + (here && S.mode === 'solve' ? ': the Solve tab shows it now' : ''));
       if (here && MODES.solve && MODES.solve.reload) MODES.solve.reload();
     }
-    for (const v of r.viewer || []) if (v.action !== 'refresh') applyViewerAction(v);
-  } catch (e) { $('#chatActions').textContent = ''; addChat('sys', 'Error: ' + e.message); }
+  }
+}
+// what the assistant may do only with a yes of the user, each time (publishing)
+function showApprovals(list) {
+  const box = $('#chatAsk'), ids = list.map((a) => a.id).join();
+  if (box.dataset.ids === ids) return;
+  box.dataset.ids = ids; box.hidden = !list.length; box.innerHTML = '';
+  for (const a of list) {
+    const d = document.createElement('div'); d.className = 'ask';
+    d.innerHTML = `<b>${esc(a.title)}</b><pre>${esc((a.lines || []).join('\n'))}</pre><div class="row buttons"><button class="btn primary" type="button">Allow</button><button class="btn" type="button">Refuse</button></div>`;
+    const [yes, no] = d.querySelectorAll('button');
+    const send = async (v) => { yes.disabled = no.disabled = true; try { await post('chat/approve', { id: a.id, yes: v }); } catch (e) { toast('Error: ' + e.message, 6000); } box.dataset.ids = ''; pollChat(); };
+    yes.onclick = () => send(true); no.onclick = () => send(false);
+    box.appendChild(d);
+  }
+  if (list.length) { $('#layout').classList.remove('noai'); }
+}
+$('#chatStop').onclick = async () => { try { await post('chat/stop', {}); } catch (e) { toast('Error: ' + e.message, 6000); } pollChat(); };
+$('#chatNew').onclick = async () => {
+  if (!$('#chatStop').hidden && !(await ask('The assistant is still working. Stop it and start a new conversation?'))) return;
+  try { await post('chat/new', {}); $('#chat').innerHTML = ''; } catch (e) { toast('Error: ' + e.message, 6000); } pollChat();
+};
+// the viewer actions that wait: layers of the Results tab (read from the server), a picture (saved into the case)
+async function applyViewerTask(v) {
+  try {
+    if (v.action === 'layers') {
+      if (S.mode !== 'results') { setMode('results'); await new Promise((ok) => setTimeout(ok, 300)); }
+      for (let i = 0; i < 100 && !(MODES.results && MODES.results.layers && document.getElementById('resLayers')); i++) await new Promise((ok) => setTimeout(ok, 100));
+      let made = null;
+      for (let i = 0; i < 60; i++) {           // (the Results tab reads the case's results first)
+        try { made = await MODES.results.layers(v); break; } catch (e) { if (!/no saved results shown yet/.test(e.message) || i === 59) throw e; await new Promise((ok) => setTimeout(ok, 500)); }
+      }
+      addChat('sys', 'Shown: ' + made.map((L) => L.name + ' (' + L.field + ')').join(', '));
+    } else if (v.action === 'picture' && PICTURE) {
+      if (v.tab && v.tab !== S.mode) { setMode(v.tab); await new Promise((ok) => setTimeout(ok, 500)); }
+      if (Array.isArray(v.hide) && S.patches.size) {   // the mesh's patches left out of the picture (the others shown)
+        for (const p of S.patches.values()) { p.visible = !v.hide.includes(p.name); p.mesh.visible = p.visible; p.edges.visible = p.visible && S.edgesOn; }
+        renderPatchList();
+      }
+      const d = await PICTURE.action(v);
+      if (d && d.png) addChat('sys', 'Picture saved: ' + d.png + ' (' + d.width + ' x ' + d.height + ' px)');
+    } else if (v.action === 'slice') {
+      // the Mesh tab's slice, as its panel sets it: axis x|y|z or a normal, the position along it (or a point on the
+      // plane), whole cells or a section, the colour, the surfaces clipped; hide: take it away
+      if (S.mode !== 'mesher') { setMode('mesher'); await new Promise((ok) => setTimeout(ok, 500)); }
+      if (v.hide) { hideSlice(); addChat('sys', 'Mesh slice hidden'); return; }
+      S.sliceAxis = 'xyz'.includes(v.axis) && v.axis ? v.axis : (Array.isArray(v.normal) ? 'n' : S.sliceAxis);
+      if (S.sliceAxis === 'n' && Array.isArray(v.normal)) $('#sliceNormal').value = v.normal.join(', ');
+      $$('#sliceAxis button').forEach((x) => x.classList.toggle('active', x.dataset.axis === S.sliceAxis));
+      updateSliceRange();
+      const n = sliceNormal();
+      if (Array.isArray(v.at) && v.at.length === 3) $('#slicePosNum').value = n[0] * v.at[0] + n[1] * v.at[1] + n[2] * v.at[2];
+      else if (v.position !== undefined) $('#slicePosNum').value = +v.position;
+      if (v.mode) {
+        S.sliceMode = v.mode === 'section' || v.mode === 'cut' ? 'cut' : 'crinkle';
+        $$('#sliceMode button').forEach((x) => x.classList.toggle('active', x.dataset.mode === S.sliceMode));
+      }
+      if (v.colour) $('#sliceColour').value = v.colour;
+      if (v.clip !== undefined) $('#clipSurfaces').checked = !!v.clip;
+      await showSlice();
+      addChat('sys', 'Mesh slice shown: ' + $('#sliceInfo').textContent);
+    }
+  } catch (e) { addChat('sys', 'Could not show ' + v.action + ': ' + e.message); }
 }
 
 // the assistant shows things in the 3D view (tool "viewer"): highlight
 // patches, markers, camera, or a proposed refinement shape as a pending edit
 function applyViewerAction(v) {
+  if (v.action === 'layers' || v.action === 'picture' || v.action === 'slice') return applyViewerTask(v);
   try {
     if (v.action === 'clear') {
-      groups.markers.clear(); S.markers = [];
+      setMarker([]);
       for (const p of [...S.geom.values(), ...S.patches.values()]) setOpacity(p, 1);
     } else if (v.action === 'highlight') {
       const want = new Set(v.patches || []);
@@ -2329,6 +3722,8 @@ function applyViewerAction(v) {
       setMarker(pts);
       if (pts.length) flyTo(pts[0].at);
       addChat('sys', 'Marked ' + pts.length + ' point(s)' + (v.labels && v.labels.length ? ': ' + v.labels.join(', ') : ''));
+    } else if (v.action === 'camera' && PICTURE && (v.position || v.look || v.view)) {
+      PICTURE.cameraAction(v);                       // exactly: position/target/up, a direction, or a saved view
     } else if (v.action === 'camera' && Array.isArray(v.at)) {
       flyTo(v.at);
     } else if (v.action === 'proposeShape' && v.shape) {
@@ -2382,20 +3777,26 @@ $('#exportMesh').onclick = openExport;
 // Meshing part by part (tools/parts/parts.py). The open case is the project: its surface holds all patches.
 // A part is a set of patches that closes a volume; a patch named by two parts is the interface between them.
 // Each part is a case of its own (<case>/parts/<name>): "Open" shows it here, where it is set up and meshed like
-// any case; "Join the parts" makes <case>/assembled.
+// any case; "Mesh all parts" does that for every part that is not up to date; "Join the parts" makes <case>/assembled.
+const partsText = (parts) => Object.entries(parts).map(([name, q]) => name + ' ' + q.kind + ' ' + q.patches.join(',')).join('\n');
 function partsDefineHtml(st) {
-  const lines = (st.parts || []).map((q) => q.part + ' ' + q.kind + ' ' + q.patches.join(',')).join('\n')
+  const lines = (st.parts || []).map((q) => q.part + ' ' + q.kind + ' ' + q.patches.join(',')).join('\n') || (st.found && partsText(st.found.parts))
     || 'fluid fluid ' + (st.patches || []).join(',');
   return '<h3>Parts of this geometry</h3>'
     + '<p class="small muted">One line per part: its name, <b>fluid</b> or <b>solid</b>, and the patches that close its volume, separated by commas. '
     + 'A patch that two parts name is the interface between them: between two fluid parts a couple across which the meshes need not match (one of them may turn), '
-    + 'between a fluid and a solid part a wall that conducts heat.</p>'
+    + 'between a fluid and a solid part a wall that conducts heat, between two solids a joint that conducts heat (its contact resistance is set in the Simulation tab).</p>'
+    + '<p class="small"><button class="btn ghost" id="partsFind" title="One part for every closed volume of the surface. A CAD file with several bodies comes in with the faces they share as patches of their own, so its bodies are found.">Find the parts</button> <span class="muted" id="partsNotes">' + (st.found ? esc(partsFound(st.found)) : 'one for every closed volume of the surface') + '</span></p>'
     + '<p class="small">Patches of the surface: <span id="partsPatches">' + (st.patches || []).map(esc).join(', ') + '</span></p>'
     + '<div id="partsPick" style="max-height:260px;overflow:auto;margin-bottom:6px"></div>'
     + '<p class="small"><input id="partsNewName" placeholder="name of a new part" style="width:160px"> '
     + '<select id="partsNewKind"><option>fluid</option><option>solid</option></select> '
     + '<button class="btn ghost" id="partsAdd">Add a part</button> <span class="muted">Tick the patches of each part above; the lines below follow, and can be edited as text.</span></p>'
     + '<textarea id="partsText" spellcheck="false" style="width:100%;height:110px;font-family:monospace">' + esc(lines) + '</textarea>';
+}
+function partsFound(r) {
+  const names = Object.keys(r.parts);
+  return (names.length ? 'Found ' + names.length + ': ' + names.map((n) => n + ' (' + r.parts[n].kind + ')').join(', ') + '. Check which are fluid and which solid, in the lines below. ' : '') + (r.notes || []).join('; ');
 }
 // the lines as they stand, also while a part has no patches yet
 function partsLines(text) {
@@ -2425,11 +3826,24 @@ function partsGrid(patches) {
     partsGrid(patches);
   }; });
 }
-function partsPicker(patches) {
+function partsPicker(patches, project) {
   const ta = $('#partsText');
   if (!ta) return;
   partsGrid(patches);
   ta.oninput = () => partsGrid(patches);
+  $('#partsFind').onclick = async () => {
+    $('#partsNotes').textContent = 'looking…';
+    try {
+      const r = await post('solve/parts', { case: project, action: 'find' });
+      if (!$('#partsNotes')) return;
+      $('#partsNotes').textContent = partsFound(r);
+      if (!Object.keys(r.parts).length) return;
+      patches = r.patches;
+      $('#partsPatches').textContent = patches.join(', ');
+      ta.value = partsText(r.parts);
+      partsGrid(patches);
+    } catch (e) { if ($('#partsNotes')) $('#partsNotes').textContent = 'Error: ' + e.message; }
+  };
   $('#partsAdd').onclick = () => {
     const name = $('#partsNewName').value.trim().replace(/\s+/g, '_');
     if (!name) { toast('Give the new part a name.', 4000); return; }
@@ -2456,7 +3870,13 @@ async function openParts(edit) {
   const project = (S.partsProject && S.case.indexOf(S.partsProject + '/') === 0) ? S.partsProject : S.case;
   const st = await post('solve/parts', { case: project, action: 'status' });
   const define = async () => { await post('solve/parts', { case: project, action: 'define', parts: partsFromText($('#partsText').value) }); setTimeout(() => openParts(false), 50); };
-  if (!st.defined || edit) { modal(partsDefineHtml(st), [['Save the parts', define], ['Cancel']]); partsPicker(st.patches || []); return; }
+  if (!st.defined && !edit) {                    // a first look: a surface that closes several volumes says itself what the parts are
+    try {
+      const r = await post('solve/parts', { case: project, action: 'find' });
+      if (Object.keys(r.parts).length > 1) { st.found = r; st.patches = r.patches; }
+    } catch { /* the lines are written by hand */ }
+  }
+  if (!st.defined || edit) { modal(partsDefineHtml(st), [['Save the parts', define], ['Cancel']]); partsPicker(st.patches || [], project); return; }
   const word = { 'not prepared': 'not meshed', 'not meshed': 'not meshed', meshed: 'meshed', stale: 'out of date' };
   const h = '<h3>Parts</h3><p class="small muted">Each part is meshed by itself: <b>Open</b> shows it as a case of its own, with its own settings and Run mesher. '
     + 'When all are meshed, join them.</p><table id="partsTable"><tr><th>Part</th><th></th><th>Patches</th><th>Mesh</th><th>Cells</th><th></th></tr>'
@@ -2464,14 +3884,30 @@ async function openParts(edit) {
       + (q.state === 'meshed' ? (q.ok ? 'good' : 'bad') : 'warnc') + '">' + (q.state === 'meshed' && !q.ok ? 'fails its check' : word[q.state]) + '</td><td>' + (q.cells ? Number(q.cells).toLocaleString() : '') + '</td>'
       + '<td><button class="btn ghost" data-part="' + esc(q.part) + '">Open</button></td></tr>').join('') + '</table>'
     + '<p class="small" id="partsInterfaces">Interfaces: ' + (st.interfaces.map((i) => esc(i.patch) + ' (' + i.parts.map(esc).join(' / ') + ': '
-      + ({ couple: 'couple between fluid parts', heat: 'wall that conducts heat', solids: 'two solids: not supported' })[i.type] + ')').join('; ') || 'none') + '</p>';
+      + ({ couple: 'couple between fluid parts', heat: 'wall that conducts heat', solids: 'two solids that touch, heat passes' })[i.type] + ')').join('; ') || 'none') + '</p>'
+    + '<p class="small" id="partsMeshing">' + (st.meshing ? 'Meshing <b>' + esc(st.meshing.part) + '</b>' + (st.meshing.todo.length ? ', then ' + st.meshing.todo.map(esc).join(', ') : '') + '… <button class="btn ghost" id="partsStop">Stop</button>'
+      : '<button class="btn ghost" id="partsMeshAll" title="With the settings each part has now: open a part to look at them or change them.">' + (st.parts.every((q) => q.state === 'meshed') ? 'Mesh all parts again' : 'Mesh all parts') + '</button> <span class="muted">each with its own settings, one after the other</span>') + '</p>';
   modal(h, [['Join the parts', async () => {
     const r = await post('solve/parts', { case: project, action: 'assemble' });
     S.lastParts = r;
-    toast('Joined: ' + Number(r.regions.fluid.cells).toLocaleString() + ' fluid cells' + (r.solids.length ? ', solid regions ' + r.solids.join(', ') : '') + (r.meshOK ? '' : ' (the mesh check fails)'), 7000);
+    toast('Joined: ' + Number(r.regions.fluid.cells).toLocaleString() + ' fluid cells' + (r.solids.length ? ', solid regions ' + r.solids.join(', ') : '') + (r.meshOK ? '' : ' (the mesh check fails)') + (r.warnings ? '. Note: ' + r.warnings.join('; ') : ''), 7000);
     S.partsProject = project;
     await openCase(r.case);
   }], ['Change the parts', async () => { setTimeout(() => openParts(true), 50); }], ['Close']]);
+  const table = $('#partsTable');
+  const again = () => { if ($('#partsTable') === table && !$('#modal').hidden) openParts(false).catch(() => {}); };      // (only while this list is the one on screen)
+  if (st.meshing) {
+    setTimeout(again, 2000);
+    $('#partsStop').onclick = async () => { $('#partsStop').disabled = true; await post('solve/parts', { case: project, action: 'stopMeshing' }); };
+  } else {
+    $('#partsMeshAll').onclick = async () => {
+      $('#partsMeshAll').disabled = true;
+      try {
+        await post('solve/parts', { case: project, action: 'meshAll', threads: Number($('#runThreads')?.value) || undefined, build: ($('#runBuild') && !$('#runBuild').hidden && $('#runBuild').value) || undefined, again: st.parts.every((q) => q.state === 'meshed') });
+        openParts(false);
+      } catch (e) { toast('Error: ' + e.message, 6000); again(); }
+    };
+  }
   $$('#partsTable button[data-part]').forEach((b) => { b.onclick = async () => {
     try {
       const r = await post('solve/parts', { case: project, action: 'prepare', part: b.dataset.part });
@@ -2538,10 +3974,18 @@ $('#caseInput').addEventListener('keydown', (e) => {
 $('#loadGeometry').onclick = () => S.case ? loadGeometry() : toast('Open a case first');
 $$('#sliceAxis button').forEach((b) => b.onclick = () => { $$('#sliceAxis button').forEach((x) => x.classList.toggle('active', x === b)); S.sliceAxis = b.dataset.axis; updateSliceRange(); if (S.slice) showSlice(); });
 $$('#sliceMode button').forEach((b) => b.onclick = () => { $$('#sliceMode button').forEach((x) => x.classList.toggle('active', x === b)); S.sliceMode = b.dataset.mode; if (S.slice) showSlice(); });
-$('#slicePos').oninput = () => { $('#slicePosVal').textContent = fmt(slicePosition(), 4); };
+$('#slicePos').oninput = () => { $('#slicePosNum').value = +sliderPosition().toPrecision(6); };
 $('#slicePos').onchange = () => { if (S.slice) showSlice(); };
+$('#slicePosNum').onchange = () => {
+  const s = $('#slicePos'), lo = +s.dataset.lo || 0, hi = +s.dataset.hi || 1, t = parseFloat($('#slicePosNum').value);
+  if (Number.isFinite(t) && hi > lo) s.value = Math.round(1000 * Math.min(1, Math.max(0, (t - lo) / (hi - lo))));
+  if (S.slice) showSlice();
+};
+$('#sliceNormal').onchange = () => { updateSliceRange(); if (S.slice) showSlice(); };
 $('#sliceColour').onchange = () => { if (S.slice) showSlice(); };
 $('#clipSurfaces').onchange = updateClipping;
+// the picture style turned on or off: a slice in the default cell-type colours turns grey or back
+window.addEventListener('picturestyle', () => { if (S.slice && $('#sliceColour').value === 'faces') showSlice(); });
 $('#showSlice').onclick = showSlice; $('#hideSlice').onclick = hideSlice;
 $('#runFilter').oninput = renderRunList; $('#compareRuns').onclick = compareRuns;
 $('#aiToggle').onclick = () => $('#layout').classList.toggle('noai');
@@ -2557,8 +4001,11 @@ $('#toggleEdges').onclick = () => {
   for (const p of PREP.patches.values()) p.edges.visible = S.edgesOn && p.mesh.visible;
   if (S.slice) S.slice.edges.visible = S.edgesOn;
 };
+$('#toggleOrigin').onclick = () => { originAxes.visible = !originAxes.visible; $('#toggleOrigin').classList.toggle('on', originAxes.visible); };
 $$('#viewToolbar [data-view]').forEach((b) => b.onclick = () => {
-  const v = b.dataset.view; fitView(v === 'reset' ? null : new THREE.Vector3(v === 'x' ? 1 : 0, v === 'y' ? 1 : 0, v === 'z' ? 1 : 0));
+  const v = b.dataset.view;
+  if (v === 'ticked') { if (S.mode === 'prep') prepFitTicked(); else fitPicked(); return; }
+  fitView(v === 'reset' ? null : new THREE.Vector3(v === 'x' ? 1 : 0, v === 'y' ? 1 : 0, v === 'z' ? 1 : 0));
 });
 $('#screenshot').onclick = () => {
   // (in the Results tab: with the colour scale drawn in)
@@ -2585,11 +4032,12 @@ renderer.domElement.addEventListener('contextmenu', (ev) => {
     const map = hit.object.userData.kind === 'patch' ? S.patches : S.geom; const p = map.get(hit.object.userData.name);
     const cov = map === S.patches ? coverageOf(p.name) : null;
     items.push(['title', `${p.name} · ${p.nFaces.toLocaleString()} faces${cov !== null ? ' · ' + cov.toFixed(1) + '% layers' : ''}`]);
+    items.push(['Fit this patch to the view', () => fitView(null, false, p.mesh)]);
     items.push(['Isolate', () => isolate(map, p.name)], ['Hide', () => { p.visible = false; p.mesh.visible = false; p.edges.visible = false; map === S.patches ? renderPatchList() : renderGeomList(); syncTess(); }]);
     items.push(['Show all', () => showAll(map)]);
     items.push(['Opaque', () => { setOpacity(p, 1); renderPatchList(); }], ['50% transparent', () => { setOpacity(p, 0.5); renderPatchList(); }], ['85% transparent', () => { setOpacity(p, 0.15); renderPatchList(); }]);
     items.push([p.edges.visible ? 'Hide grid lines' : 'Show grid lines', () => { p.edges.visible = !p.edges.visible; }]);
-    items.push(['Centre view here', () => flyTo(hit.point.toArray())]);
+    items.push(['Centre view here', () => flyTo(hit.point.toArray())], ...pivotItems(hit));
     if (map === S.geom) {
       const sz = S.sizes && S.sizes[p.name];
       items.push([`Target cell size…${sz ? ' (now ' + mm(sz.size) + ')' : ''}`, () => sizeDialog(p.name)]);
@@ -2600,15 +4048,101 @@ renderer.domElement.addEventListener('contextmenu', (ev) => {
     if (map === S.patches) items.push(['Layer settings for this patch…', () => { activateTab('settings'); toast('Use “per name” under Boundary layers → patchBoundaryLayers for ' + p.name); }]);
     items.push(['Ask the assistant about this patch', () => { $('#layout').classList.remove('noai'); $('#chatInput').value = `Tell me about patch ${p.name} in this case: layers, coverage and any quality problems near it.`; $('#chatInput').focus(); }]);
   } else if (hit) {
-    items.push(['title', 'slice'], ['Hide slice', hideSlice], ['Centre view here', () => flyTo(hit.point.toArray())]);
+    items.push(['title', 'slice'], ['Hide slice', hideSlice], ['Centre view here', () => flyTo(hit.point.toArray())], ...pivotItems(hit));
   } else {
-    items.push(['title', 'view'], ['Fit view', () => fitView()], ['Show all patches', () => showAll(S.patches)]);
+    items.push(['title', 'view'], ['Fit view', () => fitView()], ['Show all patches', () => showAll(S.patches)], ...pivotItems(null));
   }
   menu.innerHTML = items.map(([l], i) => l === 'title' ? `<div class="title">${esc(items[i][1])}</div>` : `<button data-i="${i}">${esc(l)}</button>`).join('');
   $$('button', menu).forEach((b) => b.onclick = () => { menu.hidden = true; items[+b.dataset.i][1](); });
   menu.style.left = Math.min(ev.clientX, window.innerWidth - 220) + 'px'; menu.style.top = Math.min(ev.clientY, window.innerHeight - 300) + 'px'; menu.hidden = false;
 });
 document.addEventListener('click', (e) => { if (!$('#ctxmenu').contains(e.target)) $('#ctxmenu').hidden = true; });
+
+// ---- selected parts and the rotation point ----
+// what a click in the view lands on, in any tab: the nearest solid surface, else a see-through one
+function viewHit(ev) {
+  if (S.mode === 'prep') return prepHit(ev);
+  const r = renderer.domElement.getBoundingClientRect();
+  mouse.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(mouse, camera);
+  const meshes = [];
+  const add = (o) => { if (!o.visible) return; if (o.isMesh) meshes.push(o); o.children.forEach(add); };
+  if (wallViews.active()) add(scene.getObjectByName('Wall inspection'));
+  else for (const [k, g] of Object.entries(groups)) if (modeOfGroup(k) === S.mode && k !== 'markers' && k !== 'shapes') add(g);
+  const opacity = (h) => [h.object.material].flat()[0].opacity;
+  const cut = (h) => ([h.object.material].flat()[0].clippingPlanes || []).some((p) => p.distanceToPoint(h.point) < 0);
+  const hits = raycaster.intersectObjects(meshes, false).filter((h) => !cut(h));
+  return hits.find((h) => opacity(h) > 0.5) || hits[0] || null;
+}
+function showPicked() {
+  const edge = new THREE.Color(themeColours().edge);
+  for (const p of [...S.patches.values(), ...S.geom.values()]) {
+    const on = PICKED.has(p); const m = p.mesh.material;
+    if (m.emissive) m.emissive.set(on ? 0x3a6ea5 : 0x000000);
+    if (on || p.edges.userData.picked) p.edges.material.color = on ? new THREE.Color(0xffd166) : edge;
+    p.edges.userData.picked = on;
+  }
+  $$('#patchList .item, #geomList .item').forEach((d) => d.classList.toggle('sel', PICKED.has(d.shownPart)));
+  viewDirty = true;
+}
+// select one part (a plain click), or add one or take it out (Ctrl, Shift or Cmd held); nothing: select none
+function pickPart(p, add) {
+  if (!add) { PICKED.clear(); if (p) PICKED.add(p); } else if (p && !PICKED.delete(p)) PICKED.add(p);
+  showPicked();
+}
+function fitPicked() {
+  const shown = [...PICKED].filter((p) => p.mesh.visible).map((p) => p.mesh);
+  if (!shown.length) { toast(PICKED.size ? 'The selected parts are hidden' : 'Select a part first: click it in the view or on its name in the list (Ctrl+click for more than one)', 5000); return; }
+  fitView(null, false, shown);
+}
+const pivotTexture = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
+  for (const [width, colour] of [[12, '#101418'], [6, '#ffb852']]) {
+    g.lineWidth = width; g.strokeStyle = colour; g.beginPath(); g.arc(32, 32, 20, 0, 2 * Math.PI); g.stroke();
+    g.fillStyle = colour; g.beginPath(); g.arc(32, 32, width === 12 ? 8 : 5, 0, 2 * Math.PI); g.fill();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+function setPivot(point) {
+  if (PIVOT.picking) $('#toast').hidden = true;        // its hint: done with
+  PIVOT.at = point ? point.clone() : null; PIVOT.picking = false;
+  for (const o of pivotMark.children) { o.geometry.dispose(); o.material.dispose(); }
+  pivotMark.clear();
+  if (PIVOT.at) {
+    const m = new THREE.Points(new THREE.BufferGeometry().setFromPoints([PIVOT.at]), new THREE.PointsMaterial({
+      map: pivotTexture, size: 22, sizeAttenuation: false, depthTest: false, depthWrite: false, transparent: true }));
+    m.renderOrder = 55; pivotMark.add(m);
+  }
+  pivotButton(); viewDirty = true;
+}
+function pivotButton() {
+  const b = $('#pickPivot'); b.classList.toggle('on', PIVOT.picking || !!PIVOT.at);
+  b.textContent = PIVOT.at ? 'Rotation point ×' : 'Rotation point'; view.classList.toggle('picking', PIVOT.picking);
+}
+// one button: pick a point, then clear it (or stop picking)
+$('#pickPivot').onclick = () => {
+  if (PIVOT.at) { setPivot(null); return; }
+  if (!PIVOT.picking && MEASURE.on) measureMode(false);
+  PIVOT.picking = !PIVOT.picking; pivotButton();
+  if (PIVOT.picking) toast('Click the point the view should turn about, e.g. the tip of the nose (Esc: stop)', 5000);
+};
+window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && PIVOT.picking) { $('#toast').hidden = true; PIVOT.picking = false; pivotButton(); } });
+const pivotItems = (hit) => [...(hit ? [['Rotate about this point', () => setPivot(hit.point)]] : []),
+  ...(PIVOT.at ? [['Rotate about the middle of the view again', () => setPivot(null)]] : [])];
+{
+  const el = renderer.domElement; let down = null;
+  // (capture: the drag of a refinement shape stops the event for the others)
+  el.addEventListener('pointerdown', (ev) => { down = ev.button === 0 ? [ev.clientX, ev.clientY] : null; }, { capture: true });
+  el.addEventListener('pointerup', (ev) => {
+    const at = down; down = null; PIVOT.took = null;
+    if (!at || ev.button !== 0 || Math.abs(ev.clientX - at[0]) + Math.abs(ev.clientY - at[1]) > 4) return;
+    if (PIVOT.picking) { PIVOT.took = ev; const hit = viewHit(ev); if (hit) setPivot(hit.point); else toast('There is no surface at that point'); return; }
+    if (S.mode !== 'mesher' || shapeDrag || wallViews.active()) return;
+    const add = ev.ctrlKey || ev.shiftKey || ev.metaKey; const hit = viewHit(ev);
+    const u = hit && hit.object.userData; const p = u && (u.kind === 'patch' ? S.patches.get(u.name) : u.kind === 'geom' ? S.geom.get(u.name) : null);
+    if (p || (!hit && !add && PICKED.size)) pickPart(p, add);
+  }, { capture: true });
+}
 
 // ------------------------------------------------------------ pre-processor --
 // A second top-level mode beside the mesher: one working surface on the server
@@ -2623,12 +4157,16 @@ S.mode = 'mesher';
 function setMode(mode) {
   wallViews.close();
   if (S.mode && S.mode !== mode && MODES[S.mode] && MODES[S.mode].leave) MODES[S.mode].leave();
+  if (S.mode !== mode) setPivot(null);        // the next tab's model can have another size
   S.mode = mode;
+  $('#fitTicked').textContent = mode === 'prep' ? 'Fit ticked' : 'Fit selected';
   $$('#modeTabs button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
   // every mode but the mesher replaces the mesher's side tabs with its own panel
   $('#layout').classList.toggle('prep', mode !== 'mesher');
   document.body.classList.toggle('prep', mode === 'prep');
   document.body.classList.toggle('flow', mode === 'solve' || mode === 'results');
+  document.body.classList.toggle('results', mode === 'results');
+  if (mode !== 'solve') logPlace(mode);        // (the Simulation page says itself which of its two views is shown)
   $('#prepPanel').hidden = mode !== 'prep'; $('#solvePanel').hidden = mode !== 'solve'; $('#resultsPanel').hidden = mode !== 'results';
   for (const k of Object.keys(groups)) groups[k].visible = modeOfGroup(k) === mode;
   $('#legend').hidden = mode !== 'mesher' || !S.slice;
@@ -2642,9 +4180,14 @@ $$('#modeTabs button').forEach((b) => b.onclick = () => setMode(b.dataset.mode))
 $('#nextStep').onclick = () => setMode('solve');
 
 function prepFit() { fitView(); }
+// the ticked patches fill the view (the direction of view stays)
+function prepFitTicked() {
+  if (![...PREP.selected].some((n) => PREP.patches.get(n) && PREP.patches.get(n).mesh.visible)) { toast('Tick a patch first (click it, or tick it in the list)'); return; }
+  fitView(null, true);
+}
 async function loadPrepGeometry(fit) {
   const d = await api('prep/geometry');
-  groups.prep.clear(); PREP.patches.clear();
+  groups.prep.clear(); PREP.patches.clear(); measureClear();
   const edge = new THREE.Color(themeColours().edge);
   const hasWalls = d.patches.some((p) => p.type === 'wall');
   d.patches.forEach((p, i) => {
@@ -2666,24 +4209,33 @@ async function loadPrepGeometry(fit) {
 // ticked patches glow, show a bright outline, and a see-through one turns half solid
 function updateFeatureForm() {
   const op = $('#prepFeatureOp').value;
-  const heal = op === 'remove_and_heal';
+  const gap = op === 'close_gap';
+  const corner = op === 'fill_corner';
+  const heal = op === 'remove_and_heal' || gap;
   const blend = op === 'blend';
   const names = [...PREP.selected];
-  $('#prepFeatureSizeRow').hidden = heal;
-  $('#prepFeatureSizeLabel').textContent = blend ? 'Radius' : 'Setback';
+  $('#prepFeatureSizeRow').hidden = heal && !gap;
+  $('#prepFeatureSizeLabel').textContent = gap ? 'Gap up to' : blend || corner ? 'Radius' : 'Setback';
+  $('#prepFeatureSize').placeholder = gap ? 'automatic' : 'model units';
   $('#prepFeatureSegmentsRow').hidden = !blend;
+  $('#prepFeatureAngleRow').hidden = !corner;
   let suggested = op;
   for (let i = 2; PREP.patches.has(suggested); i++) suggested = op + '_' + i;
-  $('#prepFeatureName').placeholder = heal ? 'Automatic adjoining patch' : suggested;
-  $('#prepFeatureHint').textContent = heal
-    ? 'Select one connected feature in Patches. Its rim must lie in one plane. Leave the result patch blank to use the neighbour sharing the most rim length.'
+  $('#prepFeatureName').placeholder = gap ? 'The patches of the walls carried on' : corner ? 'Each side keeps its wall\'s patch' : heal ? 'Automatic adjoining patch' : suggested;
+  $('#prepFeatureHint').textContent = gap
+    ? 'For a thin slit between an overhanging part and the surface under it (a blade over its hub). Tick the faces of the slit that belong to the overhanging part: its underside, and the wall at the back of the slit. They are removed and the walls that ended at them are carried on to the surface below, which keeps its shape. Several slits can be ticked at once. The surface below must be a patch of its own, apart from those walls. Gap up to: the largest distance to bridge; leave it empty to take three times the height found.'
+    : corner
+    ? 'For a narrow corner between two walls that lean towards each other (the front of a blade over its hub), where the space runs out too thin for cells and layers. Tick the walls on both sides; several corners can be done at once (all blades and the hub). A ball of this radius is rolled along the corner and what it cannot reach becomes solid: a smooth rounding that runs out into both walls. Only the stretches where the walls are closer than the angle are filled, and the filling fades out at their ends. Take a radius larger than the thickness of the boundary layers.'
+    : heal
+    ? 'Select one connected feature in Patches. A rim in one plane is closed by a flat face; two rims (a gap in a shaft with its two side walls and the thin part between them, a groove) are joined by a band, which makes the part solid. Leave the result patch blank to use the neighbour sharing the most rim length.'
     : 'Select two flat patches in Patches that share a straight, convex edge. Enter the ' + (blend ? 'radius' : 'distance along each face') + ' in model units.';
   $('#prepFeatureSelection').textContent = names.length ? 'Selected · ' + names.join(', ') : 'No patches selected';
   const segments = $('#prepFeatureSegments').valueAsNumber;
   const btn = $('#prepFeatureApply');
-  btn.disabled = !PREP.state?.loaded || (heal ? !names.length : names.length !== 2 || !($('#prepFeatureSize').valueAsNumber > 0))
+  btn.disabled = !PREP.state?.loaded || (heal ? !names.length : (corner ? !names.length : names.length !== 2) || !($('#prepFeatureSize').valueAsNumber > 0))
+    || (corner && !($('#prepFeatureAngle').valueAsNumber >= 10 && $('#prepFeatureAngle').valueAsNumber <= 150))
     || (blend && !(Number.isInteger(segments) && segments >= 2 && segments <= 32));
-  btn.textContent = heal ? 'Remove and heal' : 'Apply ' + op;
+  btn.textContent = gap ? 'Close gap' : corner ? 'Fill corner' : heal ? 'Remove and heal' : 'Apply ' + op;
 }
 
 function prepHighlight() {
@@ -2716,8 +4268,66 @@ function prepNumbers(text, n) {
   if (v.length !== n || v.some((x) => !Number.isFinite(x))) throw new Error('give ' + n + ' numbers separated by spaces');
   return v;
 }
+// the centre of the open geometry's bounding box (4 significant figures of its size), or null
+function prepCentre() {
+  const st = PREP.state; if (!st || !st.loaded || !st.bounds) return null;
+  const lo = st.bounds[0], hi = st.bounds[1];
+  const size = Math.max(...[0, 1, 2].map((i) => Math.abs(hi[i] - lo[i]))) || 1;
+  const step = Math.pow(10, Math.floor(Math.log10(size)) - 3);
+  return [0, 1, 2].map((i) => Number((Math.round((lo[i] + hi[i]) / 2 / step) * step).toPrecision(12)));
+}
+// a length for reading: five figures
+const fmtLen = (x) => String(Number(x.toPrecision(5)));
+function prepSizeText() {
+  const st = PREP.state; if (!st || !st.loaded || !st.bounds) return '';
+  return [0, 1, 2].map((i) => fmtLen(st.bounds[1][i] - st.bounds[0][i])).join(' × ');
+}
+// ---- measuring in the pre-processor: a two-point ruler, and the box round the ticked patches ----
+const MEASURE = { on: false, pts: [] };
+function measureMark(o) { o.material.depthTest = false; o.material.transparent = true; o.renderOrder = 60; measureGroup.add(o); return o; }
+function measureWipe() { for (const o of measureGroup.children) { o.geometry.dispose(); o.material.dispose(); } measureGroup.clear(); }
+function measureClear() { measureWipe(); MEASURE.pts = []; $('#measureBox').hidden = true; }
+function measureSay(html) { $('#measureText').innerHTML = html; $('#measureBox').hidden = false; }
+const measXYZ = (p) => [p.x, p.y, p.z].map(fmtLen).join('  ');
+function measureClick(point) {
+  if (MEASURE.pts.length !== 1) MEASURE.pts = [];
+  MEASURE.pts.push(point.clone());
+  measureWipe();
+  const g = () => new THREE.BufferGeometry().setFromPoints(MEASURE.pts);
+  measureMark(new THREE.Points(g(), new THREE.PointsMaterial({ color: 0xffd040, size: 9, sizeAttenuation: false })));
+  const [a, b] = MEASURE.pts;
+  if (!b) { measureSay('First point <span class="muted">x y z</span> ' + measXYZ(a) + '<br><span class="muted">Click the second point.</span>'); return; }
+  measureMark(new THREE.Line(g(), new THREE.LineBasicMaterial({ color: 0xffd040 })));
+  const d = b.clone().sub(a);
+  measureSay('Distance <b>' + fmtLen(d.length()) + '</b> <span class="muted">model units</span><br>'
+    + '<span class="muted">along x y z</span> ' + [d.x, d.y, d.z].map((x) => fmtLen(Math.abs(x))).join('  ') + '<br>'
+    + '<span class="muted">from</span> ' + measXYZ(a) + '<br><span class="muted">to</span> ' + measXYZ(b));
+}
+// the box round the ticked patches (or round everything shown, with nothing ticked)
+function measureBounds(names) {
+  const ps = (names && names.length ? names.map((n) => PREP.patches.get(n)) : [...PREP.patches.values()]).filter((p) => p && p.mesh.visible);
+  if (!ps.length) { toast('Nothing to measure'); return; }
+  const box = new THREE.Box3(); for (const p of ps) box.expandByObject(p.mesh);
+  MEASURE.pts = []; measureWipe();
+  measureMark(new THREE.Box3Helper(box, 0xffd040));
+  const d = box.getSize(new THREE.Vector3());
+  measureSay('Size of ' + (names && names.length ? (ps.length === 1 ? esc(ps[0].name) : 'the ' + ps.length + ' ticked patches') : 'everything shown')
+    + '<br><b>' + [d.x, d.y, d.z].map(fmtLen).join(' × ') + '</b> <span class="muted">along x, y, z, model units</span><br>'
+    + '<span class="muted">from</span> ' + measXYZ(box.min) + '<br><span class="muted">to</span> ' + measXYZ(box.max)
+    + '<br><span class="muted">corner to corner</span> ' + fmtLen(d.length()));
+}
+function measureMode(on) {
+  MEASURE.on = on; $('#toggleMeasure').classList.toggle('on', on); view.classList.toggle('measuring', on);
+  if (on) { MEASURE.pts = []; measureSay('<span class="muted">Ruler: click two points on the surface. Esc ends it.</span>'); }
+}
+$('#toggleMeasure').onclick = () => measureMode(!MEASURE.on);
+$('#measureClose').onclick = () => { measureClear(); measureMode(false); };
+window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && MEASURE.on) { measureClear(); measureMode(false); } });
 function renderPrep() {
+  $('#prepSizeNow').textContent = PREP.state && PREP.state.loaded ? 'Size now: ' + prepSizeText() + ' (read as metres by the mesher)' : '';
   updateFeatureForm();
+  const ctr = prepCentre();
+  $('#prepRotOrigin').placeholder = ctr ? ctr.join(' ') + ' (the centre)' : 'x y z (empty: the geometry centre)';
   $('#prepAddRow').hidden = !(PREP.state && PREP.state.loaded);
   const st = PREP.state || { loaded: false, history: [] };
   $('#prepUndo').disabled = !st.canUndo;
@@ -2733,10 +4343,12 @@ function renderPrep() {
   const lo = st.bounds[0], hi = st.bounds[1];
   const size = [0, 1, 2].map((i) => fmt(hi[i] - lo[i], 4)).join(' × ');
   $('#prepInfo').textContent = st.triangles.toLocaleString() + ' triangles, ' + st.patches.length + ' patches, size ' + size;
-  const c = st.checks; const bad = c.openEdges + c.nonManifoldEdges + c.degenerateTriangles + c.duplicateTriangles;
-  $('#prepChecks').textContent = bad === 0 ? 'Closed and clean: no open or non-manifold edges.'
-    : c.openEdges + ' open edges, ' + c.nonManifoldEdges + ' non-manifold edges, ' + c.degenerateTriangles + ' collapsed and ' + c.duplicateTriangles + ' repeated triangles.';
-  $('#prepChecks').className = 'small ' + (bad === 0 ? 'good' : 'warnc');
+  const c = st.checks; const folded = c.foldedTriangles || 0;
+  const bad = c.openEdges + c.nonManifoldEdges + c.degenerateTriangles + c.duplicateTriangles;
+  const foldText = folded ? folded + ' triangles folded back onto their neighbour: the surface doubles back on itself there, which the mesher may follow wrongly (a sharp edge is not counted).' : '';
+  $('#prepChecks').textContent = bad === 0 ? (folded ? 'Closed, but ' + foldText : 'Closed and clean: no open or non-manifold edges, no folded triangles.')
+    : c.openEdges + ' open edges, ' + c.nonManifoldEdges + ' non-manifold edges, ' + c.degenerateTriangles + ' collapsed and ' + c.duplicateTriangles + ' repeated triangles.' + (folded ? ' ' + foldText : '');
+  $('#prepChecks').className = 'small ' + (bad + folded === 0 ? 'good' : 'warnc');
   list.innerHTML = '';
   for (const p of st.patches) {
     const obj = PREP.patches.get(p.name);
@@ -2792,7 +4404,7 @@ async function prepOpen(body) {
     if (own) S.workFolder = own;
     $('#prepExpFolder').value = own || S.workFolder || '';
     prepExpWhere();
-    prepSuggestEnclosure();
+    prepSuggestEnclosure(true);
   }, 'Reading geometry…');
 }
 function prepSelected(min, max) {
@@ -2801,13 +4413,22 @@ function prepSelected(min, max) {
   return names;
 }
 function prepTry(fn) { return async () => { try { await fn(); } catch (e) { toast(e.message, 5000); } }; }
-function prepSuggestEnclosure() {
+function prepSuggestEnclosure(pickShape) {
   const st = PREP.state; if (!st || !st.loaded) return;
-  const shape = $('#prepEncShape').value; const f = +$('#prepEncFactor').value || 5;
   // the body: every patch that is not a flow boundary
   const box = new THREE.Box3();
   for (const p of PREP.patches.values()) if (p.type === 'wall') box.expandByObject(p.mesh);
   if (box.isEmpty()) box.expandByObject(groups.prep);
+  if (pickShape) {
+    // a wing section to be cut into a slab: a thin section across y, extruded along z (at least half a chord) and
+    // capped by a tip patch, as the NACA airfoil maker makes it -> a disk whose flat faces cut the slab (G25: a box
+    // was suggested for the NACA wing of the production study). A finite wing in a sphere has the same box: pick
+    // the sphere by hand for it.
+    const sz = box.getSize(new THREE.Vector3());
+    const tip = [...PREP.patches.keys()].some((n) => /tip/i.test(n));
+    if (sz.x > 0 && sz.y < 0.3 * sz.x && sz.z >= 0.5 * sz.x && tip) $('#prepEncShape').value = 'disk';
+  }
+  const shape = $('#prepEncShape').value; const f = +$('#prepEncFactor').value || 5;
   const c = box.getCenter(new THREE.Vector3()); const L = box.getSize(new THREE.Vector3()).length();
   const r3 = (v) => v.map((x) => Number(x.toPrecision(4))).join(' ');
   $('#prepEncRRow').hidden = shape === 'box'; $('#prepEncFacesRow').hidden = shape === 'sphere';
@@ -2818,6 +4439,14 @@ function prepSuggestEnclosure() {
   } else if (shape === 'sphere') {
     $('#prepEncL1').textContent = 'centre x y z'; $('#prepEncL2').parentElement.hidden = true;
     $('#prepEncA').value = r3([c.x, c.y, c.z]); $('#prepEncR').value = Number((f * L).toPrecision(4));
+  } else if (shape === 'disk') {
+    // a wing section along z: the disk's radius in chords (the body's length along x), its flat faces a slab of
+    // a tenth of the chord about z = 0 (both faces must lie within the wing's span: it is cut off there)
+    const s = box.getSize(new THREE.Vector3()); const chord = s.x || L; const t = Number((0.1 * chord).toPrecision(3));
+    $('#prepEncL1').textContent = 'side 1 centre'; $('#prepEncL2').textContent = 'side 2 centre'; $('#prepEncL2').parentElement.hidden = false;
+    $('#prepEncA').value = r3([c.x, c.y, -t / 2]); $('#prepEncB').value = r3([c.x, c.y, t / 2]); $('#prepEncR').value = Number((f * chord).toPrecision(4));
+    $('#prepEncEndNames').value = 'side1 side2'; $('#prepEncFaces').checked = true; $('#prepEncEndsRow').hidden = false;
+    $('#prepEncType').value = 'patch'; if (s.z > t) $('#prepEncCut').checked = true;
   } else {
     $('#prepEncL1').textContent = 'end 1 x y z'; $('#prepEncL2').textContent = 'end 2 x y z'; $('#prepEncL2').parentElement.hidden = false;
     $('#prepEncA').value = r3([c.x - f * L, c.y, c.z]); $('#prepEncB').value = r3([c.x + 2 * f * L, c.y, c.z]); $('#prepEncR').value = Number((f * L).toPrecision(4));
@@ -2840,16 +4469,26 @@ function prepContextMenu(ev, front) {
     if (ticked.length === 2) {
       items.push(['Chamfer shared edge…', () => openFeatureForm('chamfer')], ['Blend shared edge…', () => openFeatureForm('blend')]);
     }
+    items.push([ticked.length > 1 ? 'Fit the ' + ticked.length + ' ticked patches to the view' : 'Fit this patch to the view', () => prepFitTicked()]);
+    items.push([ticked.length > 1 ? 'Measure the ' + ticked.length + ' ticked patches (size of the box round them)' : 'Measure this patch (size of the box round it)', () => measureBounds(ticked)]);
+    items.push(['Ruler: distance between two points…', () => measureMode(true)], ...pivotItems(hit));
     items.push(['Remove and heal…', () => openFeatureForm('remove_and_heal')]);
+    items.push(['Close gap (carry the walls on to the face below)…', () => openFeatureForm('close_gap')]);
+    items.push(['Fill a narrow corner between the ticked walls…', () => openFeatureForm('fill_corner')]);
     if (ticked.length > 1) items.push(['Merge the ' + ticked.length + ' ticked patches…', () => prepMergePatches(ticked, p.name)]);
-    items.push(['Name this face…', () => prepNameFace(p, hit.faceIndex)]);
-    items.push(['Rename patch…', () => prepRenamePatch(p)]);
+    items.push(['Split off the face under the cursor and name it…', () => prepNameFace(p, hit.faceIndex)]);
+    items.push(['Rename the whole patch…', () => prepRenamePatch(p)]);
     items.push(['Split into faces (at sharp edges)', () => prepOp('split_by_angle', { patch: p.name, angle: +$('#prepAngle').value || 30 })]);
+    items.push(['Split off the part inside a cylinder or ring…', () => prepSplitRegion(p)]);
+    items.push(['Split off the thin part…', () => prepSplitThin(p)]);
+    if (MODES.outline) items.push(['Cut along a line…', () => MODES.outline.splitPlane(p)]);
     items.push(['Hide', () => { p.mesh.visible = false; p.edges.visible = false; renderPrep(); }]);
     items.push(['Flip normals', () => prepOp('flip_patch', { patch: p.name })]);
-    items.push(['Delete patch (leave open)', () => { if (confirm('Delete patch ' + p.name + ' and leave an opening?')) prepOp('delete_patch', { patch: p.name }); }]);
+    items.push(['Delete patch (leave open)', async () => { if (await ask('Delete patch ' + p.name + ' and leave an opening?', 'Delete')) prepOp('delete_patch', { patch: p.name }); }]);
   } else {
-    items.push(['title', 'view'], ['Fit view', () => prepFit()]);
+    items.push(['title', 'view'], ['Fit view', () => prepFit()], ...pivotItems(null));
+    items.push(['Measure everything shown (size of the box round it)', () => measureBounds(null)]);
+    if (PREP.selected.size) items.push(['Fit the ticked patches to the view', () => prepFitTicked()]);
     items.push(['Show all patches', () => { for (const p of PREP.patches.values()) { p.mesh.visible = true; p.edges.visible = S.edgesOn; } renderPrep(); }]);
     if (PREP.selected.size > 1) { const ticked = [...PREP.selected]; items.push(['Merge the ' + ticked.length + ' ticked patches…', () => prepMergePatches(ticked, ticked[0])]); }
   }
@@ -2864,7 +4503,7 @@ function openFeatureForm(op) {
   $('#prepFeatureOp').value = op;
   updateFeatureForm();
   $('#prepFeatureGroup').scrollIntoView({ block: 'nearest' });
-  $(op === 'remove_and_heal' ? '#prepFeatureName' : '#prepFeatureSize').focus();
+  $(op === 'remove_and_heal' || op === 'close_gap' ? '#prepFeatureName' : '#prepFeatureSize').focus();
 }
 // left click in the view: with Pick on, the clicked face's smooth region moves to patch Name
 let prepDown = null;
@@ -2918,9 +4557,42 @@ function prepNameDialog(title, note, initial, type, apply) {
   inp.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('#modalButtons').firstElementChild.click(); } };
   inp.focus(); inp.select();
 }
+// the triangles of a patch inside a cylinder (or the ring between two radii) become a patch of their own:
+// a refinement on part of a surface only (the tips of the blades), exported alone as a refinement surface
+function prepSplitRegion(p) {
+  const b = (PREP.state && PREP.state.bounds) || [[0, 0, 0], [1, 1, 1]];
+  modal(`<h3>Split off part of ${esc(p.name)}</h3><p class="small muted">The triangles of ${esc(p.name)} whose centres lie inside the cylinder from the first axis point to the second (or, with an inner radius, inside the ring between the two radii) become a patch of their own. Its edge follows the triangles. For a refinement on part of a surface only: delete the other patches, export this one alone as the refinement surface (Settings, Refinement, surfaceMeshRefinement), then Undo.</p>
+    <div class="row"><label>Axis point 1</label><input id="prepRegA" class="wide" spellcheck="false" value="${b[0][0].toPrecision(4)} 0 0"></div>
+    <div class="row"><label>Axis point 2</label><input id="prepRegB" class="wide" spellcheck="false" value="${b[1][0].toPrecision(4)} 0 0"></div>
+    <div class="row"><label>Outer radius</label><input id="prepRegR" type="number" step="any" style="width:110px"></div>
+    <div class="row"><label>Inner radius</label><input id="prepRegRi" type="number" step="any" style="width:110px" value="0"> <span class="small muted">0: a full cylinder</span></div>
+    <div class="row"><label>New patch</label><input id="prepRegName" class="wide" spellcheck="false" value="${esc(p.name)}_region"></div>`,
+  [['Split', async () => {
+    const name = $('#prepRegName').value.trim();
+    if (!name) throw new Error('type a name for the new patch');
+    await prepOpRaw('split_in_region', { patch: p.name, p0: prepNumbers($('#prepRegA').value, 3), p1: prepNumbers($('#prepRegB').value, 3),
+      radius: +$('#prepRegR').value, inner_radius: +$('#prepRegRi').value || 0, name });
+    PREP.selected.clear(); if (PREP.patches.has(name)) PREP.selected.add(name); prepHighlight(); renderPrep();
+  }], ['Cancel']]);
+  $('#prepRegR').focus();
+}
+// the thin part of a patch (the front and rear edges of a blade or wing) as a patch of its own
+function prepSplitThin(p) {
+  modal(`<h3>Split off the thin part of ${esc(p.name)}</h3><p class="small muted">Where ${esc(p.name)} is thinner than this, or faces another wall across less than this, its triangles become a patch of their own: the front and rear edges of a blade or wing, for instance. Give that patch cells of half the thickness or less (Setup, cell sizes).</p>
+    <div class="row"><label>Thinner than</label><input id="prepThinT" type="number" step="any" min="0" style="width:110px"> <span class="small muted">in the units of the geometry</span></div>
+    <div class="row"><label>New patch</label><input id="prepThinName" class="wide" spellcheck="false" value="${esc(p.name)}_edges"></div>`,
+  [['Split', async () => {
+    const name = $('#prepThinName').value.trim(), t = +$('#prepThinT').value;
+    if (!name) throw new Error('type a name for the new patch');
+    if (!(t > 0)) throw new Error('type a thickness above 0');
+    await prepOpRaw('split_thin', { patch: p.name, thickness: t, name });
+    PREP.selected.clear(); if (PREP.patches.has(name)) PREP.selected.add(name); prepHighlight(); renderPrep();
+  }], ['Cancel']]);
+  $('#prepThinT').focus();
+}
 // name the face under the cursor: its smooth region becomes patch 'name' (joining it if it exists)
 function prepNameFace(p, triangle) {
-  prepNameDialog('Name this face', 'The face under the cursor (bounded by edges sharper than the edge angle) becomes its own patch. '
+  prepNameDialog('Split off this face and name it', 'The face under the cursor (bounded by edges sharper than the edge angle) becomes its own patch. '
     + 'Give the name of an existing patch to add the face to it - for example name four sides of a box symmetry one after another.',
   '', 'patch', async (name, type) => {
     const exists = PREP.patches.has(name);
@@ -2952,8 +4624,9 @@ function prepToggle(name) {
 renderer.domElement.addEventListener('pointerup', (ev) => {
   if (S.mode !== 'prep' || !prepDown || ev.button !== 0) return;
   const moved = Math.abs(ev.clientX - prepDown[0]) + Math.abs(ev.clientY - prepDown[1]); prepDown = null;
-  if (moved > 4) return;       // a drag rotates the view
+  if (moved > 4 || PIVOT.took === ev) return;       // a drag rotates the view; the rotation point took the click
   const hit = prepHit(ev);
+  if (MEASURE.on) { if (hit) measureClick(hit.point); return; }       // the ruler takes the click
   const add = ev.ctrlKey || ev.shiftKey || ev.metaKey;
   if (!hit) { if (!add && PREP.selected.size) prepSelect(null, false); return; }   // click on nothing: untick all
   const patch = hit.object.userData.name;
@@ -3071,6 +4744,32 @@ $('#prepFile').onchange = prepTry(async () => {
   await prepOpenChecked({ upload: up.upload, ...prepFine() });
 });
 $('#prepFromCase').onclick = (ev) => { ev.preventDefault(); prepTry(async () => { if (!S.case) throw new Error('open a case in the Mesher first'); await prepOpen({ case: S.case }); })(); };
+// a wing of a NACA four-digit section, made here: a new geometry, or a part of the open one
+$('#prepAirfoil').onclick = (ev) => {
+  ev.preventDefault();
+  const open = !!(PREP.state && PREP.state.loaded);
+  const row = (label, id, value, title, extra) => `<div class="row"><label for="${id}">${label}</label><input id="${id}" value="${esc(String(value))}" spellcheck="false" style="width:140px" title="${esc(title)}">${extra ? ' <span class="muted small">' + extra + '</span>' : ''}</div>`;
+  modal(`<b>NACA airfoil</b><p class="small muted">A wing of a NACA four-digit section, straight along z, leading edge at x = 0, chord along +x, closed by flat end caps. For a section (a 2D airfoil between two side planes) make it longer than the domain and add the far field with "the body sticks out through it: cut it off there". ${open ? 'It is added to the open geometry.' : 'It starts a new geometry.'}</p>
+    ${row('Section', 'afCode', '0012', 'Four digits: 0012 is symmetric and 12 % thick; 2412 has 2 % camber at 40 % of the chord')}
+    ${row('Chord', 'afChord', 1, 'In model units (metres for a case)')}
+    ${row('Span from z', 'afZ0', -0.6, 'Where the wing starts along z')}
+    ${row('to z', 'afZ1', 0.6, 'Where it ends; for a section between side planes, beyond the planes on both sides')}
+    ${row('Angle of attack', 'afAlpha', 0, 'Nose up (towards +y), about the pivot below. Leave 0 to turn the stream instead (one mesh for all angles)', 'deg')}
+    ${row('Pivot', 'afPivot', 0.25, 'The point of the chord it turns about, as a share of the chord (0.25: the quarter chord)', 'of the chord')}
+    ${row('Points per side', 'afPoints', 200, 'Along the upper and along the lower side, closer at the nose and the trailing edge')}
+    <div class="row"><label for="afTE">Trailing edge</label><select id="afTE"><option value="sharp">sharp (as computations use)</option><option value="blunt">blunt (the standard definition, with a flat base)</option></select></div>
+    ${row('Patch names', 'afNames', 'upper lower base tip', 'Upper side, lower side, the base of a blunt trailing edge, the end caps')}`,
+  [['Make', async () => {
+    const num = (id) => { const v = Number($('#' + id).value); if (!Number.isFinite(v)) throw new Error($('label[for=' + id + ']').textContent + ': give a number'); return v; };
+    // (an error keeps the dialog open with what was typed, and shows it)
+    const names = $('#afNames').value.trim().split(/[\s,]+/).filter(Boolean);
+    if (names.length !== 4) throw new Error('give four patch names: upper lower base tip');
+    await prepOpRaw('add_airfoil', { code: $('#afCode').value.trim(), chord: num('afChord'), z0: num('afZ0'), z1: num('afZ1'), alpha: num('afAlpha'),
+      pivot: num('afPivot'), points: Math.round(num('afPoints')), blunt: $('#afTE').value === 'blunt', names }, true);
+    if (!$('#prepExpName').value) $('#prepExpName').value = 'naca' + $('#afCode').value.trim();
+    prepSuggestEnclosure();
+  }], ['Cancel', null]]);
+};
 // another part for the same model
 $('#prepAddPart').onclick = prepTry(async () => {
   if (!PREP.state || !PREP.state.loaded) throw new Error('open a geometry first, then add to it');
@@ -3091,7 +4790,7 @@ $('#prepAddPart').onclick = prepTry(async () => {
     await prepOpRaw('add_file', { upload: up.upload, prefix: pre, ...fine() }, true);
   });
 });
-for (const id of ['prepFeatureOp', 'prepFeatureSize', 'prepFeatureSegments']) {
+for (const id of ['prepFeatureOp', 'prepFeatureSize', 'prepFeatureSegments', 'prepFeatureAngle']) {
   $('#' + id).addEventListener('input', updateFeatureForm);
   $('#' + id).addEventListener('change', updateFeatureForm);
 }
@@ -3100,6 +4799,8 @@ $('#prepFeatureApply').onclick = prepTry(async () => {
   const name = $('#prepFeatureName').value.trim();
   const args = { patches: [...PREP.selected] };
   if (op === 'remove_and_heal') args.name = name || null;
+  else if (op === 'fill_corner') { args.name = name || null; args.radius = $('#prepFeatureSize').valueAsNumber; args.angle = $('#prepFeatureAngle').valueAsNumber; }
+  else if (op === 'close_gap') { args.name = name || null; args.gap = $('#prepFeatureSize').valueAsNumber > 0 ? $('#prepFeatureSize').valueAsNumber : null; }
   else {
     args.name = name || $('#prepFeatureName').placeholder;
     args.size = $('#prepFeatureSize').valueAsNumber;
@@ -3117,7 +4818,7 @@ $('#prepSplit').onclick = prepTry(async () => { for (const n of prepSelected(1))
 $('#prepFlip').onclick = prepTry(async () => { for (const n of prepSelected(1)) await prepOp('flip_patch', { patch: n }); });
 $('#prepDelete').onclick = prepTry(async () => {
   const names = prepSelected(1);
-  if (!confirm('Delete ' + names.length + ' patch' + (names.length > 1 ? 'es' : '') + ' (' + names.join(', ') + ')? Undo brings them back.')) return;
+  if (!(await ask('Delete ' + names.length + ' patch' + (names.length > 1 ? 'es' : '') + ' (' + names.join(', ') + ')? Undo brings them back.', 'Delete'))) return;
   for (const n of names) await prepOp('delete_patch', { patch: n });
 });
 $('#prepDoScale').onclick = prepTry(async () => {
@@ -3125,16 +4826,30 @@ $('#prepDoScale').onclick = prepTry(async () => {
   if (!(v.length === 1 || v.length === 3) || v.some((x) => !Number.isFinite(x) || x === 0)) throw new Error('give one scale factor, or three (x y z), none of them zero');
   await prepOp('scale', { factor: v.length === 1 ? v[0] : v }, true); prepSuggestEnclosure();
 });
-$$('#prepPanel [data-scale]').forEach((b) => b.onclick = prepTry(async () => { await prepOp('scale', { factor: +b.dataset.scale }, true); prepSuggestEnclosure(); }));
+$('#prepDoUnits').onclick = prepTry(async () => {
+  const from = $('#prepUnitFrom'), to = $('#prepUnitTo');
+  if (from.value === to.value) throw new Error('the two units are the same: nothing to convert');
+  const f = Number((+from.value / +to.value).toPrecision(12));
+  await prepOp('scale', { factor: f }, true); prepSuggestEnclosure();
+  toast('Converted ' + from.selectedOptions[0].text + ' to ' + to.selectedOptions[0].text + ' (scaled by ' + f + '). Size now ' + prepSizeText() + '. Undo under History takes it back.', 6000);
+});
 $('#prepDoMove').onclick = prepTry(async () => { await prepOp('translate', { vector: prepNumbers($('#prepMove').value, 3) }, true); });
-$('#prepDoRotate').onclick = prepTry(async () => { await prepOp('rotate', { axis: $('#prepRotAxis').value, angle: +$('#prepRotAngle').value || 0 }, true); });
+// rotate about a typed point, else about the centre of the geometry's bounding box (the placeholder)
+$('#prepDoRotate').onclick = prepTry(async () => {
+  const typed = $('#prepRotOrigin').value.trim();
+  const origin = typed ? prepNumbers(typed, 3) : prepCentre();
+  if (!origin) throw new Error('open a geometry first');
+  await prepOp('rotate', { axis: $('#prepRotAxis').value, angle: +$('#prepRotAngle').value || 0, origin }, true);
+});
 $('#prepDoMirror').onclick = prepTry(async () => { await prepOp('mirror', { axis: $('#prepMirAxis').value, position: +$('#prepMirPos').value || 0, keep: $('#prepMirKeep').checked }, true); });
 $('#prepEncShape').onchange = () => { prepSuggestEnclosure(); prepPreview(); fitView(); };
-$('#prepEncSuggest').onclick = () => { prepSuggestEnclosure(); prepPreview(); fitView(); };
+$('#prepEncSuggest').onclick = () => { prepSuggestEnclosure(true); prepPreview(); fitView(); };
 $('#prepEncFactor').addEventListener('input', () => { prepSuggestEnclosure(); prepPreview(); fitView(); });
-function prepEndNames(n) {
+// repeats: faces may share a name (a box's four sides as one patch "sides": they become one patch)
+function prepEndNames(n, repeats) {
   const v = $('#prepEncEndNames').value.trim().split(/[\s,]+/).filter(Boolean).map((x) => x.replace(/[^A-Za-z0-9_.-]/g, '_'));
-  if (v.length !== n || new Set(v).size !== n) throw new Error('give ' + n + ' different names for the faces, separated by spaces');
+  if (repeats ? v.length !== n : (v.length !== n || new Set(v).size !== n))
+    throw new Error('give ' + n + (repeats ? ' names for the faces (the same name twice or more makes those faces one patch)' : ' different names for the faces') + ', separated by spaces');
   return v;
 }
 $('#prepEncFaces').addEventListener('change', () => { $('#prepEncEndsRow').hidden = !$('#prepEncFaces').checked; });
@@ -3144,12 +4859,13 @@ $('#prepEncAdd').onclick = prepTry(async () => {
   const before = (PREP.state && PREP.state.patches || []).map((p) => ({ name: p.name, type: p.type }));
   if (shape === 'box') {
     await prepOpRaw('add_box', { min: prepNumbers($('#prepEncA').value, 3), max: prepNumbers($('#prepEncB').value, 3), name,
-      faces: split ? prepEndNames(6) : null, type }, true);
+      faces: split ? prepEndNames(6, true) : null, type }, true);
   } else if (shape === 'sphere') {
     await prepOpRaw('add_sphere', { centre: prepNumbers($('#prepEncA').value, 3), radius: +$('#prepEncR').value, name, type }, true);
   } else {
+    const disk = shape === 'disk';
     await prepOpRaw('add_cylinder', { p0: prepNumbers($('#prepEncA').value, 3), p1: prepNumbers($('#prepEncB').value, 3), radius: +$('#prepEncR').value, name,
-      ends: split ? prepEndNames(2) : null, segments: type === 'patch' ? 180 : 64, type }, true);
+      ends: split || disk ? prepEndNames(2) : null, segments: disk ? 360 : (type === 'patch' ? 180 : 64), type }, true);
   }
   // a body that passes through the enclosure's faces is cut off there (the enclosure less the body)
   if ($('#prepEncCut').checked) {
@@ -3161,6 +4877,12 @@ $('#prepEncAdd').onclick = prepTry(async () => {
       try { await prepOpRaw('boolean', { operation: 'difference', a: added, b: body, name: null }, true); }
       catch (e) { toast('The enclosure is added, but the body was not cut at its faces: ' + e.message + ' Undo (under History) takes the enclosure away again.', 12000); }
     }
+  }
+  // a disk's flat faces are the side planes of a section: symmetry planes
+  if (shape === 'disk') {
+    const ends = prepEndNames(2).filter((n) => PREP.state.patches.some((p) => p.name === n));
+    for (const n of ends) await prepOpRaw('set_type', { patch: n, type: 'symmetryPlane' });
+    if (ends.length) toast('Disk added; ' + ends.join(' and ') + ' are symmetry planes (change the type in the patch list if not)', 7000);
   }
   // the enclosure is a patch now: the drawn shape goes until the numbers change
   groups.prepPreview.clear(); fitView();
@@ -3267,8 +4989,9 @@ async function prepExport(newCase) {
   const angle = +$('#prepExpAngle').value; const folder = $('#prepExpFolder').value.trim() || null;
   await guarded(async () => {
     const r = await withReplace((replace) => post('prep/export', { name, format: $('#prepExpFormat').value, featureAngle: angle > 0 ? angle : null, newCase, replace, folder }), name);
-    const c = r.checks; const open = c.openEdges + c.nonManifoldEdges;
-    $('#prepExpMsg').textContent = 'Written: ' + r.file + (open ? ' (' + c.openEdges + ' open and ' + c.nonManifoldEdges + ' non-manifold edges remain)' : '');
+    const c = r.checks; const open = c.openEdges + c.nonManifoldEdges; const folded = c.foldedTriangles || 0;
+    $('#prepExpMsg').textContent = 'Written: ' + r.file + (open ? ' (' + c.openEdges + ' open and ' + c.nonManifoldEdges + ' non-manifold edges remain)' : '')
+      + (folded ? ' (' + folded + ' folded triangles remain)' : '');
     await refreshPrep(false);
     if (r.case) { await refreshCases(); setMode('mesher'); await openCase(r.case); toast('Case created: check cell sizes and patch types under Setup'); }
   }, newCase ? 'Creating the case…' : 'Writing…');
@@ -3278,12 +5001,20 @@ $('#prepSaveFile').onclick = prepTry(() => prepExport(false));
 
 // --------------------------------------------------------- solver, results --
 // Loaded on their own so that a fault in one of them cannot stop the mesher or the pre-processor.
-const modeContext = { THREE, $, $$, esc, fmt, api, post, decode, toast, busy, modal, S, groups, scene, camera, controls, renderer, drawView, setMode, openCase,
-  raycaster, mouse, fitView, buildSurface, themeColours, rel };
+const modeContext = { THREE, $, $$, esc, fmt, api, post, decode, toast, busy, modal, ask, S, groups, scene, camera, controls, renderer, drawView, setMode, openCase,
+  raycaster, mouse, fitView, buildSurface, themeColours, rel, PIVOT, PICKED, pickPart, setPivot, turnView, logPlace, toggleLog };
 for (const [mode, file] of [['solve', './solver.js'], ['results', './results.js']]) {
   import(file).then((m) => { MODES[mode] = m.init(modeContext); if (S.mode === mode) setMode(mode); })
     .catch((e) => { S.modeError = e.message; console.error(e); if (S.mode === mode) setMode(mode); });
 }
+// mesh steps (make it 2D, mirror, refine, import, ...): a group on the Mesh tab (meshsteps.js)
+import('./meshsteps.js').then((m) => { MODES.meshsteps = m.init({ ...modeContext, refreshCases, activateTab }); }).catch((e) => console.error(e));
+// a slab from an outline, in the pre-processor (outline.js)
+import('./outline.js').then((m) => { MODES.outline = m.init({ ...modeContext, PREP, prepOpRaw, prepNumbers, renderPrep, prepHighlight }); }).catch((e) => console.error(e));
+// pictures of the view in every tab: picture style, PNG at a chosen size, exact and saved views (picture.js)
+let PICTURE = null;
+import('./picture.js').then((m) => { PICTURE = m.init({ ...modeContext, MODES }); modeContext.picture = PICTURE; })
+  .catch((e) => console.error(e));
 
 // ------------------------------------------------------------------ start --
 try { const t = localStorage.getItem('mesherTheme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}

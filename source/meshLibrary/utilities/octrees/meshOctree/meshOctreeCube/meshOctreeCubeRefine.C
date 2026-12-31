@@ -28,6 +28,9 @@ Description
 #include "meshOctreeCube.H"
 #include "VRWGraph.H"
 #include "triSurf.H"
+#include "threadBudget.H"
+
+#include <vector>
 
 # ifdef USE_OMP
 #include <omp.h>
@@ -56,6 +59,53 @@ void meshOctreeCube::findContainedEdges
     const VRWGraph& containedElements = activeSlotPtr_->containedTriangles_;
     VRWGraph& containedEdges = activeSlotPtr_->containedEdges_;
 
+    //- an edge between two patches that crosses this cube (the cheap tests
+    //- first: most edges lie inside a patch)
+    auto isContained = [&](const label edgeI) -> bool
+    {
+        if( edgeFaces.sizeOfRow(edgeI) != 2 )
+            return false;
+
+        if
+        (
+            surface[edgeFaces(edgeI, 0)].region() ==
+            surface[edgeFaces(edgeI, 1)].region()
+        )
+            return false;
+
+        const edge& edg = edges[edgeI];
+        return intersectsLine(rootBox, points[edg.start()], points[edg.end()]);
+    };
+
+    //- the tests of each element's edges by all threads, for a cube with
+    //- many elements outside a parallel loop (the first levels of a large
+    //- surface: 2 to 3 s a level for 8.5 million triangles on one thread);
+    //- the edges are still added below in the order of the elements
+    const label nElements =
+        containedElements.sizeOfRow(containedElementsLabel_);
+    std::vector<unsigned char> edgeIn;
+    # ifdef USE_OMP
+    if( nElements > 10000 && !omp_in_parallel() )
+    {
+        edgeIn.resize(nElements);
+
+        # pragma omp parallel for num_threads(threadBudget::requested()) \
+        schedule(dynamic, 1024)
+        for(label tI=0;tI<nElements;++tI)
+        {
+            const label facetI =
+                containedElements(containedElementsLabel_, tI);
+
+            unsigned char in(0);
+            forAllRow(faceEdges, facetI, feI)
+                if( feI < 8 && isContained(faceEdges(facetI, feI)) )
+                    in |= static_cast<unsigned char>(1 << feI);
+
+            edgeIn[tI] = in;
+        }
+    }
+    # endif
+
     DynList<label> addedEdges;
     labelHashSet addEdge;
     forAllRow(containedElements, containedElementsLabel_, tI)
@@ -66,25 +116,18 @@ void meshOctreeCube::findContainedEdges
         {
             const label edgeI = faceEdges(facetI, feI);
 
-            if( addEdge.found(edgeI) )
-                continue;
-
-            if( edgeFaces.sizeOfRow(edgeI) != 2 )
-                continue;
-
-            if(
-                surface[edgeFaces(edgeI, 0)].region() !=
-                surface[edgeFaces(edgeI, 1)].region()
+            if
+            (
+                (
+                    (edgeIn.size() && feI < 8)
+                  ? ((edgeIn[tI] >> feI) & 1)
+                  : isContained(edgeI)
+                )
+             && !addEdge.found(edgeI)
             )
             {
-                const edge& edg = edges[edgeI];
-                const point& s = points[edg.start()];
-                const point& e = points[edg.end()];
-                if( intersectsLine(rootBox, s, e) )
-                {
-                    addEdge.insert(edgeI);
-                    addedEdges.append(edgeI);
-                }
+                addEdge.insert(edgeI);
+                addedEdges.append(edgeI);
             }
         }
     }
@@ -268,14 +311,54 @@ void meshOctreeCube::refineCube
         //- check if the subCube contain the element
         FixedList<DynList<label, 512>, 8> elementsInSubCubes;
 
+        //- the sub-cubes of each element, found by all threads for a cube
+        //- with many elements refined outside a parallel loop (the first
+        //- levels of a large surface: 3 to 5 s a level for 8.5 million
+        //- triangles on one thread); the lists below keep their order
+        const label nElements =
+            containedElements.sizeOfRow(containedElementsLabel_);
+        std::vector<unsigned char> inSubCube;
+        # ifdef USE_OMP
+        if( nElements > 10000 && !omp_in_parallel() )
+        {
+            inSubCube.resize(nElements);
+
+            # pragma omp parallel for num_threads(threadBudget::requested()) \
+            schedule(dynamic, 1024)
+            for(label tI=0;tI<nElements;++tI)
+            {
+                const label elI =
+                    containedElements(containedElementsLabel_, tI);
+
+                unsigned char in(0);
+                for(label scI=0;scI<8;++scI)
+                    if
+                    (
+                        subCubes[scI]->intersectsTriangleExact
+                        (
+                            surface,
+                            rootBox,
+                            elI
+                        )
+                    )
+                        in |= static_cast<unsigned char>(1 << scI);
+
+                inSubCube[tI] = in;
+            }
+        }
+        # endif
+
         forAllRow(containedElements, containedElementsLabel_, tI)
         {
             const label elI = containedElements(containedElementsLabel_, tI);
 
             bool used(false);
             for(label scI=0;scI<8;++scI)
-                if(
-                    subCubes[scI]->intersectsTriangleExact
+                if
+                (
+                    inSubCube.size()
+                  ? ((inSubCube[tI] >> scI) & 1)
+                  : subCubes[scI]->intersectsTriangleExact
                     (
                         surface,
                         rootBox,

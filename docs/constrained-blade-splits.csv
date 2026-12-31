@@ -1,0 +1,11 @@
+partition,first_perimeter_vertex,pieces,volume_change_pct,min_height_um,max_height_um,all_heights_positive,within_volume_limit,within_height_band
+diagonal,1,2,109.633624,12.494485,38.111683,1,0,0
+diagonal,2,2,-127.589687,-25.574355,7.271257,0,0,0
+diagonal,3,2,93.723142,10.807361,32.847742,1,0,0
+diagonal,4,2,-24.615788,-11.272373,1.692625,0,0,0
+diagonal,5,2,-62.355632,-78.555817,5.526428,0,0,0
+triangulation,1,3,162.738498,14.861496,42.161915,1,0,0
+triangulation,2,3,-105.760325,31.385585,59.647828,1,0,0
+triangulation,3,3,24.707786,-55.234476,19.872293,0,0,0
+triangulation,4,3,56.528749,-11.347471,31.487794,0,0,0
+triangulation,5,3,-149.419049,-32.827343,-0.14789,0,0,0

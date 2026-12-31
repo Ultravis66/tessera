@@ -70,6 +70,7 @@ refineBoundaryLayers::refineBoundaryLayers(polyMeshGen& mesh)
     constraintPlannerMaxLayerStep_(2),
     cfmitchV52aFrontCensus_(false),
     cfmitchV52bApplyFrontCaps_(false),
+    repairLayerRows_(false),
     cfmitchV57QuadFanEscape_(false),
     cfmitchV10KCrossPatchLayerSync_(false),
     nLayersAtBndFace_(),
@@ -78,6 +79,8 @@ refineBoundaryLayers::refineBoundaryLayers(polyMeshGen& mesh)
     closureRejectCells_(),
     childrenTurnFaces_(),
     checkChildren_(false),
+    alsoTurned_(false),
+    maxSideSkewness_(0),
     gapActionPoints_(),
     gapLoserPatchNames_(),
     gapRing1MaxLayers_(1),
@@ -588,6 +591,18 @@ void refineBoundaryLayers::readSettings
                 refLayers.cfmitchV52aFrontCensus_ = true;
         }
 
+        // Previously the census unconditionally ran V5.9a as well. Keep
+        // those settings reproducible when reading existing dictionaries.
+        // An explicit false gives read-only inspection (without front caps).
+        refLayers.repairLayerRows_ = bndLayers.lookupOrDefault<Switch>
+        (
+            "repairLayerRows", refLayers.cfmitchV52aFrontCensus_
+        );
+        if( refLayers.repairLayerRows_ && !bndLayers.found("repairLayerRows") )
+            Info << "Sheet row repair enabled by the legacy front settings. "
+                 << "Set boundaryLayers/repairLayerRows false to skip row moves."
+                 << endl;
+
         if( bndLayers.found("cfmitchV57QuadFanEscape") )
         {
             refLayers.cfmitchV57QuadFanEscape_ =
@@ -746,9 +761,47 @@ void refineBoundaryLayers::readSettings
 
 void refineBoundaryLayers::setQualityMaxLayersAtFaces
 (
-    const Map<label>& caps
+    const Map<label>& asked
 )
 {
+    // A layer cell at a sharp edge has two wall faces. One left whole and the
+    // other cut cannot be made (the cell is rejected, and with it the split of
+    // every layer cell): both stay whole.
+    Map<label> caps(asked);
+    if( mesh_.boundaries().size() )
+    {
+        const labelList& owner = mesh_.owner();
+        const cellListPMG& cells = mesh_.cells();
+        const label start = mesh_.boundaries()[0].patchStart();
+        const label nBnd = label(mesh_.faces().size()) - start;
+        label nBoth = 0;
+        forAllConstIter(Map<label>, asked, it)
+        {
+            if( it() != 1 || it.key() < 0 || it.key() >= nBnd )
+                continue;
+            const cell& c = cells[owner[start + it.key()]];
+            forAll(c, cfI)
+            {
+                const label bfI = c[cfI] - start;
+                if( bfI < 0 || bfI >= nBnd )
+                    continue;
+                if( !caps.found(bfI) )
+                {
+                    caps.insert(bfI, 1);
+                    ++nBoth;
+                }
+                else if( caps[bfI] > 1 )
+                {
+                    caps[bfI] = 1;
+                    ++nBoth;
+                }
+            }
+        }
+        if( nBoth )
+            Info<< "Layer split: " << nBoth << " more wall faces stay whole,"
+                << " of layer cells with two wall faces" << endl;
+    }
+
     label nImported = 0;
     label nAdded = 0;
     label nLowered = 0;

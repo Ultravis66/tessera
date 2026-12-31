@@ -66,7 +66,7 @@ export async function run(ctx, app) {
     t.check(t.one('[data-path="physics.flow"]').value === 'compressible', 'the flow now carries temperature');
     const shared = t.all('details.bpatch', panel).find((d) => d.dataset.patch === 'region0_to_solid_interface');
     t.check(!!shared && /heat to solid/.test(t.one('summary', shared).textContent), 'the shared wall is listed as a wall with its heat going to the solid');
-    t.check(!t.one('#solveAddSolid'), 'a case that has a solid does not offer another');
+    t.check(/further solid wall/.test((t.one('#solveAddSolid') || {}).textContent), 'a case that has a solid offers a further one');
     let refused = '';
     try { await ctx.post('tool/run_mesh', { case: S.case, overwrite: true, threads: 1 }); } catch (e) { refused = e.message; }
     t.check(/not meshed itself/.test(refused), 'the mesher refuses to run on the new case (it would lose the solid)');

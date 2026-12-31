@@ -32,6 +32,7 @@ Description
 #include "decomposeFaces.H"
 #include "labelLongList.H"
 #include "polyMeshGenChecks.H"
+#include "parallelLists.H"
 
 //#define DEBUGDecompose
 
@@ -129,58 +130,41 @@ void decomposeCells::decomposeMesh(const boolList& decomposeCell)
     label nSafeRequested = 0;
     label nUnsafeRequested = 0;
 
+    // (each cell for itself, on all threads; what they all look at is made before)
+    mesh_.addressingData().faceCentres();
+    mesh_.addressingData().faceAreas();
+    List<scalar> smallestChild(decomposeCell.size(), GREAT);
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(listThreads(decomposeCell.size())) schedule(dynamic, 100)
+    # endif
     forAll(decomposeCell, cellI)
     {
         if( !decomposeCell[cellI] )
             continue;
 
         point apex(point::zero);
-        scalar relativeMargin = -GREAT;
-
-        if
-        (
-            findValidPyramidApex
-            (
-                cellI,
-                apex,
-                relativeMargin
-            )
-        )
-        {
-            scalar minChildVolume = GREAT;
-
-            if
-            (
-                exactPyramidChildrenPositive
-                (
-                    cellI,
-                    apex,
-                    minChildVolume
-                )
-            )
-            {
-                apexSafe[cellI] = true;
-                apexMargin[cellI] = relativeMargin;
-                ++nSafeRequested;
-            }
-            else
-            {
-                apexMargin[cellI] = relativeMargin;
-                ++nUnsafeRequested;
-
-                Info
-                    << "[DECOMPOSE_EXACT_CHILD_REJECT]"
-                    << " cell=" << cellI
-                    << " apexMargin=" << relativeMargin
-                    << " minChildVolume=" << minChildVolume
-                    << endl;
-            }
-        }
+        if( findValidPyramidApex(cellI, apex, apexMargin[cellI]) )
+            apexSafe[cellI] = exactPyramidChildrenPositive(cellI, apex, smallestChild[cellI]);
         else
+            smallestChild[cellI] = -GREAT;
+    }
+    forAll(decomposeCell, cellI)
+    {
+        if( !decomposeCell[cellI] )
+            continue;
+        if( apexSafe[cellI] )
         {
-            apexMargin[cellI] = relativeMargin;
-            ++nUnsafeRequested;
+            ++nSafeRequested;
+            continue;
         }
+        ++nUnsafeRequested;
+        if( smallestChild[cellI] > -GREAT )
+            Info
+                << "[DECOMPOSE_EXACT_CHILD_REJECT]"
+                << " cell=" << cellI
+                << " apexMargin=" << apexMargin[cellI]
+                << " minChildVolume=" << smallestChild[cellI]
+                << endl;
     }
 
 
@@ -249,7 +233,27 @@ void decomposeCells::decomposeMesh(const boolList& decomposeCell)
     label nUnresolvedPrint = 0;
 
 
-    forAll(cells, cellI)
+    // (the few cells with a neighbour met twice)
+    std::vector<label> withPairs;
+    gatherInOrder<label>(cells.size(), withPairs, [&](const label cellI, std::vector<label>& mine)
+    {
+        const cell& c = cells[cellI];
+        DynList<label, 64> met;
+        forAll(c, cfI)
+        {
+            if( c[cfI] >= nInternalFaces )
+                continue;
+            const label other = owner[c[cfI]] == cellI ? neighbour[c[cfI]] : owner[c[cfI]];
+            if( met.contains(other) )
+            {
+                mine.push_back(cellI);
+                return;
+            }
+            met.append(other);
+        }
+    });
+
+    for(const label cellI : withPairs)
     {
         const cell& c = cells[cellI];
 

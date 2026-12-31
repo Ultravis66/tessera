@@ -1,0 +1,6 @@
+face,patch,owner,edge,start_vertex,end_vertex,other_face,other_patch,other_owner,other_failed,blocked_all_scales,distance_um,limit_30_um,limit_50_um,limit_70_um,neighbour_dot,edge_length_um,side_faces,sides_on_edge,owner_faces,other_owner_faces,other_vertices,disjoint_neighbours,largest_disjoint_group,other_disjoint_neighbours,other_largest_disjoint_group,first_filter
+45403405,blades,13927311,0,10489680,10489676,45403408,blades,13927397,False,False,0.800173,15.462259,14.03694,11.574296,0.988635,383.287017,1,1,16,6,4,5,5,1,1,inspect column
+45403405,blades,13927311,1,10489676,10489710,45403403,blades,13927310,False,False,2.07986,19.201802,17.398687,14.329774,0.987781,851.50206,1,1,16,9,4,5,5,1,4,inspect column
+45403405,blades,13927311,2,10489710,10489708,45403390,blades,13927578,False,False,1.57696,17.660255,16.033689,13.223597,0.987346,695.994589,1,1,16,5,3,5,5,1,1,inspect column
+45403405,blades,13927311,3,10489708,10489709,45403406,blades,13927580,False,True,25.81888,17.530749,15.871964,13.057091,0.997574,469.546189,1,1,16,9,4,5,5,1,4,inspect column
+45403405,blades,13927311,4,10489709,10489680,45219209,hub,13927311,False,False,2.884934,18.303453,16.610452,13.696615,0.155165,967.750355,0,0,16,16,4,5,5,5,5,different patch

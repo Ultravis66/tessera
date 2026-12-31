@@ -161,7 +161,7 @@ meshSurfaceOptimizer::~meshSurfaceOptimizer()
 void meshSurfaceOptimizer::removeUserConstraints()
 {
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 100)
+    # pragma omp parallel for schedule(dynamic, 100) if( vertexType_.size() > 20000 )
     # endif
     forAll(vertexType_, bpI)
         vertexType_[bpI] &= ~LOCKED;

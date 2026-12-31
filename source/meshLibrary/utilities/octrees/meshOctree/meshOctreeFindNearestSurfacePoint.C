@@ -29,6 +29,9 @@ Description
 #include "triSurf.H"
 #include "demandDrivenData.H"
 #include "helperFunctions.H"
+#include "threadBudget.H"
+#include "scopeTimer.H"
+#include "mathematicalConstants.H"
 #include "HashSet.H"
 
 // #define DEBUGSearch
@@ -40,6 +43,8 @@ Description
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
+#include <limits>
 
 // * * * * * * * * * * * * * * * * Local helpers * * * * * * * * * * * * * * //
 
@@ -92,10 +97,32 @@ namespace Foam
 
 namespace
 {
-    //- Limit noisy nearest-surface boundary-region warnings.
-    //- These can fire thousands of times during BL/contact projection.
-    static label nBoundaryRegionWarnings = 0;
-    static const label maxBoundaryRegionWarnings = 5;
+    // Searches run concurrently during layer projection and repair.
+    // Once the limit is reached, even frequent misses avoid the lock.
+    void warnBoundaryRegion(const point& p,bool found,label region,bool details)
+    {
+        static std::atomic<label> count{0};
+        constexpr label limit=5;
+        if( count.load(std::memory_order_relaxed)>=limit ) return;
+        # ifdef USE_OMP
+        # pragma omp critical(meshOctreeBoundaryWarning)
+        # endif
+        {
+            const label n=count.load(std::memory_order_relaxed);
+            if( n<limit )
+            {
+                Warning << "Could not find a boundary region for vertex "
+                        << p << endl;
+                if( details )
+                    Warning << "Found " << found << " and region "
+                            << region << endl;
+                if( n+1==limit )
+                    Warning << "(further boundary-region warnings suppressed)"
+                            << endl;
+                count.store(n+1,std::memory_order_relaxed);
+            }
+        }
+    }
 }
 
 // * * * * * * * * * * * * * Boxes with many leaves  * * * * * * * * * * * * //
@@ -137,6 +164,184 @@ namespace
         static const bool on = std::getenv("CFMESH_NEAREST_CHECK") != nullptr;
         return on;
     }
+
+    //- How far the point nearestPointOnTheTriangle gives may lie outside
+    //- the triangle's bounding box: rounding, far less than this
+    inline scalar boxTolerance(const boundBox& rootBox)
+    {
+        return 1e-9*Foam::max(cmptMax(cmptMag(rootBox.min())), cmptMax(cmptMag(rootBox.max())));
+    }
+
+    //- Is the triangle degenerate, or near enough that
+    //- nearestPointOnTheTriangle may take it for one? Its nearest point is
+    //- then taken on the line through an edge, which can lie off its box.
+    //- (det as there; the room is far more than its rounding)
+    inline bool mayBeDegenerate(const point& a, const point& b, const point& c)
+    {
+        const vector v0 = b - a;
+        const vector v1 = c - a;
+        const scalar d00 = (v0 & v0);
+        const scalar d11 = (v1 & v1);
+        const scalar d01 = (v0 & v1);
+        return
+            d00 * d11 < 1e-200
+         || Foam::mag(d00 * d11 - d01 * d01) <= 1e-6 * d00 * d11;
+    }
+
+    //- The point of a triangle nearest to p, inside the triangle's box
+    //- whatever its shape. (nearestPointOnTheTriangle takes the edge that
+    //- the plane of the triangle says, and next to an obtuse corner the
+    //- nearest point can lie on the other one: it gave the corner, too far.
+    //- And the nearest point of a sliver could lie off its box, so that every
+    //- search had to look at every sliver.)
+    inline point nearestOnTriangle(const point& a, const point& b, const point& c, const point& p)
+    {
+        const vector ab = b - a, ac = c - a, ap = p - a;
+        if( mayBeDegenerate(a, b, c) )
+        {
+            //- the nearest of its edges, or of its inside where that can be told
+            point best(a);
+            scalar least(Foam::magSqr(ap));
+            const auto take = [&](const point& q)
+            {
+                const scalar dSq = Foam::magSqr(q - p);
+                if( dSq < least ) { least = dSq; best = q; }
+            };
+            const auto edge = [&](const point& from, const vector& e)
+            {
+                const scalar eSq = (e & e);
+                const scalar u = eSq > VSMALL ? ((p - from) & e)/eSq : scalar(0);
+                take(from + Foam::max(scalar(0), Foam::min(scalar(1), u))*e);
+            };
+            edge(a, ab);
+            edge(a, ac);
+            edge(b, c - b);
+            const scalar d00 = (ab & ab), d11 = (ac & ac), d01 = (ab & ac);
+            const scalar d02 = (ab & ap), d12 = (ac & ap), det = d00*d11 - d01*d01;
+            if( det > 1e-14*d00*d11 && det > VSMALL )
+            {
+                const scalar u = (d11*d02 - d01*d12)/det, v = (d00*d12 - d01*d02)/det;
+                if( u >= 0 && v >= 0 && u + v <= 1 ) take(a + u*ab + v*ac);
+            }
+            return best;
+        }
+
+        const scalar d1 = (ab & ap), d2 = (ac & ap);
+        if( d1 <= 0 && d2 <= 0 ) return a;
+        const vector bp = p - b;
+        const scalar d3 = (ab & bp), d4 = (ac & bp);
+        if( d3 >= 0 && d4 <= d3 ) return b;
+        const scalar vc = d1*d4 - d3*d2;
+        if( vc <= 0 && d1 >= 0 && d3 <= 0 ) return a + (d1/(d1 - d3))*ab;
+        const vector cp = p - c;
+        const scalar d5 = (ab & cp), d6 = (ac & cp);
+        if( d6 >= 0 && d5 <= d6 ) return c;
+        const scalar vb = d5*d2 - d1*d6;
+        if( vb <= 0 && d2 >= 0 && d6 <= 0 ) return a + (d2/(d2 - d6))*ac;
+        const scalar va = d3*d6 - d5*d4;
+        if( va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0 )
+            return b + ((d4 - d3)/((d4 - d3) + (d5 - d6)))*(c - b);
+        const scalar all = 1/(va + vb + vc);
+        return a + (vb*all)*ab + (vc*all)*ac;
+    }
+
+    inline point nearestOnTriangle(const triSurf& surface, const label t, const point& p)
+    {
+        const pointField& pts = surface.points();
+        const labelledTri& tri = surface[t];
+        return nearestOnTriangle(pts[tri[0]], pts[tri[1]], pts[tri[2]], p);
+    }
+
+    //- Can triangle tI be nearer to p than limitSq? Not when its bounding
+    //- box, widened by tol, is not nearer. Only a triangle strictly nearer
+    //- than the best replaces it, so one passed over here would not have
+    //- been taken: the result is the same, without the cost of its nearest
+    //- point. (A degenerate triangle is always looked at: its nearest point
+    //- is taken on the line through an edge, which can lie off the box.)
+    inline bool mayBeNearer
+    (
+        const triSurf& surface,
+        const label tI,
+        const point& p,
+        const scalar tol,
+        const scalar limitSq
+    )
+    {
+        const pointField& pts = surface.points();
+        const labelledTri& tri = surface[tI];
+        const point& a = pts[tri[0]];
+        const point& b = pts[tri[1]];
+        const point& c = pts[tri[2]];
+
+        scalar dSq(0.0);
+        for(direction k=0;k<3;++k)
+        {
+            const scalar lo = Foam::min(a[k], Foam::min(b[k], c[k])) - tol;
+            const scalar hi = Foam::max(a[k], Foam::max(b[k], c[k])) + tol;
+            const scalar g =
+                Foam::max(Foam::max(lo - p[k], p[k] - hi), scalar(0));
+            dSq += g * g;
+        }
+        if( dSq * (1.0 - 1e-12) < limitSq )
+            return true;
+
+        return mayBeDegenerate(a, b, c);
+    }
+
+    //- the same for nearestOnTriangle, which never leaves the triangle's box;
+    //- one as far as the limit counts as well
+    inline bool mayBeAsNear
+    (
+        const triSurf& surface,
+        const label tI,
+        const point& p,
+        const scalar tol,
+        const scalar limitSq
+    )
+    {
+        const pointField& pts = surface.points();
+        const labelledTri& tri = surface[tI];
+        const point& a = pts[tri[0]];
+        const point& b = pts[tri[1]];
+        const point& c = pts[tri[2]];
+
+        scalar dSq(0.0);
+        for(direction k=0;k<3;++k)
+        {
+            const scalar lo = Foam::min(a[k], Foam::min(b[k], c[k])) - tol;
+            const scalar hi = Foam::max(a[k], Foam::max(b[k], c[k])) + tol;
+            const scalar g =
+                Foam::max(Foam::max(lo - p[k], p[k] - hi), scalar(0));
+            dSq += g * g;
+        }
+        return dSq * (1.0 - 1e-12) <= limitSq;
+    }
+
+
+    //- the regions of a mask as the bits of searchNode::regions
+    inline unsigned long long regionBits(const boolList* regionMask)
+    {
+        if( !regionMask )
+            return ~0ULL;
+
+        //- (64 regions at a time: a car has 550, and this is asked before
+        //- every search)
+        const boolList& mask = *regionMask;
+        const label n = mask.size(), whole = n - n%64;
+        unsigned char any[64] = {0};
+        for(label r=0;r<whole;r+=64)
+            for(label i=0;i<64;++i)
+                any[i] |= mask.begin()[r + i];
+        for(label r=whole;r<n;++r)
+            any[r - whole] |= mask[r];
+
+        unsigned long long bits(0);
+        for(label i=0;i<64;++i)
+            bits |= (unsigned long long)(any[i] != 0) << i;
+
+        return bits;
+    }
+
 
     //- The triangles below a cube: those nearer to p than distSq, the
     //- nearest of them kept. A cube is left out when it holds no triangle,
@@ -341,7 +546,595 @@ label meshOctree::treeSearchesWrong()
     return nTreeWrong;
 }
 
+// * * * * * * * * * * * * * * * Kept cubes  * * * * * * * * * * * * * * * * //
+//
+// The cubes that hold triangles, each with the bounds and the regions of what
+// lies in it: a search for the nearest triangle goes down these and leaves out
+// all that is farther than the best so far. The bounds are those of the
+// triangles within the cube, not of the whole triangles: a flat wall of two
+// triangles lies in thousands of cubes, and each of them had the size of the
+// wall. The nearest point of a triangle lies in one of the cubes that hold it.
+
+void meshOctree::keepSearchTree(const bool on) const
+{
+    static std::atomic<unsigned long long> nTrees(0);
+    std::vector<searchNode>().swap(searchNodes_);
+    searchTreeNumber_ = ++nTrees;
+
+    if
+    (
+        !on || Pstream::parRun() || !initialCubePtr_
+     || !initialCubePtr_->hasContainedElements()
+    )
+        return;
+
+    scopeTimer timer_("octree: cubes for the searches");
+    const pointField& pts = surface_.points();
+    std::vector<searchNode>& nodes = searchNodes_;
+    const scalar room = boxTolerance(rootBox_) + 1e-9*mag(rootBox_.max() - rootBox_.min());
+
+    auto newNode = [](std::vector<searchNode>& to, const meshOctreeCube* c)
+    {
+        searchNode nd;
+        nd.cube = c;
+        nd.regions = 0;
+        nd.region = -1;
+        for(direction k=0;k<3;++k)
+        {
+            nd.lo[k] = std::numeric_limits<float>::infinity();
+            nd.hi[k] = -std::numeric_limits<float>::infinity();
+        }
+        nd.child = -1;
+        nd.nLeaves = 0;
+        nd.nChildren = 0;
+        to.push_back(nd);
+    };
+
+    //- the triangles of a leaf
+    auto fillLeaf = [&](searchNode& nd)
+    {
+        const meshOctreeCube* c = nd.cube;
+        nd.nLeaves = 1;
+
+        point lo(VGREAT, VGREAT, VGREAT), hi(-VGREAT, -VGREAT, -VGREAT);
+        boundBox box;
+        c->cubeBox(rootBox_, box.min(), box.max());
+        const VRWGraph& ct = c->slotPtr()->containedTriangles_;
+        const constRow el = ct[c->containedElements()];
+        forAll(el, i)
+        {
+            const labelledTri& tri = surface_[el[i]];
+            nd.regions |= 1ULL << (tri.region() & 63);
+            nd.region = i == 0 || nd.region == tri.region() ? label(tri.region()) : label(-1);
+            for(label k=0;k<3;++k)
+            {
+                lo = Foam::min(lo, pts[tri[k]]);
+                hi = Foam::max(hi, pts[tri[k]]);
+            }
+        }
+
+        for(direction k=0;k<3;++k)
+        {
+            //- (what lies in the cube; all of it where the octree ends, and in
+            //- the direction across a flat one)
+            if( !(isQuadtree_ && k == 2) )
+            {
+                if( box.min()[k] > rootBox_.min()[k] + room ) lo[k] = Foam::max(lo[k], box.min()[k] - room);
+                if( box.max()[k] < rootBox_.max()[k] - room ) hi[k] = Foam::min(hi[k], box.max()[k] + room);
+            }
+            if( lo[k] <= hi[k] )
+            {
+                nd.lo[k] = std::nextafter
+                (
+                    float(lo[k]), -std::numeric_limits<float>::infinity()
+                );
+                nd.hi[k] = std::nextafter
+                (
+                    float(hi[k]), std::numeric_limits<float>::infinity()
+                );
+            }
+        }
+    };
+
+    //- the cubes below one follow each other, in the order of
+    //- dataLeavesInBox: those that hold triangles, but not the cube itself
+    auto open = [&](std::vector<searchNode>& in, const label n)
+    {
+        const meshOctreeCube* c = in[n].cube;
+        const label first = label(in.size());
+        for(label scI=0;scI<8;++scI)
+        {
+            const meshOctreeCube* sub = c->subCube(scI);
+            if( sub && sub != c && sub->hasContainedElements() )
+                newNode(in, sub);
+        }
+        in[n].child = first;
+        in[n].nChildren = label(in.size()) - first;
+    };
+
+    auto gather = [](std::vector<searchNode>& in, const label n)
+    {
+        searchNode& nd = in[n];
+        for(label i=0;i<nd.nChildren;++i)
+        {
+            const searchNode& kid = in[nd.child + i];
+            nd.regions |= kid.regions;
+            nd.region = i == 0 || nd.region == kid.region ? kid.region : label(-1);
+            nd.nLeaves += kid.nLeaves;
+            for(direction k=0;k<3;++k)
+            {
+                nd.lo[k] = Foam::min(nd.lo[k], kid.lo[k]);
+                nd.hi[k] = Foam::max(nd.hi[k], kid.hi[k]);
+            }
+        }
+    };
+
+    //- the cubes from the top down until there are enough of them to share
+    //- out; what lies below each is made by one thread, and put after them in
+    //- their order: the same tree with any number of threads. (Made by one
+    //- thread, 0.35 s for a car of 2.4 million triangles, and it is made for
+    //- each cut and each check of the wall: 53 times in one mesh.)
+    //- A cube always comes after the one it lies in.
+    newNode(nodes, initialCubePtr_);
+    label nOpened(0);
+    for(;nOpened<label(nodes.size()) && nodes.size() < 2048;++nOpened)
+        if( !nodes[nOpened].cube->isLeaf() )
+            open(nodes, nOpened);
+
+    const label nTop = label(nodes.size());
+    std::vector<std::vector<searchNode>> below(nTop - nOpened);
+    std::vector<size_t> start(nTop - nOpened + 1, 0);
+    # ifdef USE_OMP
+    # pragma omp parallel num_threads(threadBudget::requested()) if( nTop > 256 )
+    # endif
+    {
+        # ifdef USE_OMP
+        # pragma omp for schedule(dynamic, 8)
+        # endif
+        for(label n=0;n<nTop;++n)
+        {
+            if( nodes[n].cube->isLeaf() )
+            {
+                fillLeaf(nodes[n]);
+                continue;
+            }
+            if( n < nOpened )
+                continue;
+
+            std::vector<searchNode>& own = below[n - nOpened];
+            own.push_back(nodes[n]);
+            for(label i=0;i<label(own.size());++i)
+            {
+                if( own[i].cube->isLeaf() )
+                    fillLeaf(own[i]);
+                else
+                    open(own, i);
+            }
+            for(label i=label(own.size())-1;i>=0;--i)
+                if( own[i].child >= 0 )
+                    gather(own, i);
+        }
+
+        # ifdef USE_OMP
+        # pragma omp single
+        # endif
+        {
+            start[0] = nodes.size();
+            for(size_t i=0;i<below.size();++i)
+                start[i + 1] = start[i] + (below[i].empty() ? 0 : below[i].size() - 1);
+            nodes.resize(start.back());
+        }
+
+        # ifdef USE_OMP
+        # pragma omp for schedule(dynamic, 8)
+        # endif
+        for(label b=0;b<label(below.size());++b)
+        {
+            std::vector<searchNode>& own = below[b];
+            if( own.empty() )
+                continue;
+            for(size_t i=0;i<own.size();++i)
+            {
+                if( own[i].child >= 0 )
+                    own[i].child += label(start[b]) - 1;
+                nodes[i ? start[b] + i - 1 : size_t(nOpened + b)] = own[i];
+            }
+            std::vector<searchNode>().swap(own);
+        }
+    }
+    for(label n=nOpened-1;n>=0;--n)
+        if( nodes[n].child >= 0 )
+            gather(nodes, n);
+}
+
+scalar meshOctree::nearestLeafDistance
+(
+    const point& p,
+    const boolList* regionMask,
+    const unsigned long long maskBits
+) const
+{
+    label n(0);
+    while( searchNodes_[n].child >= 0 )
+    {
+        const searchNode& nd = searchNodes_[n];
+        label next(-1);
+        scalar least(VGREAT);
+        for(label i=0;i<nd.nChildren;++i)
+        {
+            const searchNode& kid = searchNodes_[nd.child + i];
+            if( kid.holdsNone(regionMask, maskBits) )
+                continue;
+            scalar dSq(0.0);
+            for(direction k=0;k<3;++k)
+            {
+                const scalar g =
+                    Foam::max
+                    (
+                        Foam::max(scalar(kid.lo[k]) - p[k], p[k] - scalar(kid.hi[k])),
+                        scalar(0)
+                    );
+                dSq += g * g;
+            }
+            if( next < 0 || dSq < least )
+            {
+                next = nd.child + i;
+                least = dSq;
+            }
+        }
+        if( next < 0 )
+            return VGREAT;
+        n = next;
+    }
+
+    const meshOctreeCube& leaf = *searchNodes_[n].cube;
+    const scalar tol = boxTolerance(rootBox_);
+    scalar best(VGREAT);
+    const VRWGraph& ct = leaf.slotPtr()->containedTriangles_;
+    const constRow el = ct[leaf.containedElements()];
+    forAll(el, tI)
+    {
+        if( regionMask && !(*regionMask)[surface_[el[tI]].region()] )
+            continue;
+        if( mayBeAsNear(surface_, el[tI], p, tol, best) )
+            best = Foam::min(best, Foam::magSqr(nearestOnTriangle(surface_, el[tI], p) - p));
+    }
+
+    return best;
+}
+
+// * * * * * * * * * * * * * * Which way they face * * * * * * * * * * * * * //
+//
+// Is anything near a triangle that faces it? Asked for each triangle of the
+// walls with layers, by up to 15 searches for the nearest triangle from points
+// above it, though next to nearly all of them there is nothing but the wall
+// they lie on. The directions are put in 54 groups, nine to each side of a cube.
+
+namespace
+{
+    struct facingGroups
+    {
+        vector at[54];
+        scalar radius[54];
+
+        facingGroups()
+        {
+            for(label side=0;side<6;++side)
+                for(label i=0;i<3;++i)
+                    for(label j=0;j<3;++j)
+                    {
+                        const auto dir = [&](const scalar u, const scalar v)
+                        {
+                            vector d;
+                            d[side/2] = side%2 ? -1 : 1;
+                            d[(side/2 + 1)%3] = u;
+                            d[(side/2 + 2)%3] = v;
+                            return vector(d/mag(d));
+                        };
+                        const label g = 9*side + 3*i + j;
+                        const scalar u = (2*i - 2)/3.0, v = (2*j - 2)/3.0;
+                        at[g] = dir(u, v);
+                        radius[g] = 0;
+                        for(label c=0;c<4;++c)
+                            radius[g] = Foam::max
+                            (
+                                radius[g],
+                                std::acos(Foam::min(scalar(1), at[g] & dir(u + (c%2 ? 1 : -1)/3.0, v + (c/2 ? 1 : -1)/3.0)))
+                            );
+                        radius[g] += 1e-6;
+                    }
+        }
+
+        static label of(const vector& n)
+        {
+            label k(0);
+            if( mag(n[1]) > mag(n[k]) ) k = 1;
+            if( mag(n[2]) > mag(n[k]) ) k = 2;
+            const scalar m = mag(n[k]);
+            const auto third = [&](const scalar x)
+            {
+                return Foam::max(label(0), Foam::min(label(2), label(1.5*(x/m + 1))));
+            };
+            return 9*(2*k + (n[k] < 0 ? 1 : 0)) + 3*third(n[(k + 1)%3]) + third(n[(k + 2)%3]);
+        }
+    };
+
+    const facingGroups& facing()
+    {
+        static const facingGroups groups;
+        return groups;
+    }
+}
+
+void meshOctree::searchTreeFacing
+(
+    const std::vector<vector>& normals,
+    std::vector<unsigned long long>& groups
+) const
+{
+    const label nNodes = label(searchNodes_.size());
+    groups.assign(nNodes, 0);
+
+    # ifdef USE_OMP
+    # pragma omp parallel for num_threads(threadBudget::requested()) schedule(dynamic, 256)
+    # endif
+    for(label n=0;n<nNodes;++n)
+    {
+        const searchNode& nd = searchNodes_[n];
+        if( nd.child >= 0 )
+            continue;
+        const VRWGraph& ct = nd.cube->slotPtr()->containedTriangles_;
+        const constRow el = ct[nd.cube->containedElements()];
+        forAll(el, i)
+            if( el[i] < label(normals.size()) && mag(normals[el[i]]) >= VSMALL )
+                groups[n] |= 1ULL << facingGroups::of(normals[el[i]]);
+    }
+
+    //- (a cube comes after the one it lies in)
+    for(label n=nNodes-1;n>=0;--n)
+        for(label i=0;i<searchNodes_[n].nChildren;++i)
+            groups[n] |= groups[searchNodes_[n].child + i];
+}
+
+unsigned long long meshOctree::facingGroupsAgainst(const vector& n, const scalar cosMost)
+{
+    const facingGroups& all = facing();
+    const scalar cone = std::acos(cosMost);
+    unsigned long long groups(0);
+    for(label g=0;g<54;++g)
+        if( cone + all.radius[g] >= constant::mathematical::pi || (all.at[g] & n) <= -std::cos(cone + all.radius[g]) )
+            groups |= 1ULL << g;
+    return groups;
+}
+
+bool meshOctree::mayFace
+(
+    const boundBox& bb,
+    const point& from,
+    const vector& n,
+    const std::vector<unsigned long long>& groups,
+    const unsigned long long wanted,
+    const boolList* regionMask,
+    const unsigned long long regionMaskBits
+) const
+{
+    if( searchNodes_.empty() || groups.size() != searchNodes_.size() )
+        return true;
+
+    DynList<label, 256> stack;
+    stack.append(0);
+    while( stack.size() )
+    {
+        const label at = stack.removeLastElement();
+        const searchNode& nd = searchNodes_[at];
+        if( !(groups[at] & wanted) || nd.holdsNone(regionMask, regionMaskBits) )
+            continue;
+
+        //- (nothing of it in the box, or ahead)
+        bool apart(false);
+        scalar ahead(0);
+        for(direction k=0;k<3;++k)
+        {
+            const scalar lo = nd.lo[k], hi = nd.hi[k];
+            if( lo > bb.max()[k] || hi < bb.min()[k] )
+                apart = true;
+            ahead += Foam::max((lo - from[k])*n[k], (hi - from[k])*n[k]);
+        }
+        if( apart || ahead < 0 )
+            continue;
+
+        if( nd.child < 0 )
+            return true;
+
+        for(label i=nd.nChildren-1;i>=0;--i)
+            stack.append(nd.child + i);
+    }
+
+    return false;
+}
+
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// * * * * * * * * * * * * * One walk down the kept cubes * * * * * * * * * * //
+//
+// The triangle nearest to p wherever it lies, but none farther than the root of
+// limitSq. Of several equally near (a point over an edge) the one with the
+// lowest number: the answer depends neither on the way down the tree nor on the
+// bound the walk begins with. So any triangle at hand may give that bound: the
+// last one this thread found, for the points asked about in turn lie next to
+// each other (some five on every edge the cut crosses).
+
+void meshOctree::findNearestDownTree
+(
+    point& nearest,
+    scalar& distSq,
+    label& nearestTriangle,
+    label& region,
+    const point& p,
+    const scalar limitSq,
+    const boolList* regionMask
+) const
+{
+    struct foundLast
+    {
+        unsigned long long tree = 0;
+        label triangle = -1;
+        point p = point::zero;
+        scalar cube = 0;
+    };
+    static thread_local foundLast mine;
+    foundLast& last = mine;
+
+    const unsigned long long maskBits = regionBits(regionMask);
+    const scalar tol = boxTolerance(rootBox_);
+    scalar best(limitSq);
+
+    bool bounded(false);
+    if
+    (
+        last.tree == searchTreeNumber_
+     && (!regionMask || (*regionMask)[surface_[last.triangle].region()])
+    )
+    {
+        best = Foam::min(best, Foam::magSqr(nearestOnTriangle(surface_, last.triangle, p) - p));
+        bounded = Foam::magSqr(p - last.p) < sqr(last.cube);
+    }
+    if( !bounded )
+        best = Foam::min(best, nearestLeafDistance(p, regionMask, maskBits));
+
+    const auto away = [&](const searchNode& nd)
+    {
+        scalar dSq(0.0);
+        for(direction k=0;k<3;++k)
+        {
+            const scalar g = Foam::max
+            (
+                Foam::max(scalar(nd.lo[k]) - p[k], p[k] - scalar(nd.hi[k])),
+                scalar(0)
+            );
+            dSq += g * g;
+        }
+        return dSq * (1.0 - 1e-12);
+    };
+
+    label taken(-1), foundIn(-1);
+    for(label attempt=0;attempt<2 && taken<0;++attempt)
+    {
+        //- (the bound came from a triangle, so one is found. Should the cube
+        //- that holds its nearest point not list it: again, without it)
+        if( attempt )
+            best = limitSq;
+
+        //- a wall of large triangles is met again in every cube: the last few
+        //- looked at are known
+        label seen[16];
+        for(label i=0;i<16;++i)
+            seen[i] = -1;
+
+        //- (the nearer of two cubes first. Seven stay behind at each level, and
+        //- there are 31 at the most)
+        struct waiting { label node; scalar dSq; };
+        waiting stack[256];
+        label nWaiting(0);
+        if( !searchNodes_[0].holdsNone(regionMask, maskBits) )
+            stack[nWaiting++] = waiting{0, 0.0};
+        while( nWaiting )
+        {
+            const waiting w = stack[--nWaiting];
+            if( w.dSq > best )
+                continue;
+            const searchNode& nd = searchNodes_[w.node];
+
+            if( nd.child >= 0 )
+            {
+                label nearestKid(-1);
+                for(label i=nd.child;i<nd.child+nd.nChildren;++i)
+                {
+                    const searchNode& kid = searchNodes_[i];
+                    if( kid.holdsNone(regionMask, maskBits) )
+                        continue;
+                    const scalar dSq = away(kid);
+                    if( dSq > best )
+                        continue;
+                    stack[nWaiting] = waiting{i, dSq};
+                    if( nearestKid < 0 || dSq < stack[nearestKid].dSq )
+                        nearestKid = nWaiting;
+                    ++nWaiting;
+                }
+                if( nearestKid >= 0 )
+                    std::swap(stack[nearestKid], stack[nWaiting - 1]);
+                continue;
+            }
+
+            const VRWGraph& ct = nd.cube->slotPtr()->containedTriangles_;
+            const constRow el = ct[nd.cube->containedElements()];
+            forAll(el, tI)
+            {
+                const label t = el[tI];
+                if( seen[t & 15] == t )
+                    continue;
+                seen[t & 15] = t;
+                if( regionMask && nd.region < 0 && !(*regionMask)[surface_[t].region()] )
+                    continue;
+                if( !mayBeAsNear(surface_, t, p, tol, best) )
+                    continue;
+
+                const point q = nearestOnTriangle(surface_, t, p);
+                const scalar dSq = Foam::magSqr(q - p);
+                if( dSq < best || (dSq == best && (taken < 0 || t < taken)) )
+                {
+                    best = dSq;
+                    nearest = q;
+                    taken = t;
+                    foundIn = w.node;
+                }
+            }
+        }
+        if( best == limitSq && taken < 0 )
+            break;
+    }
+
+    if( taken < 0 )
+        return;
+
+    distSq = best;
+    nearestTriangle = taken;
+    region = surface_[taken].region();
+
+    if( nearestCheck() )
+    {
+        //- debugging: compare with every triangle of the regions asked for
+        scalar least(VGREAT);
+        label first(-1);
+        forAll(surface_, t)
+            if( !regionMask || (*regionMask)[surface_[t].region()] )
+            {
+                const scalar dSq = Foam::magSqr(nearestOnTriangle(surface_, t, p) - p);
+                if( dSq < least ) { least = dSq; first = t; }
+            }
+        ++nTreeChecked;
+        if( least != distSq || first != taken )
+        {
+            if( ++nTreeWrong <= 5 )
+            {
+                # ifdef USE_OMP
+                # pragma omp critical(meshOctreeNearestCheck)
+                # endif
+                Info<< "Nearest search down the tree: at " << p
+                    << " distance " << Foam::sqrt(distSq) << " to " << taken
+                    << ", by every triangle " << Foam::sqrt(least) << " to " << first << endl;
+            }
+        }
+    }
+
+    if( last.tree != searchTreeNumber_ || last.triangle != taken )
+    {
+        last.tree = searchTreeNumber_;
+        last.triangle = taken;
+        last.cube = searchNodes_[foundIn].cube->size(rootBox_);
+    }
+    last.p = p;
+}
 
 void meshOctree::findNearestSurfacePoint
 (
@@ -355,6 +1148,29 @@ void meshOctree::findNearestSurfacePoint
     const boolList* regionMask
 ) const
 {
+    //- (with the cubes kept the nearest of all costs less than one of the
+    //- boxes below. Ten widenings of the box reach a thousand cells out; with
+    //- fewer nothing outside the last box is asked for)
+    if( !searchNodes_.empty() )
+    {
+        region = -1;
+        nearestTriangle = 1;
+        distSq = VGREAT;
+        scalar limitSq(VGREAT);
+        if( maxWidenings < 10 )
+        {
+            const label leaf = findLeafContainingVertex(p);
+            const scalar half =
+                (leaf < 0 ? searchRange_ : 0.75*leaves_[leaf]->size(rootBox_))
+               *std::pow(2.0, Foam::max(maxWidenings, label(0)));
+            limitSq = 3.0*sqr(half);
+        }
+        findNearestDownTree(nearest, distSq, nearestTriangle, region, p, limitSq, regionMask);
+        if( region < 0 )
+            warnBoundaryRegion(p, false, region, true);
+        return;
+    }
+
     region = -1;
     nearestTriangle = 1;
 
@@ -378,9 +1194,44 @@ void meshOctree::findNearestSurfacePoint
     distSq = VGREAT;
 
     triangleStamp& stamp = threadStamp();
+    const scalar tol = boxTolerance(rootBox_);
 
     //- did a box hold more leaves than its list? (see above)
     bool byTree(false);
+
+    //- the triangles of a leaf, each once per pass: one strictly nearer
+    //- than the best replaces it
+    auto lookAt = [&](const meshOctreeCube& leaf, const bool firstPass)
+    {
+        const VRWGraph& ct = leaf.slotPtr()->containedTriangles_;
+        const constRow el = ct[leaf.containedElements()];
+        forAll(el, tI)
+        {
+            if( stamp.seen(el[tI]) )
+                continue;
+
+            //- only the regions asked for
+            if( regionMask && !(*regionMask)[surface_[el[tI]].region()] )
+                continue;
+
+            if( !mayBeNearer(surface_, el[tI], p, tol, distSq) )
+                continue;
+
+            const point p0 =
+                help::nearestPointOnTheTriangle(el[tI], surface_, p);
+
+            const scalar dSq = Foam::magSqr(p0 - p);
+            if( dSq < distSq )
+            {
+                distSq = dSq;
+                nearest = p0;
+                nearestTriangle = el[tI];
+                region = surface_[el[tI]].region();
+                if( firstPass )
+                    found = true;
+            }
+        }
+    };
 
     do
     {
@@ -420,32 +1271,7 @@ void meshOctree::findNearestSurfacePoint
             if( !neighbours[neiI]->hasContainedElements() )
                 continue;
 
-            const VRWGraph& ct =
-                neighbours[neiI]->slotPtr()->containedTriangles_;
-            const constRow el = ct[neighbours[neiI]->containedElements()];
-            forAll(el, tI)
-            {
-                //- each triangle once per pass
-                if( stamp.seen(el[tI]) )
-                    continue;
-
-                //- only the regions asked for
-                if( regionMask && !(*regionMask)[surface_[el[tI]].region()] )
-                    continue;
-
-                const point p0 =
-                    help::nearestPointOnTheTriangle(el[tI], surface_, p);
-
-                const scalar dSq = Foam::magSqr(p0 - p);
-                if( dSq < distSq )
-                {
-                    distSq = dSq;
-                    nearest = p0;
-                    nearestTriangle = el[tI];
-                    region = surface_[el[tI]].region();
-                    found = true;
-                }
-            }
+            lookAt(*neighbours[neiI], true);
         }
 
         if( !found )
@@ -461,7 +1287,8 @@ void meshOctree::findNearestSurfacePoint
         const vector dVec(d, d, d);
         const boundBox bb(p - dVec, p + dVec);
 
-        stamp.next(surface_.size());
+        //- (the triangles of the last pass stay marked: none of them is
+        //- nearer than the one it gave, so they need no second look)
         neighbours.clear();
         findDataLeavesContainedInBox(bb, neighbours);
 
@@ -493,31 +1320,7 @@ void meshOctree::findNearestSurfacePoint
             if( !neighbours[neiI]->hasContainedElements() )
                 continue;
 
-            const VRWGraph& ct =
-                neighbours[neiI]->slotPtr()->containedTriangles_;
-            const constRow el = ct[neighbours[neiI]->containedElements()];
-            forAll(el, tI)
-            {
-                //- each triangle once per pass
-                if( stamp.seen(el[tI]) )
-                    continue;
-
-                //- only the regions asked for
-                if( regionMask && !(*regionMask)[surface_[el[tI]].region()] )
-                    continue;
-
-                const point p0 =
-                    help::nearestPointOnTheTriangle(el[tI], surface_, p);
-
-                const scalar dSq = Foam::magSqr(p0 - p);
-                if( dSq < distSq )
-                {
-                    distSq = dSq;
-                    nearest = p0;
-                    nearestTriangle = el[tI];
-                    region = surface_[el[tI]].region();
-                }
-            }
+            lookAt(*neighbours[neiI], false);
         }
     }
 
@@ -573,19 +1376,7 @@ void meshOctree::findNearestSurfacePoint
     # endif
 
     if( (!found || (region < 0)) && !Pstream::parRun() )
-    {
-        if( nBoundaryRegionWarnings < maxBoundaryRegionWarnings )
-        {
-            Warning << "Could not find a boundary region for vertex "
-                    << p << endl;
-            Warning << "Found " << found << " and region "
-                    << region << endl;
-            ++nBoundaryRegionWarnings;
-            if( nBoundaryRegionWarnings == maxBoundaryRegionWarnings )
-                Warning << "(further boundary-region warnings suppressed)"
-                        << endl;
-        }
-    }
+        warnBoundaryRegion(p,found,region,true);
 }
 
 void meshOctree::findNearestSurfacePointWithin
@@ -610,16 +1401,65 @@ void meshOctree::findNearestSurfacePointWithin
     if( range <= 0 )
         return;
 
+    if( !searchNodes_.empty() )
+    {
+        findNearestDownTree
+        (
+            nearest, distSq, nearestTriangle, region, p,
+            sqr(range), regionMask
+        );
+        return;
+    }
+
     const vector sizeVec(range, range, range);
     const boundBox bb(p - sizeVec, p + sizeVec);
+
+    triangleStamp& stamp = threadStamp();
+    const scalar rangeSq = sqr(range);
+
+    //- (taken: nearer than the best and no farther than range)
+    const scalar tol = boxTolerance(rootBox_);
+    const scalar rangeLimitSq = std::nextafter(rangeSq, VGREAT);
+
+    auto lookAt = [&](const meshOctreeCube& leaf)
+    {
+        const VRWGraph& ct = leaf.slotPtr()->containedTriangles_;
+        const constRow el = ct[leaf.containedElements()];
+        forAll(el, tI)
+        {
+            if( stamp.seen(el[tI]) )
+                continue;
+
+            if( regionMask && !(*regionMask)[surface_[el[tI]].region()] )
+                continue;
+
+            if
+            (
+                !mayBeNearer
+                (
+                    surface_, el[tI], p, tol, Foam::min(distSq, rangeLimitSq)
+                )
+            )
+                continue;
+
+            const point p0 =
+                help::nearestPointOnTheTriangle(el[tI], surface_, p);
+
+            const scalar dSq = Foam::magSqr(p0 - p);
+            if( dSq < distSq && dSq <= rangeSq )
+            {
+                distSq = dSq;
+                nearest = p0;
+                nearestTriangle = el[tI];
+                region = surface_[el[tI]].region();
+            }
+        }
+    };
 
     DynList<const meshOctreeCube*, 256> neighbours;
     findDataLeavesContainedInBox(bb, neighbours);
 
-    triangleStamp& stamp = threadStamp();
     stamp.next(surface_.size());
-
-    const scalar rangeSq = sqr(range);
 
     if( cutShort(neighbours) )
     {
@@ -655,30 +1495,50 @@ void meshOctree::findNearestSurfacePointWithin
         if( !neighbours[neiI]->hasContainedElements() )
             continue;
 
-        const VRWGraph& ct =
-            neighbours[neiI]->slotPtr()->containedTriangles_;
-        const constRow el = ct[neighbours[neiI]->containedElements()];
-        forAll(el, tI)
-        {
-            if( stamp.seen(el[tI]) )
-                continue;
-
-            if( regionMask && !(*regionMask)[surface_[el[tI]].region()] )
-                continue;
-
-            const point p0 =
-                help::nearestPointOnTheTriangle(el[tI], surface_, p);
-
-            const scalar dSq = Foam::magSqr(p0 - p);
-            if( dSq < distSq && dSq <= rangeSq )
-            {
-                distSq = dSq;
-                nearest = p0;
-                nearestTriangle = el[tI];
-                region = surface_[el[tI]].region();
-            }
-        }
+        lookAt(*neighbours[neiI]);
     }
+}
+
+bool meshOctree::findNearestInRegions
+(
+    point& nearest,
+    scalar& distSq,
+    label& nearestTriangle,
+    label& region,
+    const point& p,
+    const boolList& regionMask
+) const
+{
+    distSq = VGREAT;
+    nearestTriangle = -1;
+    region = -1;
+    if( !searchNodes_.empty() )
+    {
+        findNearestDownTree(nearest, distSq, nearestTriangle, region, p, VGREAT, &regionMask);
+        return region >= 0;
+    }
+
+    triangleStamp& stamp = threadStamp();
+    stamp.next(surface_.size());
+    bool found(false);
+    nearestByTree
+    (
+        *initialCubePtr_,
+        rootBox_,
+        surface_,
+        nullptr,
+        &regionMask,
+        -1,
+        p,
+        stamp,
+        nearest,
+        distSq,
+        nearestTriangle,
+        region,
+        found
+    );
+
+    return found;
 }
 
 void meshOctree::findNearestSurfacePointInRegion
@@ -788,17 +1648,7 @@ void meshOctree::findNearestSurfacePointInRegion
     } while( !found && (iterationI++ < 5) );
 
     if( (!found || (region < 0)) && !Pstream::parRun() )
-    {
-        if( nBoundaryRegionWarnings < maxBoundaryRegionWarnings )
-        {
-            Warning << "Could not find a boundary region for vertex "
-                    << p << endl;
-            ++nBoundaryRegionWarnings;
-            if( nBoundaryRegionWarnings == maxBoundaryRegionWarnings )
-                Warning << "(further boundary-region warnings suppressed)"
-                        << endl;
-        }
-    }
+        warnBoundaryRegion(p,found,region,false);
 }
 
 bool meshOctree::regionWithinDistance

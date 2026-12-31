@@ -205,7 +205,7 @@ class ForceMonitorTest(unittest.TestCase):
         self.assertEqual(result['balance'], {'in': 4, 'out': 2, 'net': -2, 'percent': -50})
         settled = run.steady_state(result, 3, 0.05, flow_is_result=True, since=5)
         self.assertFalse(settled['steady'])
-        self.assertEqual(settled['worst'], ('flow through inlet', 50.0))
+        self.assertEqual(settled['worst'], ('mass flow rate through inlet', 50.0))
 
         with mock.patch.object(run, 'pid_alive', side_effect=[True, False]):
             run.watch_steady(self.case, '', 3, 0.05, 123, every=0)

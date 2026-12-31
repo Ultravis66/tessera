@@ -501,7 +501,7 @@ template<class labelListType>
 inline void meshSurfaceOptimizer::lockBoundaryPoints(const labelListType& l)
 {
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 50)
+    # pragma omp parallel for schedule(dynamic, 50) if( l.size() > 200 )
     # endif
     forAll(l, i)
     {
@@ -557,7 +557,7 @@ inline void meshSurfaceOptimizer::lockBoundaryPoints(const labelListType& l)
 inline void meshSurfaceOptimizer::lockFeatureEdges()
 {
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 50)
+    # pragma omp parallel for schedule(dynamic, 50) if( vertexType_.size() > 20000 )
     # endif
     forAll(vertexType_, bpI)
         if( vertexType_[bpI] & (EDGE | CORNER) )

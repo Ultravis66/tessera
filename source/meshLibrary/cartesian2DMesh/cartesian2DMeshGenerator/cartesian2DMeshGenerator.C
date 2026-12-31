@@ -375,6 +375,7 @@ void cartesian2DMeshGenerator::generateMesh()
         (
             "void cartesian2DMeshGenerator::generateMesh()"
         ) << "Meshing process terminated!" << endl;
+        throw;
     }
 }
 

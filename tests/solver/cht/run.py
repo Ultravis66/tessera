@@ -135,7 +135,7 @@ def main():
     check(m['boundaries'][wall]['role'] == 'wall' and m['physics']['flow'] == 'compressible' and 'solid' in m['solids'],
           'the setup knows the shared wall, the solid and that the flow must carry temperature')
     errs = [p['message'] for p in S.problems(case, S.set_value(case, m, 'physics.flow', 'incompressible')) if p['level'] == 'error']
-    check(any('carries no temperature' in e for e in errs), 'an incompressible flow is refused with the reason')
+    check(any('has no energy equation' in e for e in errs), 'an incompressible flow is refused with the reason')
     try:
         S.set_value(case, m, 'boundaries.%s.role' % wall, 'velocityInlet')
         check(False, 'the shared wall cannot be made an inlet')

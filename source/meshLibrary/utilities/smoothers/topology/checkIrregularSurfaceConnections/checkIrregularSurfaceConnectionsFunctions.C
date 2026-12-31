@@ -25,6 +25,8 @@ Description
 
 \*---------------------------------------------------------------------------*/
 
+#include "threadBudget.H"
+#include <vector>
 #include "checkIrregularSurfaceConnections.H"
 #include "polyMeshGenAddressing.H"
 #include "helperFunctionsPar.H"
@@ -77,12 +79,54 @@ bool checkIrregularSurfaceConnections::checkAndFixCellGroupsAtBndVertices
     label nBadVertices(0);
     DynList<label> frontCells;
 
+    // (which points have cells in more than one group is found by all threads: the addressing stays as it is
+    // while the faces below change. The points are then changed one after the other.)
+    boolList inGroups(bPoints.size(), false);
+    # ifdef USE_OMP
+    # pragma omp parallel num_threads(threadBudget::requested()) if( bPoints.size() > 2000 )
+    # endif
+    {
+        DynList<label> front;
+        std::vector<char> seen;
+        # ifdef USE_OMP
+        # pragma omp for schedule(static)
+        # endif
+        forAll(bPoints, bpI)
+        {
+            const label pointI = bPoints[bpI];
+            const label n = pointCells.sizeOfRow(pointI);
+            if( n < 2 )
+            {
+                inGroups[bpI] = n != 1;
+                continue;
+            }
+            seen.assign(n, 0);
+            front.clear();
+            front.append(0);
+            seen[0] = 1;
+            label nSeen = 1;
+            while( front.size() )
+            {
+                const label cLabel = pointCells(pointI, front.removeLastElement());
+                forAllRow(cellCells, cLabel, nI)
+                {
+                    const label i = pointCells.containsAtPosition(pointI, cellCells(cLabel, nI));
+                    if( i < 0 || seen[i] ) continue;
+                    seen[i] = 1;
+                    ++nSeen;
+                    front.append(i);
+                }
+            }
+            inGroups[bpI] = nSeen != n;
+        }
+    }
+
     // Serial loop: removeConnections path mutates shared faces/points;
     // nondeterministic OMP ordering causes topology corruption
     const label size = bPoints.size();
     for(label bpI=0;bpI<size;++bpI)
     {
-        if( parallelBndNode[bpI] )
+        if( parallelBndNode[bpI] || !inGroups[bpI] )
             continue;
 
         const label pointI = bPoints[bpI];

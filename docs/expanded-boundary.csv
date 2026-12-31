@@ -1,0 +1,12 @@
+case,path,baseline_threads,baseline_matches_one_thread,prior_failures,current_failures,patches,boundary_faces,identical
+blade_on_floor_sheet_layers_cut_cells,cut,8,True,4,4,6,3322,True
+blade_sides_cross,cut,8,True,8,8,4,3649,True
+elbow_90degree,snapped,16,True,49,49,3,20058,True
+hexagonal_prism_fans_in_blocks,cut,8,True,1,1,4,5272,True
+layer_rows_airfoil_cut_cells,cut,8,True,59,59,7,15614,True
+naca0012_wing_tip_offset_layers,cut,8,True,99,97,4,18215,True
+propeller_cut_cells,cut,16,True,160,158,4,89687,True
+propeller_offset_layers,cut,16,True,70,70,4,49845,True
+rotor37_coarse,snapped,32,True,306,306,10,57982,True
+thin_plate_vanishing,cut,1,True,0,0,7,16753,False
+wedge_knife_thinning,cut,8,True,1,1,7,3095,True

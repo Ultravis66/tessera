@@ -40,6 +40,7 @@ SourceFiles
 #include "faceList.H"
 #include "Istream.H"
 #include "Ostream.H"
+#include "asciiListWriter.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -90,6 +91,18 @@ public:
 
         //- set the number of used elements
         inline void setSize(const label nElmts);
+
+        //- take that list, with this many elements in use, and give this one for it
+        inline void exchange(faceList& other, label& nUsed)
+        {
+            faceList mine;
+            mine.transfer(static_cast<faceList&>(*this));
+            faceList::transfer(other);
+            other.transfer(mine);
+            const label n = nElmts_;
+            nElmts_ = nUsed;
+            nUsed = n;
+        }
 
         //- set the size to zero
         inline void clear();

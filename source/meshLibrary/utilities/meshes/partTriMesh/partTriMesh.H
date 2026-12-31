@@ -43,6 +43,7 @@ SourceFiles
 #include "labelledPoint.H"
 #include "triSurf.H"
 #include "Map.H"
+#include "parallelLists.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -65,6 +66,13 @@ class partTriMesh
 
         //- surface triangulation created from
         triSurf surf_;
+
+        //- the face centres at moved points, each once
+        metOnce centresMet_;
+
+        //- after these points moved: the points at other processors and the
+        //- face centres at all of them
+        void updateAfterMoving(std::vector<label>& moved);
 
         //- label of point in the mesh surface
         labelLongList pointLabelInMeshSurface_;

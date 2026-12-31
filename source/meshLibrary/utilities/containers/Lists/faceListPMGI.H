@@ -30,6 +30,7 @@ Description
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 #include "SubList.H"
+#include "parallelLists.H"
 
 namespace Foam
 {
@@ -66,6 +67,8 @@ inline faceListPMG::faceListPMG(const IOobject& io, const faceList& fcs)
 
 inline faceListPMG::~faceListPMG()
 {
+    faceList& all = *this;
+    forgetInnerLists(all);
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -83,6 +86,11 @@ inline void faceListPMG::setSize(const label nElmts)
         {
             Info << "Resizing faces!" << endl;
             faceList copy(label(1.5*nElmts));
+            // (each on its own: on several threads)
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(listThreads(nElmts_)) \
+                schedule(static)
+            # endif
             for(label i=0;i<nElmts_;++i)
                 copy[i].transfer(this->operator[](i));
 
@@ -133,7 +141,8 @@ inline Ostream& operator<<(Ostream& os, const faceListPMG& fcs)
 {
     SubList<face> f(fcs, fcs.nElmts_, 0);
 
-    os << f;
+    if( !writeAsciiListParallel(os, f) )
+        os << f;
     return os;
 }
 

@@ -30,6 +30,12 @@ patch (2026-11-22: a change passed checkMesh with 11.5 % of a domain cut away), 
 than 1 % (or a patch that lost all its faces), unless --accept-geometry is given too, and a
 DIFF line says how volume and areas moved. --fill-geometry adds these numbers to golden
 entries that lack them, from the runs on disk whose hash matches.
+
+And it keeps what the mesher itself says about the walls (run_summary.json): a patch that is
+missing from the mesh, the number of wall faces off the input surface, and of places where the
+mesh does not have the shape of its input. checkMesh sees neither
+(2026-12-23: a sheet that had vanished from its mesh was taken into the reference). A difference
+there is a DIFF, and a case with such a wall is listed in every run.
 """
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -83,7 +89,9 @@ def build():
     guard = ('[ "$FOAM_USER_LIBBIN" = "%s" ] && [ "$FOAM_USER_APPBIN" = "%s" ] || '
              '{ echo "refusing to build: isolation variables not set"; exit 3; }; '
              % (prefix / 'lib', prefix / 'bin'))
-    code = shell(guard + 'wmakeLnInclude -u meshLibrary && wmake libso meshLibrary && wmake executables/cartesianMesh && wmake executables/meshQualityFields && wmake executables/meshDebug', src,
+    code = shell(guard + 'wmakeLnInclude -u meshLibrary && wmake libso meshLibrary && wmake executables/cartesianMesh && wmake executables/meshQualityFields && wmake executables/meshDebug'
+                 # (run_mesher.sh asks these two for its verdict, see combinations.py)
+                 ' && wmake executables/meshFaceTets && wmake executables/meshLayerWalk', src,
                  prefix / 'build.log', env)
     if code != 0:
         errors = sorted({l for l in (prefix / 'build.log').read_text(errors='replace').split('\n')
@@ -119,7 +127,12 @@ def geometry(case):
         import numpy as np
         from layer_report import Mesh
         m = Mesh(str(case))
+        # (faces squashed to a line: no mesh may have one. By their area alone: no shape here has layers so thin that
+        # meshFaceTets would take the sides of their cells out of the count)
+        corners = m.P[m.fIdx]
+        size = np.maximum.reduceat(corners, m.fOff[:-1]) - np.minimum.reduceat(corners, m.fOff[:-1])
         return dict(volume=float(np.abs(m.cVol).sum()),
+                    squashed=int((m.fMag <= 1e-6*(size**2).sum(1)).sum()),
                     patch_areas={q['name']: float(m.fMag[q['start']:q['start'] + q['n']].sum()) for q in m.patches})
     except Exception:
         return dict(volume=None, patch_areas=None)
@@ -157,6 +170,20 @@ def checkmesh(log):
                 max_skew=grab(r'Max skewness = ([\d.eE+-]+)'))
 
 
+def walls(case):
+    """What the mesher says about the walls of the mesh it wrote; None without a summary."""
+    try:
+        s = json.loads((case / 'run_summary.json').read_text())
+    except (OSError, ValueError):
+        return None
+    out = dict(missingPatch=s.get('wallMissingPatch'),
+               damagedFaces=(s.get('wallDamagedFaces') or 0) + (s.get('snappedWallDamagedFaces') or 0),
+               stepFaces=s.get('wallStepFaces') or 0)
+    # (places where the mesh does not have the shape of its input: REVIEW(shape))
+    off = (s.get('wallShape') or {}).get('places')
+    return dict(out, offShape=off) if off else out
+
+
 def run_case(name):
     source = HERE / 'cases' / name if (HERE / 'cases' / name).exists() else TUTORIALS / name
     case = WORK / 'runs' / name
@@ -165,14 +192,18 @@ def run_case(name):
     normalise_control_dict(case)
     lib = WORK / 'build/lib'
     start = time.time()
+    # (mesher.env: environment variables of the mesher for this case, one NAME=value per line)
+    env_file = case / 'mesher.env'
+    extra = dict(l.strip().split('=', 1) for l in env_file.read_text().split('\n') if '=' in l) if env_file.exists() else None
     code = shell('export LD_LIBRARY_PATH=%s:$LD_LIBRARY_PATH; %s' % (lib, WORK / 'build/bin/cartesianMesh'),
-                 case, case / 'log.cartesianMesh')
+                 case, case / 'log.cartesianMesh', extra)
     result = dict(exit=code, seconds=round(time.time() - start, 1), hash=None)
     if code == 0:
         shell('checkMesh -constant', case, case / 'log.checkMesh')
         result.update(checkmesh(case / 'log.checkMesh'), hash=mesh_hash(case))
         if result['hash']:
             result.update(geometry(case))
+        result['walls'] = walls(case)
     return name, result
 
 
@@ -223,10 +254,22 @@ def main():
     for name in cases:
         g, r = golden.get(name, {}), results[name]
         same = g.get('hash') == r['hash'] and g.get('exit') == r['exit']
+        w = r.get('walls') or {}
+        if g.get('walls') is not None and g['walls'] != r.get('walls'):
+            same = False
+            print('    WALLS: %s was %s in the reference' % (r.get('walls'), g['walls']))
         differences += not same
         print('%-18s %-4s exit=%-3s cells=%-8s failedChecks=%-4s %6.1fs' % (
             name, 'ok' if same else 'DIFF', r['exit'], r.get('cells'), r.get('failed'), r['seconds']))
+        if w.get('missingPatch') or w.get('damagedFaces'):
+            print('    WALLS: not a sound mesh: %s%d wall faces off the surface' % (
+                'patch %s is missing, ' % w['missingPatch'] if w.get('missingPatch') else '', w.get('damagedFaces') or 0))
+        if w.get('offShape'):
+            print('    WALLS: not the shape of the input in %d place%s' % (w['offShape'], '' if w['offShape'] == 1 else 's'))
         moved = [] if same else geometry_changes(g, r)
+        if r.get('squashed'):
+            differences += same
+            moved.append('%d faces squashed to a line' % r['squashed'])
         for line in moved:
             print('    GEOMETRY: ' + line)
         if not same and g.get('volume') is not None and r.get('volume') is not None and not moved:
@@ -240,7 +283,8 @@ def main():
             sys.exit(1)
         for name in cases:
             golden[name] = {k: results[name].get(k) for k in
-                            ('exit', 'hash', 'cells', 'failed', 'max_non_ortho', 'max_skew', 'volume', 'patch_areas')}
+                            ('exit', 'hash', 'cells', 'failed', 'max_non_ortho', 'max_skew', 'volume', 'patch_areas',
+                             'walls')}
         GOLDEN.write_text(json.dumps(golden, indent=1, sort_keys=True) + '\n')
         print('%s updated' % GOLDEN.name)
     elif differences:

@@ -144,6 +144,19 @@ def main():
     build = Path(a.build).resolve()
     bashrc = a.bashrc or ((build / 'openfoam_bashrc').read_text().strip() if (build / 'openfoam_bashrc').exists() else '')
 
+    # what a variant is called in the tables: offset layers are on cut cells unless the switch says no
+    sys.path.insert(0, str(TOOL.parent))
+    from package import mesher_path
+    from types import SimpleNamespace
+
+    def called(method, **cut):
+        layers = {'boundaryLayerArchitecture': method, 'patchBoundaryLayers': {'sphere': {'nLayers': 5}}}
+        return mesher_path(SimpleNamespace(), {'name': 'v', 'mesh': dict({'boundaryLayers': layers}, **({'cutCell': cut} if cut else {}))})
+    names = [called('offsetLayers'), called('offsetLayers', enabled=False),
+             called('legacyEnhanced'), called('legacyEnhanced', enabled=False)]
+    check(names == ['offset layers', 'snapped with offset layers', 'snapped with layers', 'snapped with layers'],
+          'the mesher paths: ' + ', '.join(names))
+
     print('mesh: sphere_box_snapped (regression case), one thread', flush=True)
     mesh_case = work / 'mesh'
     shutil.copytree(REPO / 'tests' / 'regression' / 'cases' / 'sphere_box_snapped', mesh_case)

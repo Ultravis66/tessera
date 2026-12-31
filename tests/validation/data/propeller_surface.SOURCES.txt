@@ -13,7 +13,9 @@ What the repository says about where it comes from:
     github.com/Ultravis66/marine-propeller-simulation.
   * The commit that added it (2026-11-21) calls it "the owner's propeller".
 
-Not established from the repository (to be filled in by the owner before release):
-  ORIGIN: [PLACEHOLDER - name of the public CAD library, the model's title and author, and its URL]
-  TERMS:  [PLACEHOLDER - the licence or terms of use under which the model may be redistributed]
-  CHANGES: [PLACEHOLDER - how the CAD model became this triangulation (export, scaling, repair), if known]
+Told by the owner (2026-12-30): the CAD models used in this project come from the GrabCAD Community Library
+(https://grabcad.com/library) and were then simplified and made ready for CFD.
+
+  ORIGIN:  GrabCAD Community Library. The title, author and page of this model were not recorded.
+  TERMS:   those of GrabCAD for models of its library.
+  CHANGES: made ready for CFD by the owner and exported as a triangulation; the single steps were not recorded.

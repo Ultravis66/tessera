@@ -41,6 +41,8 @@ SourceFiles
 #include "patchRefinementList.H"
 #include "Pair.H"
 
+#include <vector>
+
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 namespace Foam
@@ -92,7 +94,71 @@ class meshOctree
         //- a flag whether is true if is it a quadtree
         const bool isQuadtree_;
 
+public:
+
+        //- A cube of the octree that holds triangles, as the searches for
+        //- the nearest triangle walk them (keepSearchTree)
+        struct searchNode
+        {
+            const meshOctreeCube* cube;
+            //- bit r % 64: a triangle of region r below it
+            unsigned long long regions;
+            //- the region of all triangles below it (-1: of several, or none)
+            label region;
+            //- the bounds of what lies in it of its triangles, rounded
+            //- outwards
+            float lo[3], hi[3];
+            //- its cubes below, one after the other from child (-1: a leaf)
+            label child;
+            //- the leaves below it that hold triangles (1 for a leaf)
+            label nLeaves;
+            label nChildren;
+
+            //- no triangle below it is of a region of the mask (a surface of
+            //- hundreds of patches has several to a bit: a mask of all but
+            //- one of them has nearly every bit, and only the region itself
+            //- tells the cubes that hold nothing but that one)
+            bool holdsNone(const boolList* mask, const unsigned long long bits) const
+            {
+                return !(regions & bits) || (mask && region >= 0 && !(*mask)[region]);
+            }
+        };
+
+private:
+
+        //- the cubes that hold triangles, kept while the octree stays as it
+        //- is (keepSearchTree)
+        mutable std::vector<searchNode> searchNodes_;
+
     // Private member functions
+
+        //- its number, no other tree of this run has it
+        mutable unsigned long long searchTreeNumber_ = 0;
+
+        //- the nearest triangle (of the regions of the mask) of all, from
+        //- the kept cubes, the one with the lowest number of several; none
+        //- (region as it was) where all are farther than the root of limitSq
+        void findNearestDownTree
+        (
+            point& nearest,
+            scalar& distSq,
+            label& nearestTriangle,
+            label& region,
+            const point& p,
+            const scalar limitSq,
+            const boolList* regionMask
+        ) const;
+
+        //- the square of the distance from p to the nearest triangle (of
+        //- the regions of the mask) in the leaf that seems nearest: the
+        //- nearest of all is no farther. VGREAT where there is none
+        scalar nearestLeafDistance
+        (
+            const point& p,
+            const boolList* regionMask,
+            const unsigned long long maskBits
+        ) const;
+
         //- set data needed for finding neighbours
         void setOctantVectorsAndPositions();
 
@@ -193,6 +259,53 @@ public:
         //- gave another distance
         static label treeSearchesChecked();
         static label treeSearchesWrong();
+
+        //- the triangle nearest to p of all those in the regions marked, its
+        //- nearest point and region; false if there is none. One walk down
+        //- the tree, however many the regions and however far they reach.
+        //- Serial meshes only (OpenMP threads are fine): the leaves of other
+        //- processors are not looked at
+        bool findNearestInRegions
+        (
+            point& nearest,
+            scalar& distSq,
+            label& nearestTriangle,
+            label& region,
+            const point& p,
+            const boolList& regionMask
+        ) const;
+
+        //- Keep the cubes that hold triangles for the searches for the
+        //- nearest triangle (on), or drop them (off); only while the octree
+        //- is not changed (meshOctreeSearchTreeScope). The searches below then
+        //- go down these cubes, and all of them give the nearest triangle of
+        //- the whole surface (exact).
+        void keepSearchTree(const bool on) const;
+
+        //- Which way the triangles face (normals: one to each triangle),
+        //- as groups of directions for each of the kept cubes
+        void searchTreeFacing
+        (
+            const std::vector<vector>& normals,
+            std::vector<unsigned long long>& groups
+        ) const;
+
+        //- the groups that hold a direction d with (d & n) <= -cosMost
+        static unsigned long long facingGroupsAgainst(const vector& n, const scalar cosMost);
+
+        //- may a triangle of the regions of the mask that faces one of the
+        //- groups wanted lie in the box and ahead of the point? No is
+        //- certain, yes is not (yes too where no cubes are kept)
+        bool mayFace
+        (
+            const boundBox&,
+            const point& from,
+            const vector& n,
+            const std::vector<unsigned long long>& groups,
+            const unsigned long long wanted,
+            const boolList* regionMask,
+            const unsigned long long regionMaskBits
+        ) const;
 
         //- find nearest surface point for vertex and its region. The search
         //- box starts at 0.75 x the leaf size and doubles until it holds a
@@ -415,6 +528,31 @@ public:
 
         //- neighbour processors of the current one
         inline const labelList& neiProcs() const;
+};
+
+
+//- The cubes of an octree kept for its searches (keepSearchTree) while in
+//- scope, over which the octree is not changed
+class meshOctreeSearchTreeScope
+{
+    const meshOctree& octree_;
+
+    meshOctreeSearchTreeScope(const meshOctreeSearchTreeScope&);
+    void operator=(const meshOctreeSearchTreeScope&);
+
+public:
+
+    explicit meshOctreeSearchTreeScope(const meshOctree& octree)
+    :
+        octree_(octree)
+    {
+        octree_.keepSearchTree(true);
+    }
+
+    ~meshOctreeSearchTreeScope()
+    {
+        octree_.keepSearchTree(false);
+    }
 };
 
 

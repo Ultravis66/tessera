@@ -36,10 +36,12 @@ SourceFiles
 #ifndef pointFieldPMG_H
 #define pointFieldPMG_H
 
+#include "face.H"
 #include "regIOobject.H"
 #include "pointField.H"
 #include "Istream.H"
 #include "Ostream.H"
+#include "asciiListWriter.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -95,6 +97,18 @@ public:
         //- set the number of used elements
         inline void setSize(const label nElmts);
 
+        //- take that list, with this many elements in use, and give this one for it
+        inline void exchange(pointField& other, label& nUsed)
+        {
+            pointField mine;
+            mine.transfer(static_cast<pointField&>(*this));
+            pointField::transfer(other);
+            other.transfer(mine);
+            const label n = nElmts_;
+            nElmts_ = nUsed;
+            nUsed = n;
+        }
+
         //- reserve the memory for the specified number of elements
         //- the request is ignored if the specified value is smaller than
         //- the current number of elements
@@ -120,6 +134,14 @@ public:
 
         friend inline Istream& operator>>(Istream&, pointFieldPMG&);
 };
+
+// face::area(points) and face::centre(points) with the points of a mesh: OpenFOAM's face also has functions of that name that
+// take a list of points for one polygon, and the compiler prefers them for this class, without a word. The result is the area of
+// all points of the mesh in a row. So these do not compile: use a "const pointField&" of the points.
+template<> vector face::area<pointFieldPMG>(const pointFieldPMG&) = delete;
+template<> vector face::centre<pointFieldPMG>(const pointFieldPMG&) = delete;
+template<> Tuple2<vector, point> face::areaAndCentre<pointFieldPMG>(const pointFieldPMG&) = delete;
+template<> Tuple2<vector, point> face::areaAndCentreStabilised<pointFieldPMG>(const pointFieldPMG&) = delete;
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 

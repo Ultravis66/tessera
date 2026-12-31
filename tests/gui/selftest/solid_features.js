@@ -37,7 +37,8 @@ export async function run(ctx, app) {
     t.click('#prepEncAdd');
     if (!await t.until(() => history().length === 2 && names().length === 9, 'a six-patch box is added')) return;
     t.one('#prepEncGroup').open = false;
-    t.click('#prepFeatureGroup summary');
+    const openForm = () => { if (!t.one('#prepFeatureGroup').open) t.click('#prepFeatureGroup summary'); };
+    openForm();
     const apply = t.one('#prepFeatureApply');
     const before = names().join();
     const beforeInfo = t.one('#prepInfo').textContent;
@@ -86,5 +87,34 @@ export async function run(ctx, app) {
     if (!await t.until(() => history().length === 3 && names().includes('blend'), 'Blend creates its default result patch')) return;
     t.check(clean() && history().at(-1).includes('blend'), 'Blend produces a closed surface and a history entry');
     if (await undo(2)) t.check(restored(), 'Undo restores the box before blending');
+
+    // Fill corner: a block with a 60 degree groove whose two walls are patches of their own
+    change('prepPath', repo + '/tests/preprocess/data/groove.stl');
+    t.click('#prepOpenPath');
+    if (!await t.until(() => history().length === 1 && names().join() === 'block,left,right,ends', 'the grooved block opens')) return;
+    const groove = t.one('#prepInfo').textContent;
+    openForm();
+    change('prepFeatureOp', 'fill_corner');
+    change('prepFeatureSize', '');
+    select('left', 'right');
+    t.check(apply.disabled && !t.one('#prepFeatureAngleRow').hidden && t.one('#prepFeatureSegmentsRow').hidden
+      && t.one('#prepFeatureSizeLabel').textContent === 'Radius' && t.one('#prepFeatureAngle').value === '80', 'Fill corner asks for a radius and an angle');
+    change('prepFeatureSize', '0.8');
+    t.check(!apply.disabled && apply.textContent === 'Fill corner', 'with a radius it can be applied');
+    change('prepFeatureAngle', '40');
+    t.click(apply);
+    if (await t.until(() => /narrowest place found is 60/.test(t.one('#toast').textContent), 'a corner wider than the angle is refused, and its angle named'))
+      t.check(history().length === 1 && t.one('#prepInfo').textContent === groove, 'the refusal leaves the geometry as it was');
+    change('prepFeatureAngle', '80');
+    change('prepFeatureName', 'fill');
+    t.click(apply);
+    if (!await t.until(() => history().length === 2 && names().includes('fill'), 'Fill corner makes its result patch', 60000)) return;
+    t.check(clean() && history().at(-1).includes('fill corner'), 'the filled block is closed and in the history');
+    if (!await undo(1)) return;
+    select('left', 'right');
+    change('prepFeatureName', '');
+    t.click(apply);
+    if (!await t.until(() => history().length === 2, 'Fill corner with no name', 60000)) return;
+    t.check(clean() && names().join() === 'block,left,right,ends', 'the sides of the rounding keep the patches of their walls');
   });
 }

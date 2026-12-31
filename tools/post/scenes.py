@@ -127,7 +127,7 @@ def layer_surface(case, model, name, i, time):
     for f in files:
         if f.exists() and f.stat().st_size > 0:
             data = read_vtk(f)
-            if data.GetNumberOfCells():
+            if data.GetNumberOfCells() or data.GetNumberOfPoints():
                 surfaces.append(data)
     if len(surfaces) <= 1:
         return surfaces[0] if surfaces else None
@@ -144,9 +144,10 @@ def layer_surface(case, model, name, i, time):
     return combined.GetOutput()
 
 
-def frame(case, model, name, time):
+def frame(case, model, name, time, mesh_lines=()):
     """{'time', 'layers': [{'index', 'kind', 'field', 'parts': [payload]}]}: the payloads are those of the Results
-    tab (fields.tri_payload, line payloads for arrows)."""
+    tab (fields.tri_payload, line payloads for arrows). mesh_lines: the numbers of the plane cuts to send the mesh
+    lines of as well (the edges of the recorded polygons, one for each cell cut)."""
     s = scene_of(model, name)
     time = _time_name(case, model, name, time)
     phys = F.Physics(model, case)
@@ -154,13 +155,18 @@ def frame(case, model, name, time):
     for i, L in enumerate(s.get('layers') or [], 1):
         item = {'index': i, 'kind': L.get('kind'), 'field': L.get('field'), 'parts': []}
         pd = layer_surface(case, model, name, i, time)
-        if pd is not None and pd.GetNumberOfCells():
+        if pd is not None and (pd.GetNumberOfCells() or L.get('kind') == 'particles'):
             try:
-                if L.get('kind') == 'vectors':
+                if L.get('kind') == 'particles':
+                    import parcels
+                    item['parts'].append(parcels.recorded(pd, L.get('field', 'pt:speed')))
+                elif L.get('kind') == 'vectors':
                     item['parts'].append(F.arrows(pd, L.get('field', 'U'), L.get('normal', [0, 0, 1]), L.get('count', 1500), L.get('scale', 1.0), phys))
                 else:
                     p = F.tri_payload(pd, L.get('field', 'p'), phys, outline=L.get('kind') == 'patches')
                     p['name'] = L.get('name') or ''
+                    if L.get('kind') == 'slice' and i in mesh_lines:
+                        p.update(F.mesh_lines(pd, phys))
                     item['parts'].append(p)
             except F.PostError as e:
                 item['error'] = str(e)
@@ -183,7 +189,7 @@ def listing(case, model, settled=False):
             continue
         times = scene_times(case, model, name, settled=settled)
         out.append({'name': name, 'record': bool(s.get('record', True)), 'every': s.get('every', 'steps'),
-                    'steps': s.get('steps', 10), 'interval': s.get('interval', 0.01), 'layers': s.get('layers') or [],
+                    'steps': s.get('steps', 10), 'interval': s.get('interval', 0.01), 'degrees': s.get('degrees'), 'layers': s.get('layers') or [],
                     'view': s.get('view') or {}, 'bytesPerFrame': s.get('bytesPerFrame'), 'times': times,
                     'bytes': folder_bytes(case, model, name)})
     return out
@@ -225,8 +231,12 @@ def estimate(case, model, scene, time):
     patch_names = S.scene_patch_names(ctx)
     for L in scene.get('layers') or []:
         kind = L.get('kind')
-        sampled = [f for f in S.scene_sampled(ctx, L.get('field', 'p')) + (['U'] if kind == 'vectors' else []) if f in known]
-        comps = [3 if f in S.SCENE_VECTORS else 1 for f in dict.fromkeys(sampled)]
+        if kind == 'particles':             # (as many as at the time shown; 3 + 3 + 6 numbers each)
+            import parcels
+            total += 48 * sum(c['count'] for c in parcels.clouds(case, time) if not c['tracks'])
+            continue
+        sampled = [f for f in S.scene_sampled(ctx, L.get('field', 'p')) + ([S.scene_velocity(ctx, L.get('field'))] if kind == 'vectors' else []) if f in known]
+        comps = [3 if S.scene_vector(f) else 1 for f in dict.fromkeys(sampled)]
         for solid, patches in S.scene_targets(ctx, L, patch_names):
             pd = None
             if kind in ('slice', 'vectors'):

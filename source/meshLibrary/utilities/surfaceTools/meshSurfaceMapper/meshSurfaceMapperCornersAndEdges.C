@@ -27,6 +27,7 @@ Description
 
 // BC1_STAGE_AUDIT_BEGIN
 // BC1_STAGE_AUDIT_END
+#include "scopeTimer.H"
 #include "diagnosticLog.H"
 #include "meshOctree.H"
 #include "triSurf.H"
@@ -38,8 +39,13 @@ Description
 #include "polyMeshGenAddressing.H"
 #include "meshSurfacePartitioner.H"
 #include "labelledScalar.H"
+#include "parallelLists.H"
 
 #include "helperFunctions.H"
+
+#include <array>
+#include <map>
+#include <vector>
 
 # ifdef USE_OMP
 #include <omp.h>
@@ -152,7 +158,7 @@ void meshSurfaceMapper::findMappingDistance
     //- generate search distance for corner nodes
     mappingDistance.setSize(nodesToMap.size());
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 50)
+    # pragma omp parallel for schedule(dynamic, 50) if( nodesToMap.size() > 200 )
     # endif
     forAll(nodesToMap, i)
     {
@@ -849,8 +855,131 @@ static void probeCornerEdgeFan
 }
 
 
+namespace
+{
+
+//- How far the cells round a point are from turning over: the least of the
+//- tetrahedra made of a cell's centre, a face's centre and an edge of the
+//- face, as the triple product of the three over their lengths (one for a
+//- cube, nought for a flat one, negative for one turned over).
+scalar soundnessRound(const polyMeshGen& mesh, const VRWGraph& pointCells, const label pointI)
+{
+    const pointFieldPMG& points = mesh.points();
+    const faceListPMG& faces = mesh.faces();
+    const labelList& owner = mesh.owner();
+    auto centre = [&points](const face& f)
+    {
+        point c(point::zero);
+        forAll(f, i) c += points[f[i]];
+        return point(c/scalar(f.size()));
+    };
+
+    scalar least = GREAT;
+    forAllRow(pointCells, pointI, pcI)
+    {
+        const label cellI = pointCells(pointI, pcI);
+        const cell& c = mesh.cells()[cellI];
+        point cc(point::zero);
+        forAll(c, i) cc += centre(faces[c[i]]);
+        cc /= scalar(c.size());
+        forAll(c, i)
+        {
+            const face& f = faces[c[i]];
+            const point fc = centre(f);
+            const vector h = fc - cc;
+            const scalar out = owner[c[i]] == cellI ? 1 : -1;
+            forAll(f, k)
+            {
+                const vector a = points[f[k]] - fc;
+                const vector b = points[f[(k+1)%f.size()]] - fc;
+                least = Foam::min(least, out*(h & (a ^ b))/(mag(h)*mag(a)*mag(b) + VSMALL));
+            }
+        }
+    }
+    return least;
+}
+
+} // End anonymous namespace
+
+
+void meshSurfaceMapper::moveCurvedCorners
+(
+    const labelLongList& nodesToMap,
+    const scalarList& mappingDistance,
+    const List<char>& curved,
+    meshSurfaceEngineModifier& sMod
+)
+{
+    const labelList& surfCorners = surfacePartitioner().corners();
+    const List<DynList<label> >& cornerPatches = surfacePartitioner().cornerPatches();
+    const pointField& sPoints = meshOctree_.surface().points();
+    const VRWGraph& pPatches = meshPartitioner().pointPatches();
+    const labelList& bPoints = surfaceEngine_.boundaryPoints();
+    const pointFieldPMG& points = surfaceEngine_.points();
+
+    // Which corner of the surface: the nearest that has the point's patches,
+    // no farther than twice the distance the others are looked for in (the
+    // corner cell of the template can be a cell's diagonal away), and only
+    // for the mesh corner that is the nearest to it.
+    labelList target(nodesToMap.size(), -1);
+    scalarList dist(nodesToMap.size(), GREAT);
+    Map<label> taker;
+    forAll(nodesToMap, i)
+    {
+        if( !curved[i] ) continue;
+        const label bpI = nodesToMap[i];
+        if( Pstream::parRun() && surfaceEngine_.bpAtProcs().sizeOfRow(bpI) ) continue;
+        dist[i] = 4.0*mappingDistance[i];
+        forAll(surfCorners, scI)
+        {
+            const scalar d = magSqr(sPoints[surfCorners[scI]] - points[bPoints[bpI]]);
+            if( d >= dist[i] ) continue;
+            bool has = true;
+            forAllRow(pPatches, bpI, k)
+                if( !cornerPatches[scI].contains(pPatches(bpI, k)) ) { has = false; break; }
+            if( has ) { dist[i] = d; target[i] = scI; }
+        }
+        if( target[i] < 0 ) continue;
+        if( !taker.found(target[i]) ) taker.insert(target[i], i);
+        else if( dist[i] < dist[taker[target[i]]] ) taker[target[i]] = i;
+    }
+    if( taker.size() == 0 ) return;
+
+    const VRWGraph& pointCells = surfaceEngine_.mesh().addressingData().pointCells();
+    label nThere = 0, nPart = 0, nLeft = 0;
+    forAll(nodesToMap, i)
+    {
+        if( target[i] < 0 || taker[target[i]] != label(i) ) continue;
+        const label bpI = nodesToMap[i];
+        const point from = points[bPoints[bpI]];
+        const vector way = sPoints[surfCorners[target[i]]] - from;
+        if( dist[i] < 1e-12*mappingDistance[i] ) { ++nThere; continue; }
+
+        // (sound enough: a twentieth of a cube's, or no worse than it was)
+        const scalar enough =
+            Foam::min(scalar(0.05), soundnessRound(surfaceEngine_.mesh(), pointCells, bPoints[bpI]));
+        scalar part = 1.0;
+        for( ; part > 0.2; part -= 0.125 )
+        {
+            sMod.moveBoundaryVertexNoUpdate(bpI, from + part*way);
+            if( soundnessRound(surfaceEngine_.mesh(), pointCells, bPoints[bpI]) >= enough ) break;
+        }
+        if( part <= 0.2 ) { sMod.moveBoundaryVertexNoUpdate(bpI, from); ++nLeft; }
+        else if( part < 1.0 ) ++nPart;
+        else ++nThere;
+    }
+    Info << "Corners with a curved patch: " << nThere << " on the corner of the surface, "
+         << nPart << " moved part of the way, " << nLeft << " left where they were" << endl;
+}
+
+
 void meshSurfaceMapper::mapCorners(const labelLongList& nodesToMap)
 {
+    // (the untangling maps many short lists without a corner in them, and
+    // what follows first looks at every triangle of the surface)
+    if( nodesToMap.size() == 0 && !Pstream::parRun() && !tripleJunctionCornerFixEnabled_ )
+        return;
+
 
     const triSurfacePartitioner& sPartitioner = surfacePartitioner();
     const labelList& surfCorners = sPartitioner.corners();
@@ -878,6 +1007,10 @@ void meshSurfaceMapper::mapCorners(const labelLongList& nodesToMap)
     pointField oldPositions(nodesToMap.size());
     forAll(nodesToMap, i)
         oldPositions[i] = points[bPoints[nodesToMap[i]]];
+
+    // corners of three patches or more that are not flat in each (below)
+    List<char> curved(nodesToMap.size(), char(false));
+    label nCurved = 0;
 
     // Flag for non-corner point detected inside OMP loop.
     // Cannot call FatalError inside parallel region (UB) -- check after.
@@ -952,6 +1085,32 @@ void meshSurfaceMapper::mapCorners(const labelLongList& nodesToMap)
                 else if( mag(n & n0[r]) < 1 - 1e-8 ) ok = false;
             };
             forAllRow(pointFacets, sp, i) test(pointFacets(sp, i));
+            // A flat seam can end exactly on a perpendicular face. In a
+            // narrow box the same label can also wrap around a distant
+            // right-angle bend within one triangle ring. Recognise only
+            // the T where two oriented patches coincide and the third is
+            // perpendicular. Require rectilinear neighbours throughout
+            // that ring, preserving the conservative rule on curved blades.
+            const auto& labels=cornerPatches[scI];
+            bool flatSeam=false;
+            vector normal(vector::zero), side(vector::zero);
+            if( ok && labels.size()==3 )
+            {
+                for( label i=0; i<3; ++i )
+                {
+                    const vector& a=n0[labels[i]];
+                    const vector& b=n0[labels[(i+1)%3]];
+                    const vector& c=n0[labels[(i+2)%3]];
+                    if( (a & b)>1-1e-10 && mag(c)>0.5 && mag(a & c)<1e-10 )
+                    {
+                        flatSeam=true;
+                        normal=a;
+                        side=c;
+                        break;
+                    }
+                }
+            }
+            const vector axis=normal^side;
             // the triangles of the same patches one ring further out
             forAllRow(pointFacets, sp, i)
             {
@@ -961,7 +1120,17 @@ void meshSurfaceMapper::mapCorners(const labelLongList& nodesToMap)
                     forAllRow(pointFacets, t[k], q)
                     {
                         const label r = surf[pointFacets(t[k], q)].region();
-                        if( r >= 0 && r < nSurfPatches && mag(n0[r]) > 0.5 ) test(pointFacets(t[k], q));
+                        if( r < 0 || r >= nSurfPatches || mag(n0[r]) <= 0.5 ) continue;
+                        const label ti=pointFacets(t[k], q);
+                        if( flatSeam )
+                        {
+                            const vector n=surf[ti].area(sPoints);
+                            const scalar m=mag(n);
+                            if( m>VSMALL && (mag(n & normal)>(1-1e-10)*m
+                             || mag(n & side)>(1-1e-10)*m || mag(n & axis)>(1-1e-10)*m) )
+                                continue;
+                        }
+                        test(ti);
                         if( !ok ) break;
                     }
             }
@@ -986,7 +1155,7 @@ void meshSurfaceMapper::mapCorners(const labelLongList& nodesToMap)
         censusRecords.setSize(nodesToMap.size());
 
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 50)
+    # pragma omp parallel for schedule(dynamic, 50) if( nodesToMap.size() > 200 )
     # endif
     forAll(nodesToMap, cornerI)
     {
@@ -1074,6 +1243,11 @@ void meshSurfaceMapper::mapCorners(const labelLongList& nodesToMap)
                     continue;
                 }
             }
+            curved[cornerI] = true;
+            # ifdef USE_OMP
+            # pragma omp atomic
+            # endif
+            ++nCurved;
             if( tripleJunctionCornerFixEnabled_ )
             {
                 label nBlade = 0;
@@ -1195,6 +1369,13 @@ void meshSurfaceMapper::mapCorners(const labelLongList& nodesToMap)
         ) << "Trying to map a point that is not a corner"
             << abort(FatalError);
     }
+
+    // Corners where a curved patch meets the others (the end of a pipe on a
+    // symmetry plane, a blade on a hub) are not moved above. Left there they
+    // stay up to a cell short of the corner of the surface and cut it off:
+    // each goes as far towards it as the cells round it stay sound.
+    if( nCurved )
+        moveCurvedCorners(nodesToMap, mappingDistance, curved, sMod);
 
     // Validity check: serial revert of invalid corner moves
     {
@@ -2047,8 +2228,11 @@ void meshSurfaceMapper::mapEdgeNodes
             << endl;
     }
 
-    //const triSurf& surf = meshOctree_.surface();
-    //const pointField& sPoints = surf.points();
+    if( nodesToMap.size() == 0 && !Pstream::parRun() && !tjEdgeWatchArmed_ )
+        return;
+
+    sectionTimer part_;
+    part_.next("edge nodes: distance");
 
     //- find mapping distance for selected vertices
     scalarList mappingDistance;
@@ -2068,6 +2252,7 @@ void meshSurfaceMapper::mapEdgeNodes
         oldPositions[i] = points[bPoints[nodesToMap[i]]];
 
     // Deterministic storage - OMP loop computes only, no mesh mutation
+    part_.next("edge nodes: search");
     pointField projectedPoints(nodesToMap.size(), point::zero);
     scalarList projectedDistSq(nodesToMap.size(), scalar(-1));
 
@@ -2159,7 +2344,7 @@ void meshSurfaceMapper::mapEdgeNodes
 
     //- map point to the nearest vertex on the surface mesh
     # ifdef USE_OMP
-    # pragma omp parallel for schedule(dynamic, 50)
+    # pragma omp parallel for schedule(dynamic, 50) if( nodesToMap.size() > 200 )
     # endif
     forAll(nodesToMap, i)
     {
@@ -2416,7 +2601,11 @@ void meshSurfaceMapper::mapEdgeNodes
             tjDecision[i] = 0;
         }
     }
-    // Diagnostic-only population census. No geometry behavior change.
+    // Diagnostic-only population census. No geometry behavior change: only
+    // made where it is written, as it looks through all edges of the surface
+    // at every call.
+    part_.next("edge nodes: census");
+    if( diagnosticLog::verbose() )
     {
         label nProtected = 0;
         label nNoPatches = 0;
@@ -3490,6 +3679,7 @@ void meshSurfaceMapper::mapEdgeNodes
     // No movement is rejected or modified here.
     // ------------------------------------------------------------
     {
+        part_.next("edge nodes: move");
         const polyMeshGen& probeMesh = surfaceEngine_.mesh();
 
         const pointFieldPMG& probePoints = probeMesh.points();
@@ -3829,7 +4019,7 @@ void meshSurfaceMapper::mapEdgeNodes
     // Full-target-or-reject only. No chord bisection.
     // ------------------------------------------------------------
     {
-        const sourceFeatureGraph& sfg = sourceFeatures();
+        part_.next("edge nodes: seams");
 
         const triSurf& sfgSurf = meshOctree_.surface();
         const wordList& sfgPatchNames = sfgSurf.patchNames();
@@ -4003,12 +4193,42 @@ void meshSurfaceMapper::mapEdgeNodes
         };
 
 
-        const label nSfgPairs =
-            nSfgPatches*nSfgPatches;
+        // (by pair of patches, for the diagnostic log only. A lookup, not a table of all pairs: a surface in 700 patches has half
+        // a million of them, and this runs 120 times)
+        std::map<std::pair<label, label>, std::array<label, 3>> byPair;
+        const bool countPairs = diagnosticLog::verbose();
 
-        labelList acceptedByPair(nSfgPairs, 0);
-        labelList volumeRejectedByPair(nSfgPairs, 0);
-        labelList faceRejectedByPair(nSfgPairs, 0);
+        // The nearest edge or seam of the surface for each of these points. The search does not depend on the points of the mesh,
+        // so all of them are done before the first point moves.
+        std::vector<label> asks;
+        std::vector<label> askOf(nodesToMap.size(), -1);
+        forAll(nodesToMap, i)
+        {
+            if( edgeDiagDecision[i] != 3 || pPatches.sizeOfRow(nodesToMap[i]) != 2 ) continue;
+            const label a = pPatches(nodesToMap[i], 0), b = pPatches(nodesToMap[i], 1);
+            if( a < 0 || b < 0 || a >= nSfgPatches || b >= nSfgPatches || a == b ) continue;
+            askOf[i] = label(asks.size());
+            asks.push_back(i);
+        }
+        std::vector<sourceFeatureGraph::featureHit> hits(asks.size());
+        std::vector<char> hasHit(asks.size(), 0);
+        if( asks.size() )
+        {
+            // (the graph is made for the first point that asks: that goes over the whole surface)
+            const sourceFeatureGraph& graph = sourceFeatures();
+            # ifdef USE_OMP
+            # pragma omp parallel for num_threads(listThreads(100*label(asks.size()))) schedule(dynamic, 8)
+            # endif
+            for( label k = 0; k < label(asks.size()); ++k )
+            {
+                const label i = asks[k], bpI = nodesToMap[i];
+                const label a = pPatches(bpI, 0), b = pPatches(bpI, 1);
+                hasHit[k] = graph.findNearestFeaturePoint
+                (
+                    hits[k], desiredPositions[i], Foam::min(a, b), Foam::max(a, b), mappingDistance[i], scalar(0.02), scalar(0.98)
+                );
+            }
+        }
 
         label nEdgeNotFoundSeen = 0;
         label nGraphUnresolved = 0;
@@ -4069,9 +4289,6 @@ void meshSurfaceMapper::mapEdgeNodes
                 patchB = tmp;
             }
 
-            const label pairI =
-                patchA*nSfgPatches + patchB;
-
             const label globalPtI =
                 sfgBoundaryPoints[bpI];
 
@@ -4079,25 +4296,11 @@ void meshSurfaceMapper::mapEdgeNodes
             const point oldPosition =
                 sfgPoints[globalPtI];
 
-            // Geometry search follows the smoothing intent. The mesh itself
+            // (the search went by where the smoothing wants the point. The mesh itself
             // remains at oldPosition until the final feature target passes
-            // the transaction.
-            const point queryPosition =
-                desiredPositions[i];
-
-            sourceFeatureGraph::featureHit hit;
-
-            const bool recovered =
-                sfg.findNearestFeaturePoint
-                (
-                    hit,
-                    queryPosition,
-                    patchA,
-                    patchB,
-                    mappingDistance[i],
-                    scalar(0.02),
-                    scalar(0.98)
-                );
+            // the transaction)
+            const sourceFeatureGraph::featureHit& hit = hits[askOf[i]];
+            const bool recovered = hasHit[askOf[i]];
 
             if( !recovered )
             {
@@ -4241,12 +4444,12 @@ void meshSurfaceMapper::mapEdgeNodes
 
             if( !faceGateOK )
             {
-                ++faceRejectedByPair[pairI];
+                if( countPairs ) ++byPair[std::make_pair(patchA, patchB)][1];
             }
 
             if( !volumeGateOK )
             {
-                ++volumeRejectedByPair[pairI];
+                if( countPairs ) ++byPair[std::make_pair(patchA, patchB)][2];
             }
 
             if( !faceGateOK || !volumeGateOK )
@@ -4287,7 +4490,7 @@ void meshSurfaceMapper::mapEdgeNodes
 
             mappingAccepted[i] = true;
 
-            ++acceptedByPair[pairI];
+            if( countPairs ) ++byPair[std::make_pair(patchA, patchB)][0];
             ++nAccepted;
 
             if( candidateMinRatio < GREAT )
@@ -4316,43 +4519,14 @@ void meshSurfaceMapper::mapEdgeNodes
         }
 
 
-        for(label patchA=0; patchA<nSfgPatches; ++patchA)
-        {
-            for
-            (
-                label patchB=patchA+1;
-                patchB<nSfgPatches;
-                ++patchB
-            )
-            {
-                const label pairI =
-                    patchA*nSfgPatches + patchB;
-
-                if
-                (
-                    acceptedByPair[pairI] == 0 &&
-                    faceRejectedByPair[pairI] == 0 &&
-                    volumeRejectedByPair[pairI] == 0
-                )
-                {
-                    continue;
-                }
-
-                DiagInfo
-                    << "[SOURCE_FEATURE_VOLUME_GATE]"
-                    << " pair="
-                    << sfgPatchNames[patchA]
-                    << "|"
-                    << sfgPatchNames[patchB]
-                    << " accepted="
-                    << acceptedByPair[pairI]
-                    << " faceRejected="
-                    << faceRejectedByPair[pairI]
-                    << " volumeRejected="
-                    << volumeRejectedByPair[pairI]
-                    << endl;
-            }
-        }
+        for( const auto& p : byPair )
+            DiagInfo
+                << "[SOURCE_FEATURE_VOLUME_GATE]"
+                << " pair=" << sfgPatchNames[p.first.first] << "|" << sfgPatchNames[p.first.second]
+                << " accepted=" << p.second[0]
+                << " faceRejected=" << p.second[1]
+                << " volumeRejected=" << p.second[2]
+                << endl;
 
         DiagInfo
             << "[SOURCE_FEATURE_VOLUME_GATE_SUMMARY]"
@@ -4486,6 +4660,7 @@ void meshSurfaceMapper::mapEdgeNodes
         tjEdgeWatchArmed_ = false;
     }
 
+    part_.next("edge nodes: geometry");
     // Build parallelBndNodes deterministically - only accepted points
     forAll(nodesToMap, i)
     {

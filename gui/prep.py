@@ -82,7 +82,7 @@ def open_file(path, st=None, per_circle=48, max_size=0.05):
         raise PrepError('could not read %s: %s' % (path.name, e))
     if not len(m.T):
         raise PrepError('%s holds no triangles' % path.name)
-    st.update(model=m, history=['open %s' % path.name], undo=[])
+    st.update(model=m, history=['open %s' % path.name] + ['  %s' % n for n in getattr(m, 'notes', [])], undo=[])
     return state(st)
 
 
@@ -107,8 +107,16 @@ def geometry():
     return {'patches': out, 'bounds': [lo.tolist(), hi.tolist()]}
 
 
+# Operations that make a shape of their own: with nothing open they start a new geometry (a wing section made
+# here, a box or a sphere as the first part) instead of asking for a file.
+NEW_SHAPE_OPS = ('add_airfoil', 'add_outline', 'add_box', 'add_sphere', 'add_cylinder')
+
+
 def apply(op, args, st=None):
     st = STATE if st is None else st
+    if st['model'] is None and op in NEW_SHAPE_OPS:
+        st.update(model=Model(np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0, np.int64), [], 'new'),
+                  history=['new geometry'], undo=[])
     m = _model(st)
     before = m.copy()
     try:
@@ -132,8 +140,10 @@ def undo(st=None):
     if not st['undo']:
         raise PrepError('nothing to undo')
     model, n = st['undo'].pop()
-    st['model'] = model
+    st['model'] = model if len(model.T) else None     # back before a shape made from nothing: nothing open
     del st['history'][n:]
+    if st['model'] is None:
+        st['history'] = []
     return state(st)
 
 

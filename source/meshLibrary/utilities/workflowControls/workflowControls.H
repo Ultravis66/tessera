@@ -66,6 +66,9 @@ class workflowControls
         //- Wall-clock start of the current step, for the per-step timing report
         std::chrono::steady_clock::time_point stepStart_ = std::chrono::steady_clock::now();
 
+        //- CPU seconds of the process at the start of the current step (CFMESH_TIMINGS)
+        double stepCpuStart_ = 0;
+
         //- Report how long the current step took and restart the clock
         void reportStepTime();
 

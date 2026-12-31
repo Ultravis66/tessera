@@ -35,6 +35,7 @@ SourceFiles
 #ifndef meshSurfaceEngineModifier_H
 #define meshSurfaceEngineModifier_H
 
+#include <functional>
 #include "LongList.H"
 #include "meshSurfaceEngine.H"
 
@@ -72,6 +73,21 @@ class meshSurfaceEngineModifier
         ) const;
 
 public:
+
+        //- the boundary points in groups in which no two share a cell (made once for a surface)
+        meshSurfaceEngine::pointsInGroups& pointsInGroups() const;
+
+        //- each(i, thread) for the boundary points of a list, points that
+        //- share a cell never at the same time: for points that move, checked
+        //- against their cells. The order is the same for any number of
+        //- threads. (threads(): how many there can be)
+        static label threads();
+        void eachInGroups
+        (
+            const labelLongList& bpLabels,
+            const std::function<void(const label, const label)>& each
+        ) const;
+
         scalar rawCellVolume(const label c) const { return rawCellVolumeWithPoint(c,-1,point::zero,false); }
 
     // Constructors

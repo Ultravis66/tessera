@@ -578,14 +578,29 @@ void legacyDetectBoundaryLayers::generateHairEdges()
     const VRWGraph& pFaces = mse.pointFaces();
     const labelList& bp = mse.bp();
 
+    //- hair edges in the order of the boundary faces, as on one thread:
+    //- each thread takes one contiguous range of faces and the ranges are
+    //- joined in thread order (they were joined in the order in which the
+    //- threads reached a critical section, which varied from run to run)
     # ifdef USE_OMP
-    # pragma omp parallel if( bFaces.size() > 1000 )
+    const label nThreads = bFaces.size() > 1000 ? omp_get_max_threads() : 1;
+    # else
+    const label nThreads = 1;
+    # endif
+    List<edgeLongList> threadEdges(nThreads);
+
+    # ifdef USE_OMP
+    # pragma omp parallel num_threads(nThreads)
     # endif
     {
-        edgeLongList localEdges;
+        # ifdef USE_OMP
+        edgeLongList& localEdges = threadEdges[omp_get_thread_num()];
+        # else
+        edgeLongList& localEdges = threadEdges[0];
+        # endif
 
         # ifdef USE_OMP
-        # pragma omp for schedule(dynamic, 100)
+        # pragma omp for schedule(static)
         # endif
         forAll(bFaces, bfI)
         {
@@ -614,25 +629,18 @@ void legacyDetectBoundaryLayers::generateHairEdges()
             }
         }
 
-        # ifdef USE_OMP
-        //- find the starting element for this thread
-        label startEl;
-        # pragma omp critical
-        {
-            startEl = hairEdges_.size();
+    }
 
-            hairEdges_.setSize(startEl+localEdges.size());
-        }
-
-        # pragma omp barrier
-
-        //- copy the local data to splitEdges_
+    label nHairs(0);
+    forAll(threadEdges, threadI)
+        nHairs += threadEdges[threadI].size();
+    hairEdges_.setSize(nHairs);
+    nHairs = 0;
+    forAll(threadEdges, threadI)
+    {
+        const edgeLongList& localEdges = threadEdges[threadI];
         forAll(localEdges, i)
-            hairEdges_[startEl++] = localEdges[i];
-        # else
-        //- just transfer the data to splitEdges_
-        hairEdges_.transfer(localEdges);
-        # endif
+            hairEdges_[nHairs++] = localEdges[i];
     }
 
     //- filter out duplicate edges

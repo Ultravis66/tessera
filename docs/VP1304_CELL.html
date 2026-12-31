@@ -1,0 +1,468 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<title>Tessera · VP1304 blade foot</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f6f8;color:#132f43;font:15px/1.45 system-ui,sans-serif;margin:0;font-variant-numeric:tabular-nums}
+header{background:#0e2c40;color:white;padding:26px max(calc((100vw - 1220px)/2),4vw)}main{max-width:1280px;margin:auto;padding:0 28px 42px}
+h1,h2,h3{letter-spacing:-.035em;font-weight:650}h1{font-size:36px;margin:6px 0}h2{margin:26px 0 10px;font-size:25px}h3{margin:0 0 5px;font-size:18px}
+small,.sub,footer{color:#506c7e;font-size:13px}header small{color:#86d7ca;font-weight:700;letter-spacing:.11em}
+p{margin:8px 0 13px}.wrap{overflow:auto;background:white;border-radius:8px;border:1px solid #cbd8df}table{width:100%;border-collapse:collapse;text-align:right;font-size:14px}
+th,td{white-space:nowrap;border-bottom:1px solid #e2eaee;padding:10px 13px}th{color:#416073;font-weight:600;background:#f8fafb;position:sticky;top:0}td:first-child,th:first-child{text-align:left}
+td:last-child{font-weight:600}td small{display:block}.good{color:#046f60}.review{color:#955113}.bad{color:#a12226}.note{background:#fff5de;border-left:4px solid #cc8227;padding:11px 14px;border-radius:3px}
+.flex{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin:12px 0}label{font-size:14px;font-weight:600}input,select{font:inherit;padding:6px 10px;background:white;color:inherit;border:1px solid #b4c8d3;border-radius:6px}
+label{display:flex;gap:8px;align-items:center}select{cursor:pointer}input{min-width:190px}
+.grid{display:grid;grid-template-columns:2.3fr 1fr;gap:14px}.plot{background:#0c2538;border-radius:9px;overflow:hidden;color:#d2dfe6}
+canvas{display:block;width:100%;height:330px;cursor:crosshair}#point{min-height:44px;padding:8px 14px;color:#d2dfe6;font-size:13px}
+.info{padding:18px;background:white;border-radius:8px;border:1px solid #cbd8df}.info strong{font-size:25px}.key{font-weight:500;color:#25475d}.key b{margin-right:5px}.scroll{max-height:520px}footer{padding:28px 0 0}
+@media(max-width:750px){.grid{grid-template-columns:1fr}main{padding:0 15px 35px}h1{font-size:28px}canvas{height:300px}label{flex-wrap:wrap}}
+</style>
+<header>
+<small>TESSERA &nbsp; / &nbsp; MESH QUALITY &nbsp; / &nbsp; 20 DEC 2026</small>
+<h1>PPTC VP1304</h1>
+<div>OpenFOAM 14 · Cut cell · 14 offset layers requested · 14,095,194 cells</div>
+</header><main><section id="blade">
+<style>
+#blade{scroll-margin-top:20px}#cell{height:390px;touch-action:none;cursor:grab}#cell:active{cursor:grabbing}#blade .flex input{min-width:0;width:140px;accent-color:#06786a}#blade .flex label{display:flex;align-items:center;gap:8px}
+#blade button{font:inherit;color:#094c55;padding:6px 11px;background:white;border:1px solid #a3bbc3;border-radius:6px;cursor:pointer}
+#blade #outline{width:16px;height:16px}#blade button:hover{background:#e1f5f1}#blade output{font-weight:600;min-width:36px}#clearance{width:100%;margin:8px 0}#clearance td,#clearance th{padding:6px 10px}
+#blade .plot p{padding:0 17px 8px}#blade .info strong{font-size:22px}#blade .info p{font-size:14px}
+#blade input[type=range]{max-width:38vw}#cellState{min-height:54px}#blade a{color:#086657}
+@media(max-width:750px){#cell{height:315px}#blade .info{padding:14px}}
+</style>
+<h2>Inside the cell at the blade foot</h2>
+<p>VP1304 · Irregular region repair · Cell 4774459 · Wall face 45399656 · 0.06235 mm from the earlier velocity peak. Each triangle around the face centre should form a positive tetrahedron with the cell centre. Two of the five have negative signed volume.</p>
+<div class="flex">
+<label>Test position <input type="range" min="0" max="100" step="1" value="0" id="travel"><output id="step" for="travel">0%</output></label>
+<label>Normal scale <select id="exag"><option value="1">True scale</option><option value="5">5×</option><option value="12" selected>12×</option><option value="20">20×</option></select></label>
+<label><input id="outline" type="checkbox" checked>Other faces</label>
+<button id="top" type="button">Face on</button><button id="side" type="button">Edge on</button><button id="resetCell" type="button">Reset</button></div>
+<div class="grid"><div class="plot"><canvas id="cell" tabindex="0" aria-label="Five triangles and the cell centre. Drag or use arrow keys to turn the view."></canvas>
+<p>Drag to rotate &nbsp; · &nbsp; <span style="color:#ffda71">● Cell centre</span> &nbsp; <span style="color:#e3ecf0">◇ Face centre</span> &nbsp; <span style="color:#ff8991">■ Inverted</span></p></div>
+<div class="info"><h3 id="position">Written mesh</h3><strong id="inverted" aria-live="polite"></strong>
+<table id="clearance"><thead><tr><th>Triangle</th><th>Signed distance (µm)</th></tr></thead><tbody></tbody></table>
+<p id="cellState"></p><div class="sub">The viewer scales depth for clarity. All distances use the original coordinates.</div></div></div>
+<p class="sub">Move Test position to explore a hypothetical centre with more clearance from the triangle planes. The calculation uses all 60 triangles of this cell and keeps the three wall distances within 20% of their measured values. OpenFOAM computes the actual centre from the volume. Moving the marker cannot change a mesh or validate a repair.</p>
+</section>
+
+<p>The wall vertices span 56.86 µm in the normal direction. Cell volume divided by wall face area is 6.07 µm. The failure sits near a previous solver velocity peak. Proximity alone cannot establish its cause.</p>
+<footer>Coordinates are in a local frame based on the face centre and face normal, in micrometres. The view is self-contained and does not read or change the original case.</footer>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const val = id => $(id).value;
+// Positions and distances in micrometres. The hull comprises the other 15 faces.
+const data = { cell: {
+  "face": [
+    [
+      555.940408202,
+      -0.0,
+      10.297497954
+    ],
+    [
+      613.215045251,
+      377.122107627,
+      -27.218758068
+    ],
+    [
+      -236.368806484,
+      371.686890137,
+      29.645080917
+    ],
+    [
+      -599.551779637,
+      -220.017706796,
+      -19.265714191
+    ],
+    [
+      -251.170759935,
+      -533.927627228,
+      4.500866918
+    ]
+  ],
+  "cell": [
+    -47.157327195,
+    46.059017606,
+    -1.830652899
+  ],
+  "other": [
+    -5.113123866,
+    1.559064449,
+    -2.196783479
+  ],
+  "base": [
+    -3.7342401073882314,
+    6.684683167846736,
+    5.444789556240546,
+    -1.486010402582944,
+    0.16752203283214384
+  ],
+  "after": [
+    1.9321801374924732,
+    2.5903674744544216,
+    2.3039628623982487,
+    1.9321801374923393,
+    2.074686812099403
+  ],
+  "hull": [
+    [
+      [
+        614.656282815,
+        377.137467403,
+        -31.067857991
+      ],
+      [
+        -240.354676695,
+        371.816283061,
+        17.442506164
+      ],
+      [
+        -23.562037875,
+        19.281903822,
+        -6.337634784
+      ]
+    ],
+    [
+      [
+        556.258433936,
+        -0.37251758,
+        6.974495279
+      ],
+      [
+        614.656282815,
+        377.137467403,
+        -31.067857991
+      ],
+      [
+        -23.562037875,
+        19.281903822,
+        -6.337634784
+      ]
+    ],
+    [
+      [
+        -250.866005723,
+        -534.392715482,
+        1.188415447
+      ],
+      [
+        556.258433936,
+        -0.37251758,
+        6.974495279
+      ],
+      [
+        -23.562037875,
+        19.281903822,
+        -6.337634784
+      ]
+    ],
+    [
+      [
+        -600.334917373,
+        -221.004646907,
+        -26.122375995
+      ],
+      [
+        -250.866005723,
+        -534.392715482,
+        1.188415447
+      ],
+      [
+        -23.562037875,
+        19.281903822,
+        -6.337634784
+      ]
+    ],
+    [
+      [
+        -240.354676695,
+        371.816283061,
+        17.442506164
+      ],
+      [
+        -600.334917373,
+        -221.004646907,
+        -26.122375995
+      ],
+      [
+        -23.562037875,
+        19.281903822,
+        -6.337634784
+      ]
+    ],
+    [
+      [
+        556.258433936,
+        -0.37251758,
+        6.974495279
+      ],
+      [
+        556.082453633,
+        -0.166391433,
+        8.813488357
+      ],
+      [
+        613.858685333,
+        377.128967126,
+        -28.937721723
+      ],
+      [
+        614.656282815,
+        377.137467403,
+        -31.067857991
+      ]
+    ],
+    [
+      [
+        -238.148850173,
+        371.744675525,
+        24.195551698
+      ],
+      [
+        -236.368806484,
+        371.686890137,
+        29.645080917
+      ],
+      [
+        613.215045251,
+        377.122107627,
+        -27.218758068
+      ],
+      [
+        613.858685333,
+        377.128967126,
+        -28.937721723
+      ]
+    ],
+    [
+      [
+        -600.334917373,
+        -221.004646907,
+        -26.122375995
+      ],
+      [
+        -599.901519922,
+        -220.458462873,
+        -22.327820312
+      ],
+      [
+        -238.148850173,
+        371.744675525,
+        24.195551698
+      ],
+      [
+        -240.354676695,
+        371.816283061,
+        17.442506164
+      ]
+    ],
+    [
+      [
+        -240.354676695,
+        371.816283061,
+        17.442506164
+      ],
+      [
+        -238.148850173,
+        371.744675525,
+        24.195551698
+      ],
+      [
+        613.858685333,
+        377.128967126,
+        -28.937721723
+      ],
+      [
+        614.656282815,
+        377.137467403,
+        -31.067857991
+      ]
+    ],
+    [
+      [
+        556.082453633,
+        -0.166391433,
+        8.813488357
+      ],
+      [
+        613.858685333,
+        377.128967126,
+        -28.937721723
+      ],
+      [
+        613.215045251,
+        377.122107627,
+        -27.218758068
+      ],
+      [
+        555.940408202,
+        -0.0,
+        10.297497954
+      ]
+    ],
+    [
+      [
+        -599.901519922,
+        -220.458462873,
+        -22.327820312
+      ],
+      [
+        -599.551779637,
+        -220.017706796,
+        -19.265714191
+      ],
+      [
+        -236.368806484,
+        371.686890137,
+        29.645080917
+      ],
+      [
+        -238.148850173,
+        371.744675525,
+        24.195551698
+      ]
+    ],
+    [
+      [
+        -599.901519922,
+        -220.458462873,
+        -22.327820312
+      ],
+      [
+        -251.034660217,
+        -534.135330281,
+        3.021564275
+      ],
+      [
+        -251.170759935,
+        -533.927627228,
+        4.500866918
+      ],
+      [
+        -599.551779637,
+        -220.017706796,
+        -19.265714191
+      ]
+    ],
+    [
+      [
+        -600.334917373,
+        -221.004646907,
+        -26.122375995
+      ],
+      [
+        -250.866005723,
+        -534.392715482,
+        1.188415447
+      ],
+      [
+        -251.034660217,
+        -534.135330281,
+        3.021564275
+      ],
+      [
+        -599.901519922,
+        -220.458462873,
+        -22.327820312
+      ]
+    ],
+    [
+      [
+        -251.034660217,
+        -534.135330281,
+        3.021564275
+      ],
+      [
+        556.082453633,
+        -0.166391433,
+        8.813488357
+      ],
+      [
+        555.940408202,
+        -0.0,
+        10.297497954
+      ],
+      [
+        -251.170759935,
+        -533.927627228,
+        4.500866918
+      ]
+    ],
+    [
+      [
+        -250.866005723,
+        -534.392715482,
+        1.188415447
+      ],
+      [
+        556.258433936,
+        -0.37251758,
+        6.974495279
+      ],
+      [
+        556.082453633,
+        -0.166391433,
+        8.813488357
+      ],
+      [
+        -251.034660217,
+        -534.135330281,
+        3.021564275
+      ]
+    ]
+  ]
+} };
+{
+const sceneData=data.cell, panel=$('cell'), g=panel.getContext('2d');
+const names='ABCDE';let yaw=.38,tilt=.48,grab=null;
+const draw=()=>{
+ const w=panel.clientWidth,h=panel.clientHeight,ratio=window.devicePixelRatio||1;
+ if(!w||!h)return;
+ panel.width=Math.round(w*ratio);panel.height=Math.round(h*ratio);g.scale(ratio,ratio);
+ const lambda=Number(val('travel'))*.01, magnify=Number(val('exag'));
+ const interp=(a,b)=>a.map((q,i)=>q+lambda*(b[i]-q)),dist=interp(sceneData.base,sceneData.after);
+ const dot=interp(sceneData.cell,sceneData.other),neg=dist.filter(t=>t<=0).length;
+ $('step').textContent=val('travel')+'%';
+ $('position').textContent=lambda===0?'Written mesh':'Hypothetical centre';
+ $('inverted').textContent=neg+' of 5 inverted';$('inverted').className=neg?'bad':'';
+ $('clearance').tBodies[0].innerHTML=dist.map((v,i)=>'<tr><td>'+names[i]+'</td><td class="'+(v<=0?'bad':'good')+'">'+(v<0?'−':'+')+Math.abs(v).toFixed(3)+'</td></tr>').join('');
+ $('cellState').textContent=(!lambda?'Volume centre':'Test point')+' · '+(-dot[2]).toFixed(2)+' µm behind the face plane. '+(neg?'Negative distance means the point is on the wrong side.':'These five triangles are clear at the test point. The written mesh still fails.');
+ const turn=([x,y,z])=>{const a=x*Math.cos(yaw)-y*Math.sin(yaw),b=x*Math.sin(yaw)+y*Math.cos(yaw);return [a,b*Math.cos(tilt)+magnify*z*Math.sin(tilt)]};
+ const points=[...sceneData.face,...sceneData.hull.flat()].map(turn);
+ const range=i=>[Math.min(...points.map(p=>p[i])),Math.max(...points.map(p=>p[i]))];
+ const [x,X]=range(0),[y,Y]=range(1);
+ const scale=Math.min((w-78)/(X-x||1),(h-85)/(Y-y||1),Math.min(w,h)*.0012);
+ const pos=p=>{const [a,b]=turn(p);return [w/2+scale*(a-(x+X)/2),h/2+4-scale*(b-(y+Y)/2)]};
+ const line=(p,color,filler,width=1,close=true)=>{
+   g.beginPath();g.moveTo(...p[0]);for(const q of p.slice(1))g.lineTo(...q);if(close)g.closePath();
+   if(filler){g.fillStyle=filler;g.fill()}g.strokeStyle=color;g.lineWidth=width;g.stroke()
+ };
+ const center=pos([0,0,0]),cc=pos(dot),verts=sceneData.face.map(pos);
+ if($('outline').checked) for(const q of sceneData.hull)line(q.map(pos),'#7495a885',null,1.2);
+ const labels=[];
+ for(let i=0;i<5;i++){
+   const a=verts[i],b=verts[(i+1)%5],bad=dist[i]<=0;
+   const color=bad?'#ff8c90':'#79e5ce';
+   line([a,b,center],color,bad?'#e945556e':'#219b9460',1.7);
+   labels.push([a.map((x,k)=>.37*(x+b[k])+.26*center[k]),color]);
+ }
+ for(const v of verts)line([v,cc],'#ffdb7888',null,1,false);
+ g.fillStyle='#afc8d7';g.font='12px system-ui';g.textAlign='left';g.fillText('Depth '+magnify+'×',16,22);
+ for(let i=0;i<5;i++){
+   const [[a,b],color]=labels[i];g.fillStyle='#0c2538';g.beginPath();g.arc(a,b,10,0,7);g.fill();
+   g.fillStyle=color;g.font='bold 13px system-ui';g.textAlign='center';g.fillText(names[i],a,b+4.5)
+ }
+ line([[0,-7],[7,0],[0,7],[-7,0]].map(([a,b])=>[center[0]+a,center[1]+b]),'#ffffff','#132536',2);
+ g.beginPath();g.arc(...cc,5.5,0,Math.PI*2);g.fillStyle='#ffda71';g.fill();g.lineWidth=1.6;g.strokeStyle='#091724';g.stroke();
+};
+panel.onpointerdown=e=>{panel.setPointerCapture(e.pointerId);grab=[e.clientX,e.clientY,yaw,tilt]};
+panel.onlostpointercapture=()=>grab=null;
+panel.onpointermove=e=>{if(grab){yaw=grab[2]+.007*(e.clientX-grab[0]);tilt=grab[3]+.007*(e.clientY-grab[1]);draw()}};
+panel.onkeydown=e=>{if(['ArrowLeft','ArrowRight','ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();yaw+=.1*((e.key==='ArrowRight')-(e.key==='ArrowLeft'));tilt+=.1*((e.key==='ArrowDown')-(e.key==='ArrowUp'));draw()}};
+for(const key of ['travel','exag','outline'])$(key).oninput=draw;
+$('top').onclick=()=>{tilt=0;yaw=0;draw()};
+$('side').onclick=()=>{tilt=Math.PI/2;yaw=.16;draw()};
+$('resetCell').onclick=()=>{tilt=.48;yaw=.38;$('exag').value='12';$('travel').value='0';$('outline').checked=true;draw()};
+new ResizeObserver(draw).observe(panel);draw();
+}
+</script></html>

@@ -55,6 +55,7 @@ namespace Foam
 // Forward declarations
 class meshOctree;
 class meshSurfaceEngine;
+class meshSurfaceEngineModifier;
 class meshSurfacePartitioner;
 class triSurfacePartitioner;
 class sourceFeatureGraph;
@@ -392,6 +393,16 @@ public:
 
         //- projects corner vertices onto the nearest corner on the surface
         void mapCorners(const labelLongList& nodesToMap);
+
+        //- move the corners with a curved patch (marked) as far onto the
+        //- corners of the surface as the cells round them stay sound
+        void moveCurvedCorners
+        (
+            const labelLongList& nodesToMap,
+            const scalarList& mappingDistance,
+            const List<char>& curved,
+            meshSurfaceEngineModifier& sMod
+        );
 
         //- projects selected edge vertices onto their nearest
         //- locations on the surface mesh

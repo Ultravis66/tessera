@@ -382,6 +382,9 @@ surfaceOptimizer::~surfaceOptimizer()
 point surfaceOptimizer::optimizePoint(const scalar tol)
 {
     const scalar scale = mag(pMax_ - pMin_);
+    // (the points round it all fall on one place in the plane: there is no better position)
+    if( !(scale > VSMALL) )
+        return pts_[trias_[0][0]];
     forAll(pts_, i)
         pts_[i] /= scale;
     pMin_ /= scale;
