@@ -14,6 +14,7 @@ Everything the run writes about itself is in <case>/.solver/ (script, pid, STATU
 import bisect
 import json
 import math
+import mmap
 import os
 import re
 import shlex
@@ -98,6 +99,32 @@ def results_of_old_mesh(case):
         return json.loads(f.read_text()).get('times') or []
     except ValueError:
         return []
+
+
+def set_aside_old_fields(case):
+    """Start fields (files of 0/) that do not fit the mesh, moved to .solver/fieldsOfOldMesh -> their names. A copied case brings
+    what the solver had worked out at time 0 (the wall y+); meshed again, the walls have other numbers of faces and splitting
+    the mesh broke off there ("size 40978 is not equal to the given value of 53375"; a wing, 2027-01-01)."""
+    case = Path(case)
+    try:
+        faces = {n: int(k) for n, k in re.findall(r'([^\s{}();]+)\s*\{[^{}]*?\bnFaces\s+(\d+)\s*;', (case / 'constant/polyMesh/boundary').read_text(errors='replace'))}
+    except OSError:
+        return []
+    out = []
+    for f in sorted(p for p in (case / '0').iterdir() if p.is_file() and p.stat().st_size):
+        with open(f, 'rb') as h, mmap.mmap(h.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+            at = raw.rfind(b'boundaryField')
+            for name, n in faces.items() if at >= 0 else ():
+                # (the first list of values of the patch, before its closing bracket)
+                q = re.compile(rb'\n\s*"?' + re.escape(name.encode()) + rb'"?\s*\{[^{}]*?\bnonuniform\s+List<\w+>\s*(\d+)\s*\(').search(raw, at)
+                if q and int(q.group(1)) != n:
+                    out.append(f.name)
+                    break
+    for name in out:
+        to = rundir(case) / 'fieldsOfOldMesh'
+        to.mkdir(exist_ok=True)
+        os.replace(case / '0' / name, to / name)
+    return out
 
 
 def status(case):
@@ -394,6 +421,7 @@ def start(case, model, bashrc, fresh=False, mesh=None):
         if (d / f).exists():
             (d / f).unlink()
     continuing = bool([t for t in time_dirs(case) if float(t) != 0])
+    aside = [] if continuing else set_aside_old_fields(case)
     switched = switch_turbulence(case, model, bashrc) if continuing else {}
     # a steady run in stages (a staged start, a sweep): the files of its first stage; the run script goes through
     # the rest (tools/solver/stages.py)
@@ -496,6 +524,8 @@ def start(case, model, bashrc, fresh=False, mesh=None):
                                                     ', continuing' if continuing else ''))
         if mesh:
             f.write('# ---- on a mesh that did not pass its checks: %s. %s\n' % (mesh['verdict'], mesh['text']))
+        if aside:
+            f.write('# ---- of another mesh, set aside (.solver/fieldsOfOldMesh): %s\n' % ', '.join('0/' + n for n in aside))
         if switched:
             f.write('# ---- going on with the turbulence model %s (%s)\n' % (model['physics']['turbulence'],
                                                                          ', '.join('%s from %s' % q for q in switched.items())))

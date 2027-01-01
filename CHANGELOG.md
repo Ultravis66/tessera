@@ -11,6 +11,12 @@
   faults stayed. The wall is mended there first, and the layers are tried again.
 - A mesh whose layers were left as one thick cell says so in its status (`LAYERS-UNSPLIT`).
 
+### A copied case that is meshed again
+
+- **Fixed:** a case made with "Copy this case", meshed again and run stopped at once with "FAILED: splitting the mesh for parallel": it still
+  had the wall y+ of the mesh it was copied with, and its walls have other numbers of faces now. Start fields that do not fit the mesh are
+  set aside before a new run (`.solver/fieldsOfOldMesh`), and the log of the run names them.
+
 ### Potential-flow start in a free stream
 
 - **Fixed:** "Start from a potential-flow solution" gave still air when the outside of the domain is a far field (free stream): the run began
